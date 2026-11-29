@@ -61,7 +61,10 @@ jobs:
             throw "Build did not report exactly one OUTDIR line (found $($outDir.Count))"
           }
           $root = $outDir[0].Substring(7)
-          .\scripts\goal-build-lib.ps1
+          # Dot-source the library: a plain script invocation runs it in a
+          # child scope, so Test-GoalBuildRoot below would be undefined in
+          # this session (release run 46243896793, tag v2.3.1).
+          . .\scripts\goal-build-lib.ps1
           if (-not (Test-GoalBuildRoot -BuildRoot $root -Version $env:RELEASE_VERSION -BaseDir ".")) {
             throw "Build reported an invalid OUTDIR: $root (must be an absolute root under build/ named after $env:RELEASE_VERSION)"
           }
@@ -180,7 +183,10 @@ jobs:
           $body = ([string[]](
             "[English](#user-content-english) | [Русский](#user-content-russkiy)",
             "",
-            "<a id=\"english\"></a>",
+            # Single-quoted literals: backslash is not a PowerShell escape
+            # character, so "<a id=\"english\"></a>" does not parse — the
+            # emitted HTML is identical either way.
+            '<a id="english"></a>',
             "",
             "## English",
             "",
@@ -188,7 +194,7 @@ jobs:
             "",
             "---",
             "",
-            "<a id=\"russkiy\"></a>",
+            '<a id="russkiy"></a>',
             "",
             "## Русский",
             "",

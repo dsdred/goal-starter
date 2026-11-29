@@ -19,6 +19,12 @@ if (-not (Test-Path -LiteralPath (Join-Path $repoRoot "scripts/build-all.ps1")))
 }
 # All fixtures are created relative to the repo root; be explicit about it.
 Set-Location $repoRoot
+# Windows PowerShell 5.1's Set-Location moves only the provider location, not
+# .NET's [Environment]::CurrentDirectory, so [System.IO.File] relative writes
+# (e.g. build-all.ps1's winres\winres.generated.json) would otherwise resolve
+# against the directory this suite was launched from. Pin the process CWD too,
+# so the suite is correct no matter which directory it is started from.
+[Environment]::CurrentDirectory = $repoRoot
 . (Join-Path $repoRoot "scripts/goal-build-lib.ps1")
 
 $script:passCount = 0
@@ -377,6 +383,204 @@ try {
 $j2OutDirs = @($j2Lines | Where-Object { $_ -match '^OUTDIR=' })
 Assert-True (($j2Exit -ne 0) -and (@($j2Lines | Where-Object { $_ -match "build lock is held" }).Count -ge 1)) "J.5 the locked-out build fails (exit $j2Exit) with the lock message"
 Assert-True (($j2Exit -ne 0) -and ($j2OutDirs.Count -le 1)) "J.6 a failed build cannot be accepted as successful: non-zero exit despite $($j2OutDirs.Count) pre-lock OUTDIR line(s)"
+
+# ---------------------------------------------------------------------------
+# K. RELEASE-WORKFLOW-FIX-01: the release workflow's build step must load
+#    goal-build-lib.ps1 so that Test-GoalBuildRoot is available in the
+#    CALLER's scope. A plain script invocation (. \scripts\goal-build-lib.ps1)
+#    runs the library in a child scope and the function vanishes — the exact
+#    CommandNotFoundException that failed release workflow run 46243896793
+#    (tag v2.3.1, 2026-11-29).
+#
+#    The library-loading line is NOT hardcoded here: it is mechanically
+#    extracted from the "Build canonical release set" step of
+#    .github/workflows/release.yml and executed VERBATIM by a powershell
+#    (Windows PowerShell, matching the workflow's `shell: powershell`) child
+#    session, which then probes the caller scope for Test-GoalBuildRoot via
+#    Get-Command. The child reports its verdict on the last stdout line;
+#    every K.* check must hold for the workflow to be safe.
+# ---------------------------------------------------------------------------
+$releaseYml = Join-Path $repoRoot ".github/workflows/release.yml"
+Assert-True (Test-Path -LiteralPath $releaseYml) "K.1 the release workflow exists at .github/workflows/release.yml"
+$ymlLines = @(Get-Content -LiteralPath $releaseYml)
+$buildStepStart = @($ymlLines | Select-String -SimpleMatch '- name: Build canonical release set') | Select-Object -First 1
+Assert-True ($null -ne $buildStepStart) "K.2 the 'Build canonical release set' step exists in the release workflow"
+$libInvocation = $null
+if ($null -ne $buildStepStart) {
+    for ($kI = $buildStepStart.LineNumber + 1; $kI -le $ymlLines.Count; $kI++) {
+        if ($ymlLines[$kI - 1] -match '^\s+- name:') { break }
+        # Matches both the defective plain form (.\scripts\goal-build-lib.ps1)
+        # and the corrected dot-source form (. .\scripts\goal-build-lib.ps1).
+        if ($ymlLines[$kI - 1] -match '^\s+(\. ?)?\.?\\?\.?scripts\\goal-build-lib\.ps1\s*$') {
+            $libInvocation = $ymlLines[$kI - 1].Trim()
+            break
+        }
+    }
+}
+Assert-True (-not [string]::IsNullOrWhiteSpace($libInvocation)) "K.3 the build step carries a goal-build-lib.ps1 loading line (found: '$libInvocation')"
+Assert-True (@($ymlLines | Select-String -SimpleMatch 'goal-build-lib.ps1').Count -eq 1) "K.4 the release workflow references goal-build-lib.ps1 exactly once (no other scope-defect site)"
+
+$kChild = @"
+`$ErrorActionPreference = "Stop"
+Set-Location "$repoRoot"
+`$libLoaded = `$false
+try {
+    $libInvocation
+    `$libLoaded = `$true
+} catch { Write-Host "LIBLOAD-ERR: `$($_.Exception.Message)" }
+Write-Host "LIB-LOAD-EXIT=`$libLoaded"
+`$probeCmd = `$null
+`$probeErr = `$null
+try { `$probeCmd = Get-Command -Name Test-GoalBuildRoot -CommandType Function -ErrorAction Stop } catch { `$probeErr = `$_.Exception }
+if (`$null -eq `$probeCmd) {
+    Write-Host "PROBE-ERR-TYPE=`$(`$probeErr.GetType().FullName)"
+    Write-Host "K-VERDICT:UNAVAILABLE"
+} else {
+    Write-Host "K-VERDICT:AVAILABLE"
+}
+"@
+# The child's first statement after Set-Location IS the workflow's own
+# library-loading line, interpolated verbatim — no reconstructed substitute.
+if ($null -eq $libInvocation) { $libInvocation = "throw 'K.3 precondition missing: no loading line found in release.yml'" }
+$kChildFile = Join-Path ([System.IO.Path]::GetTempPath()) ("goal-build-root-test-childK-" + [guid]::NewGuid().ToString("N") + ".ps1")
+[System.IO.File]::WriteAllText($kChildFile, $kChild, (New-Object System.Text.UTF8Encoding($false)))
+$kPreviousEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+try {
+    $kLines = @( & powershell -NoProfile -File $kChildFile 2>&1 | ForEach-Object { "$_" } )
+    $kExit = $LASTEXITCODE
+} finally {
+    Remove-Item -LiteralPath $kChildFile -Force -ErrorAction SilentlyContinue
+    $ErrorActionPreference = $kPreviousEap
+}
+$kVerdict = @($kLines | Where-Object { $_ -match '^K-VERDICT:' }) | Select-Object -First 1
+$kLoadOk = @($kLines | Where-Object { $_ -eq "LIB-LOAD-EXIT=True" }).Count -eq 1
+Assert-True ($kExit -eq 0 -and $kLoadOk) "K.5 the workflow's library-loading line executes cleanly in the caller session (exit $kExit)"
+Assert-True ($kVerdict -eq "K-VERDICT:AVAILABLE") "K.6 the workflow's loading line makes Test-GoalBuildRoot available in the caller scope (verdict '$kVerdict')"
+if ($kVerdict -eq "K-VERDICT:UNAVAILABLE") {
+    $kErrType = @($kLines | Where-Object { $_ -match '^PROBE-ERR-TYPE=' }) | Select-Object -First 1
+    Write-Host "K.6 evidence (actual failure): $kErrType"
+}
+# Validation behavior of the real function (dot-sourced by this suite at the
+# top): a valid isolated root must be accepted, an outside-build/ root must be
+# rejected — rejection behavior must remain unchanged by any workflow fix.
+$kValidRoot = Resolve-GoalBuildRoot -Version "v9.9.9" -BaseDir "."
+Assert-True (Test-GoalBuildRoot -BuildRoot $kValidRoot -Version "v9.9.9" -BaseDir ".") "K.7 the real Test-GoalBuildRoot accepts a valid isolated build root"
+Assert-True (-not (Test-GoalBuildRoot -BuildRoot (Join-Path "." "v9.9.9-20260101-000000-00000000") -Version "v9.9.9" -BaseDir ".")) "K.8 the real Test-GoalBuildRoot rejects an invalid (outside build/) root"
+Remove-Item -LiteralPath $kValidRoot -Recurse -Force
+
+# ---------------------------------------------------------------------------
+# L. RELEASE-WORKFLOW-FIX-01 (second defect): the release workflow's bilingual
+#    body-assembly step must parse under PowerShell 7. Backslash is NOT a
+#    PowerShell escape character, so "<a id=\"english\"></a>" is a ParserError
+#    (the escape character is the backtick; single-quoted literals are the
+#    minimal fix). The step has never run in production (release run
+#    46243896793 failed earlier, at the library-loading scope defect), so this
+#    case executes the step's run block MECHANICALLY EXTRACTED from
+#    .github/workflows/release.yml under `pwsh` — the workflow's `shell: pwsh`
+#    engine, never Windows PowerShell 5.1 — and validates the file the actual
+#    fragment generates. The assembly implementation is never duplicated here:
+#    reverting the anchor correction makes this case fail.
+# ---------------------------------------------------------------------------
+$lPwsh = Get-Command pwsh -ErrorAction SilentlyContinue
+Assert-True ($null -ne $lPwsh) "L.0 pwsh (PowerShell 7, the workflow's body-step engine) is on PATH on this host"
+# The installed pwsh may be a WindowsApps appx shell whose file metadata
+# carries no version (VersionInfo empty), so the live engine version is
+# captured by execution — the same way the workflow step would be invoked.
+$lPwshVersion = ''
+if ($null -ne $lPwsh) {
+    $lPwshVersion = (@( & pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()' 2>$null | ForEach-Object { "$_" }) | Select-Object -Last 1)
+}
+Assert-True ($lPwshVersion -match '^7\.') "L.0b the live pwsh engine is PowerShell 7 ($lPwshVersion), the workflow's body-step engine"
+$lBodyStep = $null
+if ($null -ne $buildStepStart) {
+    $lBodyStep = @($ymlLines | Select-String -SimpleMatch '- name: Generate combined bilingual release body') | Select-Object -First 1
+}
+Assert-True ($null -ne $lBodyStep) "L.1 the 'Generate combined bilingual release body' step exists in the release workflow"
+$lUsesPwsh = $false
+$lHasWorkDir = $false
+$lScriptLines = @()
+if ($null -ne $lBodyStep) {
+    for ($lI = $lBodyStep.LineNumber; $lI -le $ymlLines.Count; $lI++) {
+        $lLine = $ymlLines[$lI - 1]
+        if ($lI -gt $lBodyStep.LineNumber -and $lLine -match '^\s{6}- name:') { break }
+        if ($lLine -match '^\s{8}shell:\s*([A-Za-z0-9._-]+)\s*$') {
+            if ($lLine -match 'pwsh') { $lUsesPwsh = $true }
+            continue
+        }
+        if ($lLine -match '^\s{8}working-directory:') { $lHasWorkDir = $true; continue }
+        if ($lLine -match '^\s{8}run:\s*\|\s*$') {
+            for ($lJ = $lI + 1; $lJ -le $ymlLines.Count; $lJ++) {
+                $lL2 = $ymlLines[$lJ - 1]
+                if ($lL2 -notmatch '^\s{10,}\S') { break }
+                $lScriptLines += $lL2
+            }
+            break
+        }
+    }
+}
+Assert-True $lUsesPwsh "L.2 the body-assembly step runs under `pwsh` (PowerShell 7), not Windows PowerShell 5.1"
+Assert-True ($lScriptLines.Count -gt 0) "L.2b the step's run block was extracted verbatim ($($lScriptLines.Count) lines)"
+$lScript = ($lScriptLines | ForEach-Object { $_.TrimStart() }) -join "`n"
+$fragVersion = "v2.3.1"
+$lScript = $lScript -replace '\$\{\{\s*github\.ref_name\s*\}\}', $fragVersion
+$lFragmentFile = Join-Path ([System.IO.Path]::GetTempPath()) ("goal-build-root-test-childL-" + [guid]::NewGuid().ToString("N") + ".ps1")
+[System.IO.File]::WriteAllText($lFragmentFile, $lScript, (New-Object System.Text.UTF8Encoding($false)))
+$lCombined = Join-Path $repoRoot "release-notes-combined.md"
+Assert-True (-not $lHasWorkDir) "L.3b the body-assembly step has no working-directory override (the workflow runs it from the repository root, where this suite executes it)"
+$lPreviousEapL = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+# The child pwsh inherits this process's CWD; the workflow runs the step from
+# the repository root, so run the extracted fragment from the same place.
+# Pin both the provider location and .NET's [Environment]::CurrentDirectory
+# (PS 5.1 Set-Location only moves the former), then restore both.
+$lPreviousLocationL = (Get-Location).Path
+$lPreviousCwdL = [Environment]::CurrentDirectory
+Set-Location -LiteralPath $repoRoot
+[Environment]::CurrentDirectory = $repoRoot
+try {
+    $lLines = @( & pwsh -NoProfile -File $lFragmentFile 2>&1 | ForEach-Object { "$_" })
+    # A stderr stream renders as Exception/ErrorRecord records; the clean
+    # fragment emits nothing there.
+    $lStderr = @($lLines | Where-Object { $_ -match '^Exception:' -or $_ -match '^ErrorRecord' })
+    $lExit = $LASTEXITCODE
+} finally {
+    Remove-Item -LiteralPath $lFragmentFile -Force -ErrorAction SilentlyContinue
+    Set-Location -LiteralPath $lPreviousLocationL
+    [Environment]::CurrentDirectory = $lPreviousCwdL
+    $ErrorActionPreference = $lPreviousEapL
+}
+# Count-based: an empty output array (a clean run emits nothing) must not read
+# as a failure, so test the count of matching lines, not a bare -notmatch.
+$lParserErrors = @($lLines | Where-Object { "$_" -match 'ParserError' })
+Assert-True (($lExit -eq 0) -and ($lStderr.Count -eq 0) -and ($lParserErrors.Count -eq 0)) "L.3 the extracted body-assembly fragment parses and executes under pwsh $lPwshVersion with no stderr (exit $lExit)"
+# Static detector for the confirmed invalid escape, restricted to EXECUTABLE
+# lines: the step's explanatory comment legitimately shows the bad form, so a
+# whole-fragment scan would reject a correct file. A backslash-escaped quote
+# on a code line is the defect.
+$lLCode = @($lScript -split "`n" | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
+Assert-True ($lLCode -notmatch '\\"') "L.4 the fragment's executable lines contain no backslash-escaped double quotes (the confirmed invalid escape)"
+Assert-True (Test-Path -LiteralPath $lCombined) "L.5 the actual fragment generated release-notes-combined.md"
+$lBytes = $null
+if (Test-Path -LiteralPath $lCombined) { $lBytes = [IO.File]::ReadAllBytes($lCombined) }
+$lText = $null
+if ($null -ne $lBytes) { $lText = [IO.File]::ReadAllText($lCombined) }
+Assert-True (($null -ne $lBytes) -and ($lBytes.Length -gt 0) -and -not ($lBytes[0] -eq 0xEF -and $lBytes[1] -eq 0xBB -and $lBytes[2] -eq 0xBF)) "L.6 the generated body is non-empty UTF-8 without BOM ($($lBytes.Length) bytes)"
+$lEnAnchor = @([regex]::Matches($lText, [regex]::Escape('<a id="english"></a>'))).Count
+$lRuAnchor = @([regex]::Matches($lText, [regex]::Escape('<a id="russkiy"></a>'))).Count
+Assert-True ($lEnAnchor -eq 1 -and $lRuAnchor -eq 1) "L.7 exactly one English and one Russian HTML anchor (found $lEnAnchor/$lRuAnchor)"
+$lNl = [Environment]::NewLine
+$lNavFirst = $lText.StartsWith("[English](#user-content-english)")
+$lIdxEn = $lText.IndexOf("## English")
+$lIdxSep = $lText.IndexOf("---")
+$lIdxRu = $lText.IndexOf("## Русский")
+$lOrderOk = ($lIdxEn -ge 0) -and ($lIdxSep -gt $lIdxEn) -and ($lIdxRu -gt $lIdxSep)
+Assert-True ($lNavFirst -and $lOrderOk) "L.8 navigation first; English section before the separator; Russian section second"
+$lEnNote = [IO.File]::ReadAllText((Join-Path $repoRoot "docs/releases/${fragVersion}-en.md")).Trim()
+$lRuNote = [IO.File]::ReadAllText((Join-Path $repoRoot "docs/releases/${fragVersion}-ru.md")).Trim()
+$lSectionsOk = $lText.Contains("## English" + $lNl + $lNl + $lEnNote) -and $lText.Contains("[↑ English](#user-content-english)" + $lNl + $lNl + $lRuNote) -and $lText.EndsWith($lRuNote)
+Assert-True $lSectionsOk "L.9 the EN and RU note contents are preserved verbatim (English first, return link, Russian last)"
+if (Test-Path -LiteralPath $lCombined) { Remove-Item -LiteralPath $lCombined -Force }
 
 # ---------------------------------------------------------------------------
 $script:total = $script:passCount + $script:failCount
