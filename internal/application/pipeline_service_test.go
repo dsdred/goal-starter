@@ -45,7 +45,13 @@ func newPipelineEnv(t *testing.T) *pipelineEnv {
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		_ = sup.ShutdownWithPersistence(ctx)
+		// TEST-FLAKE-DIAG-02: a successful return now guarantees that all
+		// asynchronous terminal persistence has completed; a deadline or
+		// failure must be reported, never swallowed — the framework's
+		// TempDir RemoveAll runs right after this cleanup.
+		if err := sup.ShutdownWithPersistence(ctx); err != nil {
+			t.Errorf("shutdown with persistence: %v", err)
+		}
 	})
 	return &pipelineEnv{repo: repo, sup: sup, svc: NewPipelineService(sup, repo)}
 }

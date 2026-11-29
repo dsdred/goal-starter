@@ -967,9 +967,46 @@ func (s *Supervisor) RemoveTerminal(id domain.InstanceID) error {
 	return nil
 }
 
+// waitRegistryQuiescent waits until every controller currently in the registry
+// has completed its published run — i.e. wait() has fully finalized the
+// generation, including the durable terminal persist, slot release and exit
+// publication. The done channels are captured under s.mu.RLock and the wait
+// itself holds NO supervisor or controller lock: wait() never needs s.mu, and
+// holding ic.mu here would deadlock against its own persist. Controller
+// removal from the registry does not invalidate a captured channel. A nil
+// channel (no published run: never spawned past commit-C) carries no
+// in-flight persistence and is skipped. Bounded by ctx; a deadline or
+// cancellation is returned as an error, never as quiescence.
+func (s *Supervisor) waitRegistryQuiescent(ctx context.Context) error {
+	s.mu.RLock()
+	dones := make([]<-chan struct{}, 0, len(s.instances))
+	for _, ctrl := range s.instances {
+		if done := ctrl.GetControllerDone(); done != nil {
+			dones = append(dones, done)
+		}
+	}
+	s.mu.RUnlock()
+
+	for i, done := range dones {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return fmt.Errorf("wait for controller run %d of %d to finalize: %w", i+1, len(dones), ctx.Err())
+		}
+	}
+	return nil
+}
+
 // ShutdownWithPersistence stops all active instances and persists terminal instances.
 // Returns an aggregated error if any persistence operation failed, while attempting
 // to persist all instances even if some fail.
+//
+// Completion contract (TEST-FLAKE-DIAG-02): a nil return guarantees that all
+// supervisor-owned asynchronous terminal persistence of the runs present in
+// the controller registry after the shutdown drain has completed — every
+// wait() goroutine has fully finalized (durable persist, slot release, exit
+// publication). A caller deadline or cancellation is reported as a non-nil
+// error; a deadline return does NOT guarantee quiescence.
 func (s *Supervisor) ShutdownWithPersistence(ctx context.Context) error {
 	// Stop all active instances.
 	shutdownErr := s.Shutdown(ctx)
@@ -987,6 +1024,16 @@ func (s *Supervisor) ShutdownWithPersistence(ctx context.Context) error {
 			}
 		}
 		s.mu.RUnlock()
+	}
+
+	// Completion barrier, placed AFTER the synchronous pass so that wait()'s
+	// authoritative terminal write (captured under ic.mu, with the merged
+	// LastError) is the last durable byte, not an earlier sync-pass snapshot.
+	// wait() publishes the terminal state in memory BEFORE its durable persist,
+	// so a controller can already read as terminal (Stop skipped, sync pass
+	// already served) while its persist is still in flight.
+	if quiesceErr := s.waitRegistryQuiescent(ctx); quiesceErr != nil {
+		persistErrs = append(persistErrs, quiesceErr)
 	}
 
 	// Combine shutdown and persistence errors.
