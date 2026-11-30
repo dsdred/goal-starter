@@ -222,15 +222,112 @@ async function main() {
     const modelsTitleEnKey = await page.evaluate(() => t('models.title'));
     suite.log('9.3 EN: models page title relocalizes back', modelsTitleEn === modelsTitleEnKey, `text=${JSON.stringify(modelsTitleEn)} expected=${JSON.stringify(modelsTitleEnKey)}`);
 
-    // ═══ SECTION 10: sanity ═══
+    // ═══ SECTION 10: Settings #set-auth re-localizes immediately on a language switch (I18N-SETTINGS-01) ═══
+    // #set-auth is a JS-rendered t() value (not a static [data-i18n] label and not
+    // part of renderAll), so a language switch while on the Settings page must
+    // re-localize it in place — no navigation, no page reload — for BOTH auth states.
+    const setAuthText = () => page.locator('#set-auth').evaluate(el => (el.textContent || '').trim());
+    const openSettings = async () => {
+      await page.evaluate(() => window.navigate('adv-settings'));
+      await page.waitForFunction(() => {
+        const e = document.querySelector('#set-auth');
+        return e && (e.textContent || '').trim() !== '-';
+      }, { timeout: 6000 }).catch(() => {});
+      await page.waitForTimeout(300);
+    };
+    // In-page fetch carries the session cookie (the Node-side H.api does not, so it
+    // 401s on the auth-ON server); reads the live server-side auth_enabled value.
+    const metricsAuthEnabled = (pg) => pg.evaluate(async () => {
+      try { const r = await fetch('/api/v1/metrics'); const d = await r.json(); return d.auth_enabled; }
+      catch { return undefined; }
+    });
+
+    // --- 10a: Authentication ENABLED (this suite's auth-ON server) ---
+    // Section 9 left the app in EN; pin RU so the initial-value assertion is
+    // state-independent, then (re)enter Settings so loadSettings renders in RU.
+    await page.evaluate(() => window.setLanguage('ru'));
+    await page.waitForTimeout(400);
+    await openSettings();
+    suite.log('10.1 enabled/RU initial: #set-auth is "Включена"', (await setAuthText()) === 'Включена', `text=${JSON.stringify(await setAuthText())}`);
+    await page.evaluate(() => window.setLanguage('en'));
+    await page.waitForTimeout(500);
+    suite.log('10.2 enabled RU→EN (no nav): #set-auth is "Enabled"', (await setAuthText()) === 'Enabled', `text=${JSON.stringify(await setAuthText())}`);
+    await page.evaluate(() => window.setLanguage('ru'));
+    await page.waitForTimeout(500);
+    suite.log('10.3 enabled EN→RU (no nav): #set-auth is "Включена"', (await setAuthText()) === 'Включена', `text=${JSON.stringify(await setAuthText())}`);
+    await page.evaluate(() => window.setLanguage('en'));
+    await page.waitForTimeout(300);
+    await page.evaluate(() => window.setLanguage('ru'));
+    await page.waitForTimeout(300);
+    await page.evaluate(() => window.setLanguage('en'));
+    await page.waitForTimeout(500);
+    suite.log('10.4 enabled: repeated RU/EN switches converge to "Enabled"', (await setAuthText()) === 'Enabled', `text=${JSON.stringify(await setAuthText())}`);
+    suite.log('10.5 enabled: auth state unchanged (server still auth_enabled=true, value not flipped to disabled)',
+      (await metricsAuthEnabled(page)) === true && (await setAuthText()) === 'Enabled',
+      `auth_enabled=${JSON.stringify(await metricsAuthEnabled(page))} text=${JSON.stringify(await setAuthText())}`);
+
+    // --- 10b: Authentication DISABLED (isolated second fixture server) ---
+    const PORT2 = 19476;
+    const BASE2 = `http://127.0.0.1:${PORT2}`;
+    const ws2 = H.makeWorkspace('i18n-settings-dis');
+    const goalBin2 = H.buildGoal(ws2);
+    H.writeConfig(ws2, { webPort: PORT2, authEnabled: false });
+    const server2 = H.startServer(goalBin2, ws2);
+    const up2 = await H.waitForHealth(BASE2);
+    if (!up2) {
+      suite.log('10.6 disabled: second fixture server failed to start', false, server2.output.slice(-300));
+      await server2.stop();
+    } else {
+      const ctx2 = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
+      const page2 = await ctx2.newPage();
+      const setAuth2 = () => page2.locator('#set-auth').evaluate(el => (el.textContent || '').trim());
+      await page2.goto(BASE2, { waitUntil: 'networkidle' });
+      // #set-auth is populated only on navigate('adv-settings'); pin RU and enter
+      // Settings so the initial disabled value is rendered, independent of prior state.
+      await page2.evaluate(() => window.setLanguage('ru'));
+      await page2.evaluate(() => window.navigate('adv-settings'));
+      await page2.waitForFunction(() => {
+        const e = document.querySelector('#set-auth');
+        return e && (e.textContent || '').trim() !== '-';
+      }, { timeout: 6000 }).catch(() => {});
+      await page2.waitForTimeout(300);
+      const disInitial = await setAuth2();
+      suite.log('10.6 disabled/RU initial: #set-auth is "Выключена"', disInitial === 'Выключена', `text=${JSON.stringify(disInitial)}`);
+      await page2.evaluate(() => window.setLanguage('en'));
+      await page2.waitForTimeout(500);
+      suite.log('10.7 disabled RU→EN (no nav): #set-auth is "Disabled"', (await setAuth2()) === 'Disabled', `text=${JSON.stringify(await setAuth2())}`);
+      await page2.evaluate(() => window.setLanguage('ru'));
+      await page2.waitForTimeout(500);
+      suite.log('10.8 disabled EN→RU (no nav): #set-auth is "Выключена"', (await setAuth2()) === 'Выключена', `text=${JSON.stringify(await setAuth2())}`);
+      suite.log('10.9 disabled: auth state unchanged (server auth_enabled=false, value not flipped to enabled)',
+        (await metricsAuthEnabled(page2)) === false && (await setAuth2()) === 'Выключена',
+        `auth_enabled=${JSON.stringify(await metricsAuthEnabled(page2))} text=${JSON.stringify(await setAuth2())}`);
+      await ctx2.close();
+      await server2.stop();
+    }
+
+    // --- 10c: unsaved Settings form values are preserved across a language switch ---
+    await page.evaluate(() => window.navigate('adv-settings'));
+    await page.waitForTimeout(300);
+    await page.evaluate(() => { window.openSettingsEdit(); document.getElementById('set-edit-listen').value = '198.51.100.7'; });
+    await page.waitForTimeout(200);
+    await page.evaluate(() => window.setLanguage('en'));
+    await page.waitForTimeout(500);
+    suite.log('10.10 unsaved form value preserved (set-edit-listen keeps its typed value after a switch)',
+      (await page.locator('#set-edit-listen').inputValue()) === '198.51.100.7',
+      `value=${JSON.stringify(await page.locator('#set-edit-listen').inputValue())}`);
+    suite.log('10.11 display still localized while the form is open (EN "Enabled")', (await setAuthText()) === 'Enabled', `text=${JSON.stringify(await setAuthText())}`);
+    await page.evaluate(() => window.closeSettingsEdit());
+
+    // ═══ SECTION 11: sanity ═══
     // The failed-logins above deliberately produce 401/aborted-request network
     // notices; filter those, keep any real JS/resource error (same rule as core.cjs).
     const unexpectedConsole = suite.consoleErrors.filter(e =>
       !/Failed to load resource[^\n]*401 \(Unauthorized\)/.test(e) &&
       !/Failed to load resource[^\n]*net::ERR_FAILED/.test(e));
-    suite.log('10.1 No unexpected console errors', unexpectedConsole.length === 0,
+    suite.log('11.1 No unexpected console errors', unexpectedConsole.length === 0,
       unexpectedConsole.slice(0, 3).join('; ') || `(${suite.consoleErrors.length} expected 401/aborted-login notices ignored)`);
-    suite.log('10.2 No server 5xx errors', suite.serverErrors.length === 0, JSON.stringify(suite.serverErrors.slice(0, 3)));
+    suite.log('11.2 No server 5xx errors', suite.serverErrors.length === 0, JSON.stringify(suite.serverErrors.slice(0, 3)));
 
     ok = await suite.finish();
   } catch (err) {

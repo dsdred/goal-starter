@@ -93,6 +93,11 @@ async function setLanguage(lang) {
         renderRtDropdown();
         updateWizardStep();
     }
+    // Settings' #set-auth is a JS-rendered localized value (not a static
+    // [data-i18n] label and not part of renderAll): re-localize it from the
+    // already-fetched lastMetrics so a language switch updates it in place
+    // without a navigation or a /metrics refetch.
+    if (currentView === 'adv-settings') renderSettings();
     if (isPipelineModalOpen()) renderPlBuilder();
     if (document.getElementById('pipeline-modal').style.display === 'flex') {
         document.getElementById('pipeline-modal-title').textContent =
@@ -2276,13 +2281,22 @@ async function confirmCleanup() {
 
 async function loadSettings() {
     try {
-        const m = await api('/metrics');
-        lastMetrics = m;
-        document.getElementById('set-listen').textContent = m.listen_address || '127.0.0.1';
-        document.getElementById('set-port').textContent = m.web_port ? String(m.web_port) : '-';
-        document.getElementById('set-auth').textContent = m.auth_enabled ? t('settings.server.auth.on') : t('settings.server.auth.off');
+        lastMetrics = await api('/metrics');
     } catch {}
+    renderSettings();
     portableUpdateEntitySelector();
+}
+
+// Pure re-render of the Settings read-only values from the already-fetched
+// lastMetrics. Split from loadSettings so a UI language switch can re-localize
+// #set-auth (a JS-rendered t() value, not a static [data-i18n] label) without
+// re-fetching /metrics and without re-entering the edit form's unsaved values.
+function renderSettings() {
+    const m = lastMetrics || {};
+    if (!('auth_enabled' in m)) return;
+    document.getElementById('set-listen').textContent = m.listen_address || '127.0.0.1';
+    document.getElementById('set-port').textContent = m.web_port ? String(m.web_port) : '-';
+    document.getElementById('set-auth').textContent = m.auth_enabled ? t('settings.server.auth.on') : t('settings.server.auth.off');
 }
 
 // ─── Error messages ─────────────────────────────────────────────────────────
