@@ -280,8 +280,8 @@ func TestAutostart_NoDuplicateInstances(t *testing.T) {
 
 func TestAutostart_SchemaVersion(t *testing.T) {
 	repo, _ := setupAutostartRepo(t)
-	if repo.SchemaVersion() != 8 {
-		t.Errorf("expected schema version 8, got %d", repo.SchemaVersion())
+	if repo.SchemaVersion() != 9 {
+		t.Errorf("expected schema version 9, got %d", repo.SchemaVersion())
 	}
 }
 

@@ -161,8 +161,8 @@ func TestMigration_V5toV7_RealFixture(t *testing.T) {
 	if err := json.Unmarshal(savedData, &saved); err != nil {
 		t.Fatal(err)
 	}
-	if saved.SchemaVersion != 8 {
-		t.Errorf("after Upgrade, schema_version = %d, want 8", saved.SchemaVersion)
+	if saved.SchemaVersion != 9 {
+		t.Errorf("after Upgrade, schema_version = %d, want 9", saved.SchemaVersion)
 	}
 
 	// Reload and verify all data still intact.

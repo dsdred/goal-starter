@@ -74,6 +74,43 @@ func TestExportAll(t *testing.T) {
 	}
 }
 
+// TestExportBundle_ExcludesCommands proves the I-1 portable compatibility
+// contract: a repository holding saved commands exports a bundle that carries
+// no commands (the v1 format is unchanged), so an existing saved command is
+// neither leaked into a portable export nor representable in one. The format
+// identity and version stay at the v1 contract.
+func TestExportBundle_ExcludesCommands(t *testing.T) {
+	repo := newTestRepo(t)
+	seedGraph(t, repo)
+	if err := repo.CreateCommand(&storage.CommandEntry{
+		Name: "Run Whisper", TargetType: "model", Action: "start", TargetID: "m1",
+	}); err != nil {
+		t.Fatalf("CreateCommand: %v", err)
+	}
+
+	data, err := ExportBundle(repo, ExportRoot{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), `"commands"`) {
+		t.Fatalf("portable export must not carry a commands field: %s", data)
+	}
+
+	// The bundle still parses under the unchanged v1 contract.
+	b, err := ParseBundle(data)
+	if err != nil {
+		t.Fatalf("ParseBundle (a command must not break the export): %v", err)
+	}
+	if b.Format != FormatIdentity || b.Version != FormatVersion {
+		t.Fatalf("format identity/version changed: got %q v%d, want %q v%d",
+			b.Format, b.Version, FormatIdentity, FormatVersion)
+	}
+	if len(b.Runtimes) != 2 || len(b.Models) != 2 || len(b.Pipelines) != 1 {
+		t.Fatalf("command presence must not alter the exported graph: %d/%d/%d",
+			len(b.Runtimes), len(b.Models), len(b.Pipelines))
+	}
+}
+
 func TestExport_RuntimeRoot(t *testing.T) {
 	repo := newTestRepo(t)
 	seedGraph(t, repo)

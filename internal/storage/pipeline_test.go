@@ -117,17 +117,17 @@ func TestPipeline_MigrationV7toV8(t *testing.T) {
 		t.Fatalf("v7 file must load with an empty pipeline list, got %d", len(pipelines))
 	}
 
-	if repo.SchemaVersion() != 8 {
-		t.Fatalf("SchemaVersion = %d, want 8", repo.SchemaVersion())
+	if repo.SchemaVersion() != 9 {
+		t.Fatalf("SchemaVersion = %d, want 9", repo.SchemaVersion())
 	}
 
-	// Save upgrades the file to v8 with an explicit empty pipelines list.
+	// Save upgrades the file to v9 with an explicit empty pipelines list.
 	if err := repo.Upgrade(); err != nil {
 		t.Fatalf("Upgrade: %v", err)
 	}
 	file := readRepoFile(t, path)
-	if file["schema_version"] != float64(8) {
-		t.Fatalf("saved schema_version = %v, want 8", file["schema_version"])
+	if file["schema_version"] != float64(9) {
+		t.Fatalf("saved schema_version = %v, want 9", file["schema_version"])
 	}
 	pipelinesRaw, ok := file["pipelines"]
 	if !ok {
@@ -443,7 +443,7 @@ func TestPipeline_IDGeneration(t *testing.T) {
 // carry no id loads with deterministic backfilled ids (<pipelineID>-e<n>); the
 // ids are stable across persist/reload and follow the ENTRY (not its position)
 // across reorder. The old instance file (no pipeline_entry_id) loads. No schema
-// bump (stays v8).
+// bump beyond the write version (v9).
 func TestPipeline_EntryIDBackfillStability(t *testing.T) {
 	dir := t.TempDir()
 	fixture := map[string]interface{}{
@@ -519,8 +519,8 @@ func TestPipeline_EntryIDBackfillStability(t *testing.T) {
 	if !reflect.DeepEqual(p2.Models, p.Models) {
 		t.Fatalf("backfilled ids must be stable across persist/reload: %+v vs %+v", p2.Models, p.Models)
 	}
-	if repo2.SchemaVersion() != 8 {
-		t.Fatalf("schema_version = %d, want 8 (no bump)", repo2.SchemaVersion())
+	if repo2.SchemaVersion() != 9 {
+		t.Fatalf("schema_version = %d, want 9 (no bump)", repo2.SchemaVersion())
 	}
 
 	// Reorder: swap entries 0 and 1. The ids follow the entries, not positions.

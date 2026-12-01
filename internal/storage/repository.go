@@ -23,6 +23,7 @@ type RuntimeEntry = domain.RuntimeEntry
 type ModelEntry = domain.ModelEntry
 type PipelineEntry = domain.PipelineEntry
 type PipelineModel = domain.PipelineModel
+type CommandEntry = domain.CommandEntry
 
 // InstanceStore is a minimal interface for instance operations needed by supervisor.
 type InstanceStore interface {
@@ -69,6 +70,12 @@ type Repository interface {
 	UpdatePipeline(e *PipelineEntry) error
 	DeletePipeline(id string) error
 	ListPipelines() ([]*PipelineEntry, error)
+
+	CreateCommand(e *CommandEntry) error
+	GetCommand(id string) (*CommandEntry, error)
+	UpdateCommand(e *CommandEntry) error
+	DeleteCommand(id string) error
+	ListCommands() ([]*CommandEntry, error)
 
 	CreateLaunchInstance(e *LaunchInstanceEntry) error
 	GetLaunchInstance(id string) (*LaunchInstanceEntry, error)
@@ -125,6 +132,7 @@ type JSONRepository struct {
 	models         []*ModelEntry
 	instances      []*LaunchInstanceEntry
 	pipelines      []*PipelineEntry
+	commands       []*CommandEntry
 	idGenerator    func() string
 	writeFunc      func(path string, data []byte, perm os.FileMode) error
 	importLockHook func()
@@ -144,6 +152,14 @@ func NewJSONRepository(filePath string) (Repository, error) {
 
 	if err := r.load(); err != nil {
 		if os.IsNotExist(err) {
+			// A brand-new file never reaches the load() normalization (which only
+			// runs once a file exists), so the freshly-minted commands collection
+			// would otherwise stay nil and serialize as null on the first save.
+			// Normalize just this collection so the first save emits [] (ADR 028
+			// D-4 / C-9). Other collections keep their pre-existing behavior.
+			if r.commands == nil {
+				r.commands = make([]*CommandEntry, 0)
+			}
 			return r, r.save()
 		}
 		return nil, fmt.Errorf("load repository: %w", err)
@@ -258,15 +274,17 @@ func (r *JSONRepository) load() error {
 			return fmt.Errorf("migrate v6 to v7: %w", err)
 		}
 	} else {
-		// v7 and v8 share the same shape; v8 is purely additive (the
-		// pipelines key is simply absent in v7 files and loads as an empty
-		// list; ADR 010 D1.2).
+		// v7, v8 and v9 share the same shape; each is purely additive (the
+		// pipelines key is absent in v7 files and the commands key is absent in
+		// v7/v8 files, and each simply loads as an empty list; ADR 010 D1.2,
+		// ADR 028 D-4).
 		var unified struct {
 			SchemaVersion int                    `json:"schema_version"`
 			Runtimes      []*RuntimeEntry        `json:"runtimes"`
 			Models        []*ModelEntry          `json:"models"`
 			Instances     []*LaunchInstanceEntry `json:"instances"`
 			Pipelines     []*PipelineEntry       `json:"pipelines"`
+			Commands      []*CommandEntry        `json:"commands"`
 		}
 		if err := json.Unmarshal(data, &unified); err != nil {
 			return fmt.Errorf("unmarshal unified schema: %w", err)
@@ -275,6 +293,7 @@ func (r *JSONRepository) load() error {
 		r.models = unified.Models
 		r.instances = unified.Instances
 		r.pipelines = unified.Pipelines
+		r.commands = unified.Commands
 	}
 
 	if r.runtimes == nil {
@@ -288,6 +307,13 @@ func (r *JSONRepository) load() error {
 	}
 	if r.pipelines == nil {
 		r.pipelines = make([]*PipelineEntry, 0)
+	}
+	// The v5/v6 migration paths (migrateV5 / migrateV6ToV7) and the unified
+	// path on a v7/v8 file leave r.commands nil (the commands key is simply
+	// absent); normalize to an empty list so every load path yields a valid,
+	// non-nil command collection (ADR 028 D-4 / C-9).
+	if r.commands == nil {
+		r.commands = make([]*CommandEntry, 0)
 	}
 	r.backfillPipelineEntryIDs()
 
@@ -533,11 +559,12 @@ func (r *JSONRepository) saveLocked() error {
 
 func (r *JSONRepository) writeUnified(path string) error {
 	data, err := json.MarshalIndent(map[string]interface{}{
-		"schema_version": 8,
+		"schema_version": 9,
 		"runtimes":       r.runtimes,
 		"models":         r.models,
 		"instances":      r.instances,
 		"pipelines":      r.pipelines,
+		"commands":       r.commands,
 	}, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal JSON: %w", err)
@@ -555,7 +582,7 @@ func (r *JSONRepository) save() error {
 	return r.saveLocked()
 }
 
-func (r *JSONRepository) SchemaVersion() int { return 8 }
+func (r *JSONRepository) SchemaVersion() int { return 9 }
 
 func (r *JSONRepository) Upgrade() error { return r.save() }
 
@@ -1085,6 +1112,103 @@ func (r *JSONRepository) ListPipelines() ([]*PipelineEntry, error) {
 	defer r.mu.RUnlock()
 	out := make([]*PipelineEntry, len(r.pipelines))
 	for i, e := range r.pipelines {
+		cp := *e
+		out[i] = &cp
+	}
+	return out, nil
+}
+
+// ─── Command CRUD ───
+//
+// Saved-command definitions (ADR 028 D-3/D-4). These methods are pure
+// persistence — the same contract as the Model/Pipeline CRUD above: value
+// copies so no mutable internal pointer escapes, a single durable write per
+// mutation with rollback of the in-memory state on write failure, and no
+// target validation or cascade here. Closed-set and target-existence
+// validation (D-6) and missing-target preservation (D-7) are the
+// application-layer CommandService's job (ADR 028 I-2/I-4); deleting a
+// model or pipeline in those methods therefore never touches the commands
+// collection, and a command whose target_id no longer resolves persists
+// unchanged across save/reload.
+
+func (r *JSONRepository) CreateCommand(e *CommandEntry) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e.ID == "" {
+		e.ID = r.idGenerator()
+	}
+	now := time.Now()
+	e.CreatedAt = now
+	e.UpdatedAt = now
+	for _, x := range r.commands {
+		if x.ID == e.ID {
+			return fmt.Errorf("command already exists: %s", e.ID)
+		}
+	}
+	cp := *e
+	previous := r.commands
+	r.commands = append(r.commands, &cp)
+	if err := r.saveLocked(); err != nil {
+		r.commands = previous
+		return err
+	}
+	return nil
+}
+
+func (r *JSONRepository) GetCommand(id string) (*CommandEntry, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, e := range r.commands {
+		if e.ID == id {
+			cp := *e
+			return &cp, nil
+		}
+	}
+	return nil, fmt.Errorf("command not found: %s", id)
+}
+
+func (r *JSONRepository) UpdateCommand(e *CommandEntry) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i, x := range r.commands {
+		if x.ID == e.ID {
+			e.UpdatedAt = time.Now()
+			cp := *e
+			previous := r.commands[i]
+			r.commands[i] = &cp
+			if err := r.saveLocked(); err != nil {
+				r.commands[i] = previous
+				return err
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("command not found: %s", e.ID)
+}
+
+func (r *JSONRepository) DeleteCommand(id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i, e := range r.commands {
+		if e.ID == id {
+			previous := make([]*CommandEntry, len(r.commands))
+			copy(previous, r.commands)
+			r.commands = append(r.commands[:i], r.commands[i+1:]...)
+			if err := r.saveLocked(); err != nil {
+				r.commands = previous
+				return err
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("command not found: %s", id)
+}
+
+func (r *JSONRepository) ListCommands() ([]*CommandEntry, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]*CommandEntry, len(r.commands))
+	for i, e := range r.commands {
 		cp := *e
 		out[i] = &cp
 	}
