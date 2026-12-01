@@ -252,6 +252,10 @@
                     <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="4" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="20" cy="12" r="2"/><line x1="6" y1="12" x2="10" y2="12"/><line x1="14" y1="12" x2="18" y2="12"/></svg>
                     <span data-i18n="nav.pipelines">Пайплайны</span>
                 </button>
+                <button class="nav-item" data-view="commands" onclick="navigate('commands')">
+                    <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l6-5-6-5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+                    <span data-i18n="nav.commands">Команды</span>
+                </button>
             </nav>
             <div class="sidebar-divider"></div>
             <div class="sidebar-label" data-i18n="nav.advanced">ДОПОЛНИТЕЛЬНО</div>
@@ -469,6 +473,30 @@
                 <div id="resources-content"></div>
             </section>
 
+            <!-- View: Commands (ADR 028 I-5) -->
+            <section class="view" id="view-commands">
+                <div class="view-header">
+                    <h1 data-i18n="commands.title">Команды</h1>
+                    <button class="btn btn-primary btn-sm" onclick="openCommandModal()" data-i18n="commands.new">Новая команда</button>
+                </div>
+                <div class="empty-state" id="commands-empty" style="display:none;">
+                    <p data-i18n="commands.empty">Сохранённых команд нет.</p>
+                </div>
+                <div id="commands-compact" class="compact-list"></div>
+                <div class="table-fit" id="commands-table-wrap">
+                    <table class="data-table">
+                        <thead><tr>
+                            <th data-i18n="commands.col.name">Имя</th>
+                            <th data-i18n="commands.col.target">Цель</th>
+                            <th data-i18n="commands.col.action">Действие</th>
+                            <th data-i18n="commands.col.status">Статус</th>
+                            <th></th>
+                        </tr></thead>
+                        <tbody id="commands-body"></tbody>
+                    </table>
+                </div>
+            </section>
+
             <!-- View: Advanced - Settings -->
             <section class="view" id="view-adv-settings">
                 <div class="view-header">
@@ -501,6 +529,7 @@
                         </div>
                         <div class="notice notice-warning portable-warning-box">
                             <p class="hint-text" data-i18n="portable.warning">Значения переменных окружения НЕ экспортируются. Экспортируются только имена ключей. Args экспортируются как есть и могут содержать конфиденциальные данные (API-ключи, токены, пути). GoAl не выполняет детекцию секретов в Args.</p>
+                            <p class="hint-text" data-i18n="portable.commands_notice">Сохранённые команды не входят в переносимый экспорт/импорт. Для их переноса используйте полный резервный файл goal_repo.json.</p>
                         </div>
                         <div class="portable-subsection">
                             <h4 data-i18n="portable.import.title">Импорт</h4>
@@ -583,6 +612,28 @@
                     <div id="pl-models-container"></div>
                 </div>
                 <div class="modal-actions"><button type="submit" class="btn btn-primary" id="pipeline-submit-btn" data-i18n="pipelines.btn.create">Создать</button><button type="button" class="btn btn-ghost" onclick="closeModal('pipeline-modal')" data-i18n="common.cancel">Отмена</button></div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Command Modal (create + edit, ADR 028 I-5) -->
+    <div id="command-modal" class="modal-overlay" style="display:none;">
+        <div class="modal-box">
+            <div class="modal-header"><h2 id="command-modal-title" data-i18n="commands.create.title">Новая команда</h2><button class="modal-close" onclick="closeModal('command-modal')">&times;</button></div>
+            <form id="command-form" onsubmit="return handleCommandSubmit(event)">
+                <input type="hidden" name="id">
+                <div class="form-group"><label data-i18n="commands.field.name">Имя *</label><input type="text" name="name" required></div>
+                <div class="form-group"><label data-i18n="commands.field.target_type">Тип цели</label><select name="target_type" id="command-target-type" onchange="onCommandTargetTypeChange()">
+                    <option value="model" data-i18n="commands.target_type.model">Модель</option>
+                    <option value="pipeline" data-i18n="commands.target_type.pipeline">Пайплайн</option>
+                </select></div>
+                <div class="form-group"><label data-i18n="commands.field.target">Цель</label><select name="target_id" id="command-target-select"></select><div id="command-copy-hint" class="hint-text" style="display:none; margin-top:6px;" data-i18n="commands.copy.missing_target">Сохранённая цель больше не существует. Выберите действующую цель перед сохранением.</div></div>
+                <div class="form-group"><label data-i18n="commands.field.action">Действие</label><select name="action">
+                    <option value="start" data-i18n="commands.action.start">Запустить</option>
+                    <option value="stop" data-i18n="commands.action.stop">Остановить</option>
+                    <option value="restart" data-i18n="commands.action.restart">Перезапустить</option>
+                </select></div>
+                <div class="modal-actions"><button type="submit" class="btn btn-primary" id="command-submit-btn" data-i18n="commands.btn.create">Создать</button><button type="button" class="btn btn-ghost" onclick="closeModal('command-modal')" data-i18n="common.cancel">Отмена</button></div>
             </form>
         </div>
     </div>

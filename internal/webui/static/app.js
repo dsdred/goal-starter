@@ -20,6 +20,8 @@ let modelsData = [];
 let instancesData = [];
 let historyData = [];
 let pipelinesData = [];
+let commandsData = [];
+let commandRunInFlight = {};
 
 let wizStep = 1;
 let wizEditId = null;
@@ -102,6 +104,16 @@ async function setLanguage(lang) {
     if (document.getElementById('pipeline-modal').style.display === 'flex') {
         document.getElementById('pipeline-modal-title').textContent =
             document.getElementById('pipeline-form').id.value ? t('pipelines.edit.title') : t('pipelines.create.title');
+    }
+    // The command modal's title + submit button are JS-set (the field labels and
+    // option rows are static [data-i18n] refreshed by applyI18n above); the unsaved
+    // field values are left untouched so a language switch preserves the draft.
+    const commandModal = document.getElementById('command-modal');
+    if (commandModal && commandModal.style.display === 'flex') {
+        const commandForm = document.getElementById('command-form');
+        const isCommandEdit = commandForm.querySelector('[name=id]').value ? true : false;
+        document.getElementById('command-modal-title').textContent = isCommandEdit ? t('commands.edit.title') : t('commands.create.title');
+        document.getElementById('command-submit-btn').textContent = isCommandEdit ? t('commands.btn.save') : t('commands.btn.create');
     }
 }
 
@@ -528,6 +540,7 @@ function renderAll() {
     renderAdvInstances();
     renderHistory();
     renderResources();
+    renderCommands();
     updateLogInstanceSelect();
     // Table labels change width with language/data: re-evaluate the shared
     // TABLE-iff-fits contract after the whole render pass.
@@ -1397,6 +1410,7 @@ function navigate(view) {
         stopResourcesRefresh();
     }
     if (view === 'adv-settings') loadSettings();
+    if (view === 'commands') loadCommands();
 }
 
 // ─── Wizard (create / edit model) ───────────────────────────────────────────
@@ -2546,7 +2560,8 @@ function bindTooltipSystem() {
 const fitViews = [
     { table: 'runtimes-table-wrap', cards: 'runtimes-compact' },
     { table: 'instances-table-wrap', cards: 'instances-compact' },
-    { table: 'history-table-wrap', cards: 'history-compact' }
+    { table: 'history-table-wrap', cards: 'history-compact' },
+    { table: 'commands-table-wrap', cards: 'commands-compact' }
 ];
 
 function applyFit(view) {
@@ -3428,6 +3443,222 @@ function stopResourcesRefresh() {
 
 let lastMetrics = {};
 
+// ─── Commands (ADR 028 I-5) ────────────────────────────────────────────────
+
+let commandsInFlight = false;
+
+async function loadCommands() {
+    if (commandsInFlight) return;
+    commandsInFlight = true;
+    try {
+        commandsData = await api('/commands');
+    } catch {
+        commandsData = [];
+    }
+    commandsInFlight = false;
+    renderCommands();
+}
+
+function commandActionLabel(action) {
+    return t('commands.action.' + action);
+}
+
+function commandTargetTypeLabel(type) {
+    return t('commands.target_type.' + type);
+}
+
+function commandStatusBadge(missing) {
+    return missing
+        ? '<span class="status-badge stale">' + esc(t('commands.status.missing')) + '</span>'
+        : '<span class="status-badge running">' + esc(t('commands.status.available')) + '</span>';
+}
+
+// Action order: Run / Edit / Copy / Delete. Run is omitted entirely when the
+// saved target no longer exists (Owner UI adjustment, ADR-028 D-7); Edit, Copy
+// and Delete stay so the command can be repointed, duplicated, or removed.
+function commandActionButtons(c, missing) {
+    const runBtn = missing ? '' : iconBtn(ICONS.start, t('commands.run'), 'success', 'runCommand', c.id);
+    return runBtn +
+        iconBtn(ICONS.edit, t('commands.edit'), 'ghost', 'openCommandModal', c.id) +
+        iconBtn(ICONS.copy, t('commands.copy'), 'ghost', 'copyCommand', c.id) +
+        iconBtn(ICONS.del, t('commands.delete'), 'danger', 'deleteCommand', c.id);
+}
+
+function commandTargetLabel(missing, c) {
+    return missing ? '—' : (c.target_name || c.target_id);
+}
+
+function renderCommands() {
+    const empty = document.getElementById('commands-empty');
+    const wrap = document.getElementById('commands-table-wrap');
+    const body = document.getElementById('commands-body');
+    const compact = document.getElementById('commands-compact');
+    if (!body) return;
+    if (commandsData.length === 0) {
+        body.innerHTML = '';
+        if (empty) empty.style.display = '';
+        if (wrap) { wrap.style.display = 'none'; wrap.dataset.has = '0'; }
+        if (compact) { compact.classList.remove('visible'); compact.innerHTML = ''; }
+        return;
+    }
+    if (empty) empty.style.display = 'none';
+    if (wrap) { wrap.style.display = ''; wrap.dataset.has = '1'; }
+    body.innerHTML = commandsData.map(function (c) {
+        const missing = c.target_missing;
+        const targetName = commandTargetLabel(missing, c);
+        return '<tr>' +
+            '<td class="cmd-name" title="' + esc(c.name) + '">' + esc(c.name) + '</td>' +
+            '<td class="cmd-target">' +
+            '<span class="cmd-target-name" title="' + esc(targetName) + '">' + esc(targetName) + '</span>' +
+            '<span class="cmd-target-type">' + esc(commandTargetTypeLabel(c.target_type)) + '</span></td>' +
+            '<td class="cmd-action">' + esc(commandActionLabel(c.action)) + '</td>' +
+            '<td class="cmd-status">' + commandStatusBadge(missing) + '</td>' +
+            '<td class="actions-cell"><div class="action-group">' + commandActionButtons(c, missing) + '</div></td>' +
+            '</tr>';
+    }).join('');
+    if (compact) {
+        compact.classList.add('visible');
+        compact.innerHTML = commandsData.map(function (c) {
+            const missing = c.target_missing;
+            const targetLine = commandTargetLabel(missing, c) + ' · ' + commandTargetTypeLabel(c.target_type);
+            return '<div class="compact-row">' +
+                '<div class="compact-main">' +
+                    '<div class="compact-l1"><span class="compact-title" title="' + esc(c.name) + '">' + esc(c.name) + '</span>' + commandStatusBadge(missing) + '</div>' +
+                    '<div class="compact-l2" title="' + esc(targetLine) + '">' + esc(targetLine) + '</div>' +
+                    '<div class="compact-l3">' + esc(commandActionLabel(c.action)) + '</div>' +
+                '</div>' +
+                '<div class="compact-actions">' + commandActionButtons(c, missing) + '</div>' +
+            '</div>';
+        }).join('');
+    }
+    applyFit(fitViews[3]);
+}
+
+function commandTargetOptions(type, selectedId) {
+    const src = type === 'pipeline' ? pipelinesData : modelsData;
+    return src.map(function (e) {
+        return '<option value="' + esc(e.id) + '"' + (e.id === selectedId ? ' selected' : '') + '>' + esc(e.name) + '</option>';
+    }).join('');
+}
+
+function populateCommandTargets(selectedId, missing) {
+    const typeSel = document.getElementById('command-target-type');
+    const targetSel = document.getElementById('command-target-select');
+    if (!typeSel || !targetSel) return;
+    let html = commandTargetOptions(typeSel.value, selectedId);
+    // A copied missing-target command keeps its original target reference as an
+    // inert (unselectable) placeholder: value="" so the server rejects a save
+    // until the user picks a live target — never re-binding by name.
+    if (missing) {
+        html = '<option value="" disabled selected>' + esc(t('commands.copy.missing_target')) + '</option>' + html;
+    }
+    targetSel.innerHTML = html;
+}
+
+function onCommandTargetTypeChange() {
+    populateCommandTargets('');
+    // Actively switching the target type discards the copied missing-target
+    // placeholder; the new (live) target is valid, so clear the repoint hint.
+    const copyHint = document.getElementById('command-copy-hint');
+    if (copyHint) copyHint.style.display = 'none';
+}
+
+function openCommandModal(id) {
+    const modal = document.getElementById('command-modal');
+    const form = document.getElementById('command-form');
+    if (!modal || !form) return;
+    form.reset();
+    const isEdit = !!id;
+    let entry = null;
+    if (isEdit) {
+        entry = commandsData.find(function (c) { return c.id === id; });
+        if (!entry) return;
+    }
+    form.querySelector('[name=id]').value = isEdit ? id : '';
+    form.querySelector('[name=name]').value = entry ? entry.name : '';
+    form.querySelector('[name=target_type]').value = entry ? entry.target_type : 'model';
+    form.querySelector('[name=action]').value = entry ? entry.action : 'start';
+    populateCommandTargets(entry ? entry.target_id : '');
+    document.getElementById('command-modal-title').textContent = isEdit ? t('commands.edit.title') : t('commands.create.title');
+    document.getElementById('command-submit-btn').textContent = isEdit ? t('commands.btn.save') : t('commands.btn.create');
+    const copyHint = document.getElementById('command-copy-hint');
+    if (copyHint) copyHint.style.display = 'none';
+    modal.style.display = 'flex';
+}
+
+// Duplicate (ENTITY-DUPLICATE-01 convention): open the create dialog prefilled
+// with the source's name (localized "Copy of {name}" default), target type,
+// action, and target. No auto-submit; a new ID and timestamps are assigned only
+// after a successful create, and the original entry is never mutated. For a
+// missing-target source the original target reference is preserved (an inert
+// placeholder option) and a localized hint requires an explicit valid target
+// before saving — the target is never re-bound by name.
+function copyCommand(id) {
+    const src = commandsData.find(function (c) { return c.id === id; });
+    if (!src) return;
+    openCommandModal();
+    const form = document.getElementById('command-form');
+    form.querySelector('[name=id]').value = '';
+    form.querySelector('[name=name]').value = t('entity.copy.name', { name: src.name });
+    form.querySelector('[name=target_type]').value = src.target_type;
+    form.querySelector('[name=action]').value = src.action;
+    populateCommandTargets(src.target_id, src.target_missing);
+    const copyHint = document.getElementById('command-copy-hint');
+    if (copyHint) copyHint.style.display = src.target_missing ? '' : 'none';
+}
+
+async function handleCommandSubmit(e) {
+    e.preventDefault();
+    const f = e.target;
+    const id = f.querySelector('[name=id]').value;
+    const body = {
+        name: f.name.value,
+        target_type: f.target_type.value,
+        action: f.action.value,
+        target_id: f.target_id.value,
+    };
+    const method = id ? 'PUT' : 'POST';
+    const url = id ? '/commands/' + id : '/commands';
+    try {
+        await api(url, { method: method, body: JSON.stringify(body) });
+        closeModal('command-modal');
+        showToast(t('common.saved'), 'success');
+        await loadCommands();
+    } catch (err) {
+        showToast(friendlyError(err), 'error');
+    }
+    return false;
+}
+
+function deleteCommand(id) {
+    const entry = commandsData.find(function (c) { return c.id === id; });
+    const label = entry ? entry.name : id;
+    showConfirm(t('commands.delete.confirm', { name: label }), async function () {
+        try {
+            await api('/commands/' + id, { method: 'DELETE' });
+            closeConfirm();
+            showToast(t('common.deleted'), 'success');
+            await loadCommands();
+        } catch (err) {
+            showToast(friendlyError(err), 'error');
+        }
+    });
+}
+
+async function runCommand(id) {
+    if (commandRunInFlight[id]) return;
+    commandRunInFlight[id] = true;
+    try {
+        await api('/commands/' + id + '/execute', { method: 'POST' });
+        showToast(t('commands.run.accepted'), 'success');
+        await loadCommands();
+    } catch (err) {
+        showToast(friendlyError(err), 'error');
+    } finally {
+        commandRunInFlight[id] = false;
+    }
+}
+
 // ─── Expose to global scope for inline onclick handlers ────────────────────
 
 window.handleLogin = handleLogin;
@@ -3465,6 +3696,14 @@ window.closeModal = closeModal;
 window.closeConfirm = closeConfirm;
 window.reloadAllData = reloadAllData;
 window.loadResources = loadResources;
+window.loadCommands = loadCommands;
+window.renderCommands = renderCommands;
+window.openCommandModal = openCommandModal;
+window.copyCommand = copyCommand;
+window.handleCommandSubmit = handleCommandSubmit;
+window.onCommandTargetTypeChange = onCommandTargetTypeChange;
+window.deleteCommand = deleteCommand;
+window.runCommand = runCommand;
 window.showToast = showToast;
 window.addWizEnvRow = addWizEnvRow;
 window.addEnvRow = addEnvRow;

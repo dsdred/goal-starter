@@ -73,9 +73,9 @@ async function main() {
       const groups = document.querySelectorAll('.sidebar-nav');
       return [...groups].map(g => [...g.querySelectorAll('.nav-item')].map(b => b.dataset.view));
     });
-    const expectedMain = ['models', 'adv-runtimes', 'pipelines'];
+    const expectedMain = ['models', 'adv-runtimes', 'pipelines', 'commands'];
     const expectedAdv = ['logs', 'history', 'adv-instances', 'resources', 'adv-settings'];
-    suite.log('1.4 RU nav: main group order is models→runtimes→pipelines',
+    suite.log('1.4 RU nav: main group order is models→runtimes→pipelines→commands (ADR 028 I-5)',
       JSON.stringify(navGroups[0]) === JSON.stringify(expectedMain), `got=${JSON.stringify(navGroups[0])}`);
     suite.log('1.5 RU nav: additional group order is logs→history→instances→resources→settings',
       JSON.stringify(navGroups[1]) === JSON.stringify(expectedAdv), `got=${JSON.stringify(navGroups[1])}`);

@@ -471,6 +471,18 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
 .data-table td.inst-model { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
 .data-table td.inst-state { white-space: nowrap; overflow-wrap: normal; }
 .data-table td.inst-time { white-space: normal; overflow-wrap: normal; word-break: normal; }
+/* Commands table geometry (G3-COMMANDS-02 I-5): the command name and action are
+   short tokens that must never fragment into letters, the state badge never
+   wraps, and the target column shows the target name above a muted type caption.
+   Scoped to `.data-table td.cmd-*` so they outrank the generic
+   `.data-table td { overflow-wrap: anywhere }` rule that fragments words when a
+   column is squeezed at narrow widths. */
+.data-table td.cmd-name { white-space: nowrap; overflow-wrap: normal; overflow: hidden; text-overflow: ellipsis; max-width: 280px; }
+.data-table td.cmd-target { white-space: normal; overflow-wrap: normal; }
+.data-table td.cmd-action { white-space: nowrap; overflow-wrap: normal; }
+.data-table td.cmd-status { white-space: nowrap; overflow-wrap: normal; }
+.cmd-target-name { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px; font-weight: 500; color: var(--text-primary); }
+.cmd-target-type { display: block; white-space: nowrap; font-size: 0.72rem; color: var(--text-muted); margin-top: 1px; }
 
 /* Compact entity rows (mobile / intermediate widths) */
 .compact-list { display: none; flex-direction: column; gap: 6px; }
@@ -684,7 +696,7 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
     visibility: hidden; pointer-events: none;
 }
 .table-fit.fit-table { position: static; visibility: visible; height: auto; }
-#runtimes-compact.visible, #instances-compact.visible, #history-compact.visible { display: flex; }
+#runtimes-compact.visible, #instances-compact.visible, #history-compact.visible, #commands-compact.visible { display: flex; }
 
 /* Empty state */
 .empty-state { text-align: center; padding: 2rem 1rem; color: var(--text-muted); }
