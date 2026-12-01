@@ -16,8 +16,13 @@ import (
 // bridges to the durable audit.AuditLogger (wired at application startup in
 // I-4); tests inject a capturing sink. Keeping the sink behind this interface
 // keeps the service free of net/http (ADR 028 D-5/D-8a).
+//
+// The sink receives the operation's context: the request's actor + source IP are
+// carried on it (audit.WithActorIP, resolved by the HTTP adapter) and read back
+// there (audit.ActorIP), so the service forwards operation-scoped attribution
+// without holding any per-request state and without importing net/http.
 type AuditSink interface {
-	Log(event string, detail map[string]string)
+	Log(ctx context.Context, event string, detail map[string]string)
 }
 
 // CommandService owns the saved-command CRUD, the D-6 closed-set + target
@@ -127,7 +132,7 @@ func (s *CommandService) CreateCommand(ctx context.Context, e *storage.CommandEn
 	if err := s.repo.CreateCommand(e); err != nil {
 		return err
 	}
-	s.emitAudit(audit.EventCommandCreate, map[string]string{"id": e.ID})
+	s.emitAudit(ctx, audit.EventCommandCreate, map[string]string{"id": e.ID})
 	return nil
 }
 
@@ -162,7 +167,7 @@ func (s *CommandService) UpdateCommand(ctx context.Context, e *storage.CommandEn
 	if err := s.repo.UpdateCommand(e); err != nil {
 		return err
 	}
-	s.emitUpdateAudit(existing, e)
+	s.emitUpdateAudit(ctx, existing, e)
 	return nil
 }
 
@@ -176,7 +181,7 @@ func (s *CommandService) DeleteCommand(ctx context.Context, id string) error {
 	if err := s.repo.DeleteCommand(id); err != nil {
 		return err
 	}
-	s.emitAudit(audit.EventCommandDelete, map[string]string{"id": id})
+	s.emitAudit(ctx, audit.EventCommandDelete, map[string]string{"id": id})
 	return nil
 }
 
@@ -481,16 +486,20 @@ func (s *CommandService) dispatchInstanceRestart(ctx context.Context, id string,
 }
 
 // emitAudit records a success-only, identifier-only, fail-open audit event (D-11).
-// A nil sink or a failing sink never affects the CRUD result.
-func (s *CommandService) emitAudit(event string, detail map[string]string) {
+// The operation's context is forwarded so the sink resolves the request's actor +
+// IP (operation-scoped; the service holds no per-request state). A nil sink or a
+// failing sink never affects the CRUD result.
+func (s *CommandService) emitAudit(ctx context.Context, event string, detail map[string]string) {
 	if s.audit != nil {
-		s.audit.Log(event, detail)
+		s.audit.Log(ctx, event, detail)
 	}
 }
 
 // emitUpdateAudit records command.update with the names of the changed editable
-// fields (never their values), matching the model.update handler convention.
-func (s *CommandService) emitUpdateAudit(existing, updated *storage.CommandEntry) {
+// fields (never their values), matching the model.update handler convention. A
+// no-op update (nothing changed beyond the id) is not audited — the same guard
+// model.update applies — so the detail always names at least one real change.
+func (s *CommandService) emitUpdateAudit(ctx context.Context, existing, updated *storage.CommandEntry) {
 	changed := map[string]string{"id": updated.ID}
 	if updated.Name != existing.Name {
 		changed["name"] = "changed"
@@ -504,5 +513,8 @@ func (s *CommandService) emitUpdateAudit(existing, updated *storage.CommandEntry
 	if updated.TargetID != existing.TargetID {
 		changed["target_id"] = "changed"
 	}
-	s.emitAudit(audit.EventCommandUpdate, changed)
+	if len(changed) == 1 {
+		return
+	}
+	s.emitAudit(ctx, audit.EventCommandUpdate, changed)
 }

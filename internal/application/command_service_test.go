@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/dsdred/goal/internal/storage"
+	"github.com/dsdred/goal/internal/webui/audit"
 	apierrors "github.com/dsdred/goal/internal/webui/errors"
 )
 
@@ -22,16 +23,19 @@ type captureAudit struct {
 type capturedAuditEvent struct {
 	event  string
 	detail map[string]string
+	actor  string
+	ip     string
 }
 
-func (c *captureAudit) Log(event string, detail map[string]string) {
+func (c *captureAudit) Log(ctx context.Context, event string, detail map[string]string) {
+	actor, ip := audit.ActorIP(ctx)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	d := make(map[string]string, len(detail))
 	for k, v := range detail {
 		d[k] = v
 	}
-	c.events = append(c.events, capturedAuditEvent{event: event, detail: d})
+	c.events = append(c.events, capturedAuditEvent{event: event, detail: d, actor: actor, ip: ip})
 }
 
 func (c *captureAudit) byName(name string) []capturedAuditEvent {
@@ -60,7 +64,7 @@ func (c *captureAudit) hasName(name string) bool {
 // every event. The service must not let this affect a persisted operation.
 type dropAudit struct{}
 
-func (dropAudit) Log(string, map[string]string) {}
+func (dropAudit) Log(context.Context, string, map[string]string) {}
 
 type commandEnv struct {
 	repo  storage.Repository
@@ -404,6 +408,33 @@ func TestCommandService_AuditFailureDoesNotInvalidate(t *testing.T) {
 	}
 	if list, _ := repo.ListCommands(); len(list) != 1 || list[0].ID != cmd.ID {
 		t.Fatalf("the command must persist despite the audit failure: %+v", list)
+	}
+}
+
+// The service forwards the operation-scoped audit attribution (the actor + source
+// IP carried on the context by the HTTP adapter) to its sink (ADR 028 D-11): it
+// holds no per-request state, so concurrent requests are isolated by their contexts.
+func TestCommandService_AuditCarriesOperationScopedContext(t *testing.T) {
+	repo, err := storage.NewJSONRepository(filepath.Join(t.TempDir(), "goal_repo.json"))
+	if err != nil {
+		t.Fatalf("NewJSONRepository: %v", err)
+	}
+	a := &captureAudit{}
+	svc := NewCommandService(repo, nil, nil).WithAudit(a)
+	m := &storage.ModelEntry{Name: "M", RuntimeID: "rt-test"}
+	if err := repo.CreateModel(m); err != nil {
+		t.Fatalf("CreateModel: %v", err)
+	}
+	ctx := audit.WithActorIP(context.Background(), "alice", "7.6.5.4")
+	if err := svc.CreateCommand(ctx, &storage.CommandEntry{Name: "c", TargetType: "model", Action: "start", TargetID: m.ID}); err != nil {
+		t.Fatalf("CreateCommand: %v", err)
+	}
+	creates := a.byName(audit.EventCommandCreate)
+	if len(creates) != 1 {
+		t.Fatalf("command.create events = %d, want 1", len(creates))
+	}
+	if creates[0].actor != "alice" || creates[0].ip != "7.6.5.4" {
+		t.Fatalf("the service must forward the operation-scoped actor/ip to the sink: actor %q ip %q, want alice/7.6.5.4", creates[0].actor, creates[0].ip)
 	}
 }
 

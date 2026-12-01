@@ -27,24 +27,25 @@ const (
 
 // RouteRegistry registers all HTTP routes.
 type RouteRegistry struct {
-	authHandler       *AuthHandler
-	runtimeHandler    *RuntimesHandler
-	modelHandler      *ModelsHandler
-	instanceHandler   *InstancesHandler
-	commandSvc        *application.CommandService
-	commandHandler    *CommandsHandler
-	pipelineHandler   *PipelineHandler
-	systemHandler     *SystemHandler
-	auditHandler      *AuditHandler
-	csrf              *security.CSRF
-	sessionStore      *security.SessionStore
-	passwordStore     *security.PasswordStore
-	loginLimiter      *security.RateLimiter
-	loggingMiddleware func(http.Handler) http.Handler
-	authEnabled       bool
-	staticFS          fs.FS
-	audit             *audit.AuditLogger
-	portableHandler   *PortableHandler
+	authHandler        *AuthHandler
+	runtimeHandler     *RuntimesHandler
+	modelHandler       *ModelsHandler
+	instanceHandler    *InstancesHandler
+	commandSvc         *application.CommandService
+	commandHandler     *CommandsHandler
+	commandCRUDHandler *CommandsCRUDHandler
+	pipelineHandler    *PipelineHandler
+	systemHandler      *SystemHandler
+	auditHandler       *AuditHandler
+	csrf               *security.CSRF
+	sessionStore       *security.SessionStore
+	passwordStore      *security.PasswordStore
+	loginLimiter       *security.RateLimiter
+	loggingMiddleware  func(http.Handler) http.Handler
+	authEnabled        bool
+	staticFS           fs.FS
+	audit              *audit.AuditLogger
+	portableHandler    *PortableHandler
 }
 
 type RouteRegistryOption func(*RouteRegistry)
@@ -149,6 +150,15 @@ func WithAuditLogger(logger *audit.AuditLogger) RouteRegistryOption {
 			r.pipelineHandler.WithAudit(logger).WithSessionStore(r.sessionStore)
 		}
 		r.commandHandler.WithAudit(logger).WithSessionStore(r.sessionStore)
+		// The CommandService OWNS the command.* definition audit (D-11): the real
+		// logger is bridged onto its AuditSink here, and the CRUD adapter resolves
+		// each request's actor + IP into the operation context the service
+		// forwards to the sink. A CRUD mutation is therefore recorded exactly
+		// once, by the service (identifier-only, success-only, fail-open) — with
+		// no handler-side emission and no per-request state in the shared service.
+		// The delegated execute path reuses commandHandler's lifecycle audit.
+		r.commandSvc.WithAudit(commandAuditBridge{logger: logger})
+		r.commandCRUDHandler.WithSessionStore(r.sessionStore)
 		r.auditHandler = NewAuditHandler(logger)
 	}
 }
@@ -166,21 +176,23 @@ func NewRouteRegistry(
 	opts ...RouteRegistryOption,
 ) *RouteRegistry {
 	commandSvc := application.NewCommandService(repo, instanceSvc, pipelineSvc)
+	commandHandler := NewCommandsHandler(commandSvc)
 	r := &RouteRegistry{
-		authHandler:     NewAuthHandler(sessionStore, passwordStore, csrf),
-		runtimeHandler:  NewRuntimesHandler(runtimeSvc, instanceSvc, supervisor, csrf),
-		modelHandler:    NewModelsHandler(modelSvc, instanceSvc, supervisor, repo, csrf),
-		instanceHandler: NewInstancesHandler(instanceSvc, csrf),
-		commandSvc:      commandSvc,
-		commandHandler:  NewCommandsHandler(commandSvc),
-		pipelineHandler: NewPipelineHandler(pipelineSvc, repo, instanceSvc, csrf),
-		systemHandler:   NewSystemHandler(supervisor, sessionStore, csrf, instanceSvc),
-		portableHandler: NewPortableHandler(repo),
-		csrf:            csrf,
-		sessionStore:    sessionStore,
-		passwordStore:   passwordStore,
-		loginLimiter:    security.NewRateLimiter(loginRateLimit, loginRateWindow),
-		authEnabled:     true,
+		authHandler:        NewAuthHandler(sessionStore, passwordStore, csrf),
+		runtimeHandler:     NewRuntimesHandler(runtimeSvc, instanceSvc, supervisor, csrf),
+		modelHandler:       NewModelsHandler(modelSvc, instanceSvc, supervisor, repo, csrf),
+		instanceHandler:    NewInstancesHandler(instanceSvc, csrf),
+		commandSvc:         commandSvc,
+		commandHandler:     commandHandler,
+		commandCRUDHandler: NewCommandsCRUDHandler(commandSvc, repo, commandHandler),
+		pipelineHandler:    NewPipelineHandler(pipelineSvc, repo, instanceSvc, csrf),
+		systemHandler:      NewSystemHandler(supervisor, sessionStore, csrf, instanceSvc),
+		portableHandler:    NewPortableHandler(repo),
+		csrf:               csrf,
+		sessionStore:       sessionStore,
+		passwordStore:      passwordStore,
+		loginLimiter:       security.NewRateLimiter(loginRateLimit, loginRateWindow),
+		authEnabled:        true,
 	}
 	if pipelineSvc != nil {
 		modelSvc.WithPipelineIntegrity(pipelineSvc.ListPipelinesReferencingModel)
@@ -250,6 +262,18 @@ func (r *RouteRegistry) Build() http.Handler {
 
 	// Commands (ADR 024 Stage 1): one dispatch point that delegates to the services.
 	mux.HandleFunc("POST /api/v1/commands/execute", r.requireAuthCSRF(r.commandHandler.Execute))
+
+	// Saved-command CRUD + execute (ADR 028 D-9): a thin adapter over the shared
+	// CommandService. Reads are requireAuth; mutations + execute are
+	// requireAuthCSRF. The parameterized {id} routes and the literal
+	// /commands/execute route are distinct (Go 1.22 pattern matching) and do not
+	// conflict.
+	mux.HandleFunc("GET /api/v1/commands", r.requireAuth(r.commandCRUDHandler.List))
+	mux.HandleFunc("POST /api/v1/commands", r.requireAuthCSRF(r.commandCRUDHandler.Create))
+	mux.HandleFunc("GET /api/v1/commands/{id}", r.requireAuth(r.commandCRUDHandler.Get))
+	mux.HandleFunc("PUT /api/v1/commands/{id}", r.requireAuthCSRF(r.commandCRUDHandler.Update))
+	mux.HandleFunc("DELETE /api/v1/commands/{id}", r.requireAuthCSRF(r.commandCRUDHandler.Delete))
+	mux.HandleFunc("POST /api/v1/commands/{id}/execute", r.requireAuthCSRF(r.commandCRUDHandler.ExecuteSaved))
 
 	// Runtimes CRUD.
 	mux.HandleFunc("GET /api/v1/runtimes", r.requireAuth(r.runtimeHandler.List))
