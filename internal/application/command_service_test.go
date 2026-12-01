@@ -75,7 +75,7 @@ func newCommandEnv(t *testing.T) *commandEnv {
 		t.Fatalf("NewJSONRepository: %v", err)
 	}
 	a := &captureAudit{}
-	return &commandEnv{repo: repo, svc: NewCommandService(repo).WithAudit(a), audit: a}
+	return &commandEnv{repo: repo, svc: NewCommandService(repo, nil, nil).WithAudit(a), audit: a}
 }
 
 func (e *commandEnv) addModel(t *testing.T, name string) string {
@@ -393,7 +393,7 @@ func TestCommandService_AuditFailureDoesNotInvalidate(t *testing.T) {
 		t.Fatalf("NewJSONRepository: %v", err)
 	}
 	// A failing (dropping) audit sink must not invalidate a persisted create.
-	svc := NewCommandService(repo).WithAudit(dropAudit{})
+	svc := NewCommandService(repo, nil, nil).WithAudit(dropAudit{})
 	m := &storage.ModelEntry{Name: "M", RuntimeID: "rt-test"}
 	if err := repo.CreateModel(m); err != nil {
 		t.Fatalf("CreateModel: %v", err)
@@ -418,7 +418,7 @@ func TestCommandService_RepositoryIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewJSONRepository: %v", err)
 	}
-	svc := NewCommandService(repo)
+	svc := NewCommandService(repo, nil, nil)
 	m := &storage.ModelEntry{Name: "M", RuntimeID: "rt-test"}
 	if err := repo.CreateModel(m); err != nil {
 		t.Fatalf("CreateModel: %v", err)

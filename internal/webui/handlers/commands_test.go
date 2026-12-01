@@ -43,7 +43,7 @@ func newCommandsTestEnv(t *testing.T) (*CommandsHandler, *ModelsHandler, *proces
 
 	insSvc := application.NewInstanceService(sup, repo)
 	csrf := security.NewCSRF()
-	hCommands := NewCommandsHandler(insSvc, application.NewPipelineService(sup, repo), repo)
+	hCommands := NewCommandsHandler(application.NewCommandService(repo, insSvc, application.NewPipelineService(sup, repo)))
 	hModels := NewModelsHandler(application.NewModelService(repo), insSvc, sup, repo, csrf)
 	return hCommands, hModels, sup, repo
 }
@@ -227,7 +227,7 @@ func newPendingTargetFixture(t *testing.T) *CommandsHandler {
 		t.Fatal("timeout waiting for mB to reach pending")
 	}
 
-	return NewCommandsHandler(application.NewInstanceService(sup, repo), application.NewPipelineService(sup, repo), repo)
+	return NewCommandsHandler(application.NewCommandService(repo, application.NewInstanceService(sup, repo), application.NewPipelineService(sup, repo)))
 }
 
 func TestCommandsHandler_InFlight_Returns409(t *testing.T) {

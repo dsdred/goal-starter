@@ -31,6 +31,7 @@ type RouteRegistry struct {
 	runtimeHandler    *RuntimesHandler
 	modelHandler      *ModelsHandler
 	instanceHandler   *InstancesHandler
+	commandSvc        *application.CommandService
 	commandHandler    *CommandsHandler
 	pipelineHandler   *PipelineHandler
 	systemHandler     *SystemHandler
@@ -164,12 +165,14 @@ func NewRouteRegistry(
 	passwordStore *security.PasswordStore,
 	opts ...RouteRegistryOption,
 ) *RouteRegistry {
+	commandSvc := application.NewCommandService(repo, instanceSvc, pipelineSvc)
 	r := &RouteRegistry{
 		authHandler:     NewAuthHandler(sessionStore, passwordStore, csrf),
 		runtimeHandler:  NewRuntimesHandler(runtimeSvc, instanceSvc, supervisor, csrf),
 		modelHandler:    NewModelsHandler(modelSvc, instanceSvc, supervisor, repo, csrf),
 		instanceHandler: NewInstancesHandler(instanceSvc, csrf),
-		commandHandler:  NewCommandsHandler(instanceSvc, pipelineSvc, repo),
+		commandSvc:      commandSvc,
+		commandHandler:  NewCommandsHandler(commandSvc),
 		pipelineHandler: NewPipelineHandler(pipelineSvc, repo, instanceSvc, csrf),
 		systemHandler:   NewSystemHandler(supervisor, sessionStore, csrf, instanceSvc),
 		portableHandler: NewPortableHandler(repo),
