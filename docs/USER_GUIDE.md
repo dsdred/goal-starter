@@ -14,13 +14,14 @@ GoAl is a lightweight cross-platform manager for local AI runtimes and models. O
 6. [Instance Management](#instance-management)
 7. [Models](#models)
 8. [Pipelines](#pipelines)
-9. [Runtimes](#runtimes)
-10. [Logs](#logs)
-11. [Runtime Health](#runtime-health)
-12. [Security](#security)
-13. [Install as Service (Linux systemd)](#install-as-service-linux-systemd)
-14. [Install as Service (Windows)](#install-as-service-windows)
-15. [FAQ](#faq)
+9. [Saved Commands](#saved-commands)
+10. [Runtimes](#runtimes)
+11. [Logs](#logs)
+12. [Runtime Health](#runtime-health)
+13. [Security](#security)
+14. [Install as Service (Linux systemd)](#install-as-service-linux-systemd)
+15. [Install as Service (Windows)](#install-as-service-windows)
+16. [FAQ](#faq)
 
 ---
 
@@ -289,6 +290,7 @@ After starting, GoAl is available at: **http://127.0.0.1:8088**
 - **Health Monitoring** — check runtime availability
 - **Metrics** — built-in application metrics
 - **Resource Monitoring** — read-only CPU / RAM / GPU and per-process RAM observation (Resources page, advanced group)
+- **Saved Commands** — named, reusable control actions (start / stop / restart) for a Model or a Pipeline (Commands page, main sidebar)
 - **Theme** — System / Dark / Light (sidebar footer, persisted in browser localStorage)
 - **Language** — Russian / English (sidebar footer, persisted in browser localStorage)
 - **Server connection status** — the sidebar "Server" dot reflects live reachability (green = reachable, red = unreachable). If the server becomes unreachable, a red banner appears at the top of the page; when the connection is restored, the banner disappears and a short "connection restored" notification is shown. Detection polls `GET /api/v1/health` every 5 seconds and reacts immediately to browser network offline/online events.
@@ -730,6 +732,77 @@ rename, Args, and `Active` can always be changed.
     pipeline and other copies of the same model are not touched. An entry that cannot be
     attributed to a single instance (e.g. a legacy pipeline) shows no per-component buttons;
     use the pipeline-wide Start in that case.
+
+---
+
+## Saved Commands
+
+A **saved command** is a named, reusable control action you can run again in one click.
+It targets either a **Model** or a **Pipeline** and performs one of three actions —
+**Start**, **Stop**, or **Restart** — by delegating to the same control path the per-object
+buttons use, so a saved command behaves exactly like clicking the corresponding button on the
+target. There is no separate "instance" command type: saved commands cover the six
+Model/Pipeline × Start/Stop/Restart combinations only.
+
+Open the **Commands** page (in the main sidebar, alongside Models and Pipelines). It lists every
+saved command with its name, target, action, and target status. On wide screens it is a table; on
+narrow screens it reflows into cards automatically.
+
+### Creating a command
+
+1. Click **New command**.
+2. Enter a **Name** (a display label you choose — it is not tied to the target's name).
+3. Pick the **Target type** — Model or Pipeline.
+4. Pick the **Target** from the list of existing models or pipelines.
+5. Pick the **Action** — Start, Stop, or Restart.
+6. Save. The command is stored by the target's stable ID.
+
+A new command must point at a target that exists; GoAl refuses to save a command for a target
+that is not there.
+
+### Editing a command
+
+Click **Edit** on a command to change its name, target, action, or target type. Changing the
+name alone never requires the target to exist again (see below). If you change the target or its
+type to something that does not exist, the save is refused.
+
+### Copying a command
+
+Click **Copy** to duplicate a command. The copy opens pre-filled with a default name of
+**"Copy of {name}"** (English) / **"{name} (копия)"** (Russian) and the same target and action,
+but is a brand-new command until you save it. Copying a command whose target is missing is
+allowed — the copy starts out with the same missing-target state.
+
+### Executing a command
+
+Click **Run** (the primary action) on a command row to execute it. Running a command **accepts**
+the action — it sends the start/stop/restart and returns the action's own result — but it does
+**not** wait for the target's full lifecycle to finish. For example, running a Start does not block
+until the process is up; it returns as soon as the start is accepted (the same as the Start button
+on the target). A command whose target no longer exists cannot be run.
+
+### Missing targets
+
+If a command's target (Model or Pipeline) is later **deleted**, the command is **kept** —
+deleting a target does not remove the saved commands that reference it, and deleting a command
+does not delete its target. The command is shown with a **Target missing** status in place of a
+name, and its **Run** action is **hidden** (not merely disabled) until the target is restored or
+replaced. You can still **edit** such a command to point it at a new, existing target — this is how
+you "replace" a missing target. There is **no automatic re-binding by name**: a command always
+refers to the target by its stable ID, and if a target is renamed the command simply shows the new
+name without you doing anything.
+
+### Deleting a command
+
+Click **Delete** to remove a saved command. This removes only the command record; the target
+(Model or Pipeline) and anything it launched are left untouched.
+
+### Storage and portability
+
+Saved commands are stored in the repository file (`goal_repo.json`, schema v9) by stable ID with
+timestamps. They are **not** part of the portable Configuration bundle: a portable export/import
+does not carry saved commands and does not remove the ones a machine already has. To move saved
+commands to another machine, use a full repository backup, not the portable bundle.
 
 ---
 

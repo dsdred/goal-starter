@@ -723,6 +723,60 @@ The `404 not_found` reclassification is the **one** deliberate place this surfac
 
 **Audit (ADR 024 D-7/D-12, command-by-command parity).** No command emits a `command.execute` record. A command carries exactly the same audit behavior as its per-object route: `model.*` commands emit **no** audit event (the model routes are unaudited), `instance.stop` / `instance.restart` emit the **same** ADR 007 control-action event (same bounded detail — `instance_id`, identifier-only, no model-name or sibling identity) that the corresponding `POST /api/v1/instances/{id}/…` route emits, `pipeline.*` commands emit the **same** ADR 007 `pipeline.start` / `pipeline.stop` / `pipeline.restart` control-action event (same bounded counters, same user attribution, identifier-only) that the corresponding `POST /api/v1/pipelines/{id}/…` route emits — on success and on an incomplete group. `instance.start` has **no per-object route twin** (ADR 024 D-12): it is a command-surface-only action and emits the ADR 007 `instance.start` event **identifier-only** (`instance_id`; on failure the bounded lifecycle `error` token is added, never raw error text). The existing model-scoped `POST /api/v1/instances/start` route (which mints a **new** instance and records `model_id` + `instance_id`) is a different action, shares only the event name, and is **unchanged**. No existing `instance.*` / `pipeline.*` audit is disabled or bypassed. A unified, entry-point-independent control-action audit is a separate non-blocking follow-up (BACKLOG `G3-AUDIT-01`).
 
+## Saved Commands (ADR 028, Stage 2)
+
+A **saved command** is a named, persisted definition of one control action — one of the six `model` / `pipeline` × `start` / `stop` / `restart` combinations — that can be listed, edited, executed, and deleted through a dedicated CRUD surface. It is the Stage 2 of the ADR 024 command surface: where the [Commands (Stage 1)](#commands-adr-024-stage-1) endpoint names an action inline in the request, a saved command stores the `{name, target_type, action, target_id}` definition in the repository (schema v9) and dispatches it through the **same** transport-independent core, so an executed saved command is byte-identical to the equivalent direct command and reuses the same lifecycle protections and audit. The closed vocabulary is exactly `{ model.start, model.stop, model.restart, pipeline.start, pipeline.stop, pipeline.restart }` — `instance.*` commands remain available through the Stage 1 endpoint but are **not** savable (a saved `instance.*` definition is rejected `400` before dispatch).
+
+| Method | Path | Auth | CSRF | Description |
+|--------|------|------|------|-------------|
+| `GET` | `/api/v1/commands` | Yes | — | List all saved commands as a bare JSON array (empty store → `[]`), each a `CommandResponse` (below). |
+| `GET` | `/api/v1/commands/{id}` | Yes | — | One saved command, or `404 not_found`. |
+| `POST` | `/api/v1/commands` | Yes | Yes | Create a saved command → `201 CommandResponse` + `command.create` audit. The target **must exist** of the selected type (`400` otherwise). |
+| `PUT` | `/api/v1/commands/{id}` | Yes | Yes | Full replacement of the editable fields → `200 CommandResponse` + `command.update` audit (changed-field names). A missing command is `404 not_found`. |
+| `DELETE` | `/api/v1/commands/{id}` | Yes | Yes | Delete one saved command → `200 {"status":"deleted"}` + `command.delete` audit. Allowed even on a missing-target command; a missing command is `404 not_found`. |
+| `POST` | `/api/v1/commands/{id}/execute` | Yes | Yes | Execute a saved command. The response is **byte-identical** to the delegated Stage 1 control action (see the [Stage 1 result table](#commands-adr-024-stage-1)) and carries the same lifecycle error codes. A missing command or a missing target is `404 not_found`. |
+
+The existing direct endpoint `POST /api/v1/commands/execute` (Stage 1) is **unchanged** and remains fully supported.
+
+**`CommandResponse`** — the object returned by list / get / create / update:
+
+```json
+{
+  "id": "cmd_…",
+  "name": "Stop ComfyUI",
+  "target_type": "model",
+  "action": "stop",
+  "target_id": "ent_…",
+  "target_name": "ComfyUI",
+  "target_missing": false,
+  "created_at": "2026-12-01T10:00:00Z",
+  "updated_at": "2026-12-01T10:00:00Z"
+}
+```
+
+- `id` — the stable saved-command identifier (server-generated).
+- `name` — the user-facing display name.
+- `target_type` — `model` or `pipeline`.
+- `action` — `start`, `stop`, or `restart`.
+- `target_id` — the **stable** target identifier (the model or pipeline `id`). Never re-bound by name.
+- `target_name` — the target's **current** display name, resolved live from repository state at read time and **never persisted** (empty when missing).
+- `target_missing` — `true` when `target_id` no longer resolves to a target of `target_type` (the target was deleted, or the type is outside the closed set). A target **rename** never sets this: `target_name` simply tracks the new name.
+- `created_at` / `updated_at` — RFC3339 timestamps.
+
+**Write body** (`POST` / `PUT`), `application/json` — the four editable fields:
+
+```json
+{ "name": "Stop ComfyUI", "target_type": "model", "action": "stop", "target_id": "ent_…" }
+```
+
+**Validation (D-6).** `target_type`, `action`, and the `target_type` × `action` combination are a **closed set**: anything outside the six saved combinations is `400 bad_request`. On **create**, the `target_id` must resolve to an existing target of the selected type — a missing target is `400`. On **update**, the target is re-validated **only when `target_id` or `target_type` actually changes**; a name-only edit never requires repairing a missing target (so a command whose target was later deleted can still be renamed or have its action changed without touching the now-missing reference).
+
+**Missing-target semantics (D-7).** A saved command whose target has since been deleted is preserved (no cascade) and reported with `target_missing: true` + empty `target_name` while keeping its stable `target_id` (no name-based re-binding). It remains listable, editable, and deletable; **executing** it returns `404 not_found`.
+
+**Execute is accepted, not completed (D-10).** `POST /api/v1/commands/{id}/execute` dispatches the action and returns the delegated action's own acceptance body and status — it does **not** wait for, or assert, the target's lifecycle reaching a terminal state. The response and error contract are exactly the delegated Stage 1 action's (see the [Stage 1 result table](#commands-adr-024-stage-1)): e.g. `model.start` returns the started instance-entry body, a `pending` target returns `409 launch_in_flight`, a `pipeline.*` action returns the pipeline aggregate body, and so on.
+
+**Audit (D-11).** The CRUD surface emits exactly one success-only, identifier-only event per mutation: `command.create` (on create), `command.update` (on update — detail carries the changed field names), and `command.delete` (on delete). There is **no** `command.execute` event: executing a saved command reuses the delegated Stage 1 action's audit (`model.*` emits none; `pipeline.*` emits the same ADR 007 lifecycle event a direct pipeline command emits, request-bound to the same actor/IP), so a saved execute is audited exactly like its direct counterpart. The attribution is resolved from the request's authenticated actor + TCP source IP and is operation-scoped on the context (no per-request state in the shared service).
+
 ## Pipelines
 
 A **Pipeline** (ADR 010) is an ordered group of existing Models with a group lifecycle.

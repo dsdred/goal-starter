@@ -180,6 +180,10 @@ variables. Resolution happens later at launch/restart/preview time.
   names) are exported as advisory metadata. They are NOT restored as Environment entries
   on import.
 - Model **Args** are exported unchanged and may contain sensitive user-supplied values.
+- **Saved commands are excluded** from the portable bundle (ADR 028 Phase 1). The Bundle v1
+  does not carry the `commands` collection, so a portable import neither adds nor removes
+  saved commands on the target — it leaves whatever is already there. Preserving saved
+  commands across a machine move requires a full `goal_repo.json` backup, not a portable bundle.
 
 ## Profile configuration (legacy `goal.json` format)
 
@@ -257,9 +261,13 @@ Because `config.Save` rewrites `goal.json` from the parsed struct, keys it does 
 
 ## Storage migration
 
-On first startup, GoAl automatically migrates `goal_repo.json` to the current schema (v8). Legacy files with schema ≤5 or 6 are migrated to v7 (profiles become models, physical models folded into args, `profile_id` renamed to `model_id`); v7 loads directly as v8 (the `pipelines` key is additive). Instance history is preserved and resolved-command semantics are maintained.
+On first startup, GoAl automatically migrates `goal_repo.json` to the current schema (v9). Legacy files with schema ≤5 or 6 are migrated to v7 (profiles become models, physical models folded into args, `profile_id` renamed to `model_id`); v7 loads directly as v8 (the `pipelines` key is additive), and v8 loads directly as v9 (the `commands` key is additive). Instance history is preserved and resolved-command semantics are maintained.
 
-After migration, `goal_repo.json` contains `runtimes`, `models`, `instances`, and `pipelines`.
+After migration, `goal_repo.json` contains `runtimes`, `models`, `instances`, `pipelines`, and `commands`.
+
+**Saved commands (schema v9, ADR 028).** The `commands` array holds the persisted saved-command definitions (each `id`, `name`, `target_type`, `action`, `target_id`, `created_at`, `updated_at`). The target **name** is never stored — it is resolved live from the target's current state at read time. A fresh or migrated repository carries an empty `commands` array; nothing is seeded or rewritten by the upgrade. Saved commands reference their target by **stable ID** only: a target rename is reflected dynamically, a target delete leaves the command flagged `target_missing` (no cascade), and deleting a command never deletes its target.
+
+**Downgrade limitation.** A GoAl binary older than v9 does not know the `commands` key, and the repository is rewritten by whichever binary saves it — so **downgrading** an already-upgraded repository to such a binary can cause that older binary to **drop the `commands` array on its next save**. This is a known, accepted limitation: there is no backward-compatibility guarantee for saved commands across a downgrade. **Recommend a full `goal_repo.json` backup before upgrading or downgrading** — the portable Bundle v1 does not carry saved commands (see the Portable export/import section above), so it cannot preserve them.
 
 ## Hot-reload (ADR 009)
 
