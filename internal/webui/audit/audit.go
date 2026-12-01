@@ -80,6 +80,14 @@ const (
 	EventPipelineCreate    = "pipeline.create"
 	EventPipelineUpdate    = "pipeline.update"
 	EventPipelineDelete    = "pipeline.delete"
+
+	// Saved-command definition CRUD (ADR 007 §2a, ADR 028 D-11): success-only,
+	// identifier-only, fail-open. There is deliberately NO command.execute event
+	// (the same control action carries one audit semantic regardless of entry
+	// point — G3-AUDIT-01).
+	EventCommandCreate = "command.create"
+	EventCommandUpdate = "command.update"
+	EventCommandDelete = "command.delete"
 )
 
 // AuditEvent is a single structured security audit record.
