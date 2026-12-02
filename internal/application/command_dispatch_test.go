@@ -336,11 +336,19 @@ func TestExecuteSavedCommand_NoExecuteAudit(t *testing.T) {
 // in-flight model is the existing 409 launch_in_flight (admission preserved, no
 // duplicate execution).
 func TestDispatch_AcceptedIsNotCompleted(t *testing.T) {
-	_, svc, _ := newDispatchTestEnv(t)
+	repo, svc, _ := newDispatchTestEnv(t)
 	ctx := context.Background()
-	mID := "mD"
-	// Bring the model's instance to a live (in-flight) state so a second start is the
-	// existing admission refusal rather than a new launch.
+	// TEST-FLAKE-DIAG-01 signature (9): a dedicated durable-in-flight model. The
+	// shared mD fixture launches a no-args fake-runtime that exits (code 1) in
+	// ~20ms, so its in-flight window was not held when the second start was
+	// dispatched — the flake. "infinite" keeps the launched process alive, so the
+	// IsInFlight precondition the second admission check reads is deterministic.
+	// The shared mD fixture is intentionally left unchanged.
+	mID := "mLive"
+	if err := repo.CreateModel(&storage.ModelEntry{ID: mID, Name: mID, RuntimeID: "rt",
+		Args: []string{"infinite"}}); err != nil {
+		t.Fatalf("CreateModel mLive: %v", err)
+	}
 	inst, err := svc.instanceSvc.StartModel(ctx, mID)
 	if err != nil {
 		t.Fatalf("seed StartModel: %v", err)
@@ -348,12 +356,39 @@ func TestDispatch_AcceptedIsNotCompleted(t *testing.T) {
 	t.Cleanup(func() {
 		sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		_ = svc.instanceSvc.StopInstance(sctx, inst.ID)
+		// Stop the dedicated instance before the environment's ShutdownWithPersistence
+		// backstop; a running infinite process must be stopped and fully reaped, so a
+		// non-nil stop is reported, never swallowed (graceful-stop escalation is bounded
+		// by the manager's force-kill, within this context).
+		if err := svc.instanceSvc.StopInstance(sctx, inst.ID); err != nil {
+			t.Errorf("stop the dedicated in-flight instance: %v", err)
+		}
 	})
+	// Establish and verify the required in-flight precondition before the second
+	// start: the launched instance has reached a live (running) state, so the second
+	// admission check reads a deterministic in-flight instance rather than racing the
+	// first launch's exit.
+	if err := awaitInstanceState(t, svc.instanceSvc, mID, domain.InstanceStateRunning, 20*time.Second); err != nil {
+		t.Fatalf("wait for in-flight: %v", err)
+	}
 
 	out := svc.Dispatch(ctx, DispatchRequest{Command: "model.start", TargetID: mID})
 	if out.APIErr == nil || out.APIErr.Code != apierrors.CodeConflict || out.APIErr.Message != "launch_in_flight" {
 		t.Fatalf("want the existing 409 launch_in_flight, got %+v", out.APIErr)
+	}
+	// The refused duplicate start must not have created a second instance of the model.
+	instances, err := svc.instanceSvc.ListInstances(ctx)
+	if err != nil {
+		t.Fatalf("ListInstances after the refused start: %v", err)
+	}
+	var mLiveCount int
+	for _, i := range instances {
+		if i.ModelID == mID {
+			mLiveCount++
+		}
+	}
+	if mLiveCount != 1 {
+		t.Fatalf("the refused duplicate start left %d instances of %s, want exactly 1", mLiveCount, mID)
 	}
 }
 
