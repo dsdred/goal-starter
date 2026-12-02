@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -21,6 +22,12 @@ type spec struct {
 	ExitCode int    `json:"exit_code"`
 	SleepMS  int    `json:"sleep_ms"`
 	Hang     bool   `json:"hang"`
+	// RejectExtended models an older nvidia-smi that rejects the R-1 extended
+	// fields (utilization.gpu/temperature.gpu/power.draw): when the query asks
+	// for them the fake exits non-zero with an "invalid field" error, while the
+	// legacy query still succeeds. It exercises the bounded compatibility
+	// fallback in the provider without real hardware.
+	RejectExtended bool `json:"reject_extended"`
 }
 
 func main() {
@@ -44,6 +51,16 @@ func main() {
 	if err := json.Unmarshal(data, &s); err != nil {
 		fmt.Fprintln(os.Stderr, "fakegpu: cannot parse spec.json")
 		os.Exit(97)
+	}
+
+	if s.RejectExtended {
+		for _, a := range os.Args[1:] {
+			if strings.Contains(a, "utilization.gpu") {
+				// Older-driver signature: the extended field is unrecognized.
+				fmt.Fprintln(os.Stderr, "Invalid field utilization.gpu\n")
+				os.Exit(1)
+			}
+		}
 	}
 
 	if s.SleepMS > 0 {

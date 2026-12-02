@@ -67,7 +67,7 @@ The `error` strings are English by design; the Web UI maps them to localized mes
 | `GET` | `/api/v1/admin/audit` | Yes | — | Query the security audit log ([details below](#get-apiv1adminaudit)). |
 | `GET` | `/api/v1/metrics` | Yes | — | Instance counts plus server settings: `listen_address`, `web_port`, `auth_enabled`, `admin_user`, `admin_password_set` (boolean; the password itself is never returned). |
 | `GET` | `/api/v1/system/gpu` | Yes | — | Read-only GPU/VRAM telemetry (ADR 025, RES-02A). Always `200` with a `state` body (`ok` / `gpu_unavailable` / `measurement_failed`); no CSRF ([details below](#get-apiv1systemgpu)). |
-| `GET` | `/api/v1/system/resources` | Yes | — | Universal resource observation (ADR 026, RES-03A/RES-03B). Always `200` with a `state` body (`ok` / `partial` / `unavailable` / `measurement_failed`); no CSRF; additive — the legacy `/api/v1/system/gpu` is unchanged ([details below](#get-apiv1systemresources)). |
+| `GET` | `/api/v1/system/resources` | Yes | — | Universal resource observation (ADR 026, RES-03A/RES-03B; R-1 adds optional NVIDIA `gpu_util` / `gpu_temperature` / `gpu_power`). Always `200` with a `state` body (`ok` / `partial` / `unavailable` / `measurement_failed`); no CSRF; additive — the legacy `/api/v1/system/gpu` is unchanged ([details below](#get-apiv1systemresources)). |
 | `PUT` | `/api/v1/settings` | Yes | Yes | Save server settings (`listen_address`, `web_port`, `auth_enabled`, optional `admin_user`, `admin_password`). Empty `admin_password` preserves the stored hash. Password changes take effect immediately (no restart); other changes require restart (indicated by `hint` in response). Password >72 bytes → `400`. Enabling auth without credentials → `400`. |
 | `POST` | `/api/v1/admin/reload` | Yes | Yes | Explicit hot-reload (ADR 009): re-reads and validates `goal.json`, applies hot fields (`logLevel`), responds `{"status":"reloaded","applied":[...],"restart_required":[...]}` (field names only). Never writes the file, never applies credential material, never re-seeds runtimes/models/profiles. Unreadable or invalid file → `400 {"status":"rejected","error":"...","code":"bad_request"}` with live values and the file untouched. Every attempt is audited as `config.reload`. |
 
@@ -177,13 +177,15 @@ Per-device fields:
 
 `sampled_at` (top level) is an RFC3339Nano timestamp taken **after** the query completes, present **only** with `state=ok`.
 
+**The R-1 extended NVIDIA metrics are not part of this endpoint.** The shared provider also collects compute utilization, temperature and power draw (R-1), but those values are **exclusively in-memory** on the device struct (`json:"-"`) and are **never serialized** here. This endpoint's wire contract — the exact per-device key set above — is **byte-for-byte unchanged** by R-1; the extended metrics are exposed only by [`/api/v1/system/resources`](#get-apiv1systemresources).
+
 **Semantics — GPU-wide only, no per-component attribution.** Every value is a **whole-GPU total**. Under Windows **WDDM**, `used_bytes` includes desktop/compositor/display allocations, so it is **not** a per-context figure. Nothing in this API states that a VRAM delta equals a specific component's exact consumption; any before/after delta is an **estimate/bound** with caveats (asynchronous CUDA caching-allocator release after process exit, other GPU clients in the window, WDDM desktop memory). The Stop / VRAM-delta measurement that would use these snapshots is a **separate future task (RES-02B)**, not part of this endpoint. All visible GPUs are returned (one row per device); there is **no GPU→component attribution** in this slice.
 
 ### GET /api/v1/system/resources
 
 Universal, vendor-neutral resource observation (ADR 026, slices **RES-03A** + **RES-03B** + **RES-05A**). Requires auth; **no CSRF** (read-only). The endpoint **always answers HTTP `200`** with the outcome in the body's `state` field — `unavailable` and `measurement_failed` are normal telemetry states, **not** server errors. Unauthenticated ⇒ `401`. Measurements are **never** written to the security audit log. The endpoint is purely **additive**: the legacy [`GET /api/v1/system/gpu`](#get-apiv1systemgpu) keeps its byte-for-byte contract and execution path (it never samples the system or process providers).
 
-RES-03A wraps the existing NVIDIA `nvidia-smi` provider (RES-02A) as the **first** source through an adapter; the provider's bounded **5 s** timeout, child kill, **single-flight** and **no-cache** behavior are unchanged. RES-03B adds the **system provider** (machine RAM/CPU, id `system`) as the second source, with the same bounds: one **5 s** per-sample deadline, **single-flight**, **no cache**, no polling. RES-05A (Amendment A-026-1) adds the **process provider** (id `process`, vendor `system`): read-only RAM **RSS attribution for processes GoAl itself launched** (Windows/Linux), with the same bounds. One universal request takes **one** sample from **each** provider (no extra child is spawned to determine capabilities). There is **no background polling, no TTL, no last-good cache, and no shared snapshot** between independent requests — a legacy request and a universal request sample independently.
+RES-03A wraps the existing NVIDIA `nvidia-smi` provider (RES-02A) as the **first** source through an adapter; the provider's bounded **5 s** timeout, child kill, **single-flight** and **no-cache** behavior are unchanged. **R-1 (RES-06)** extends that same provider's `nvidia-smi` query with three **optional** per-device metrics — compute utilization (`gpu_util`, percent), core temperature (`gpu_temperature`, celsius) and power draw (`gpu_power`, milliwatts) — exposed **only** on this endpoint. They are strictly additive: an unsupported or malformed optional metric is an `unavailable` reading (never a measured zero) that does not discard the VRAM reading and does not downgrade the report state, and they add **no subprocess** (the same bounded single-flight sample covers them). An older driver that rejects the extended fields is handled by a bounded one-shot fallback to the legacy query so VRAM monitoring never regresses. RES-03B adds the **system provider** (machine RAM/CPU, id `system`) as the second source, with the same bounds: one **5 s** per-sample deadline, **single-flight**, **no cache**, no polling. RES-05A (Amendment A-026-1) adds the **process provider** (id `process`, vendor `system`): read-only RAM **RSS attribution for processes GoAl itself launched** (Windows/Linux), with the same bounds. One universal request takes **one** sample from **each** provider (no extra child is spawned to determine capabilities). There is **no background polling, no TTL, no last-good cache, and no shared snapshot** between independent requests — a legacy request and a universal request sample independently.
 
 The system provider works **without NVIDIA and without any GPU** (Windows / Linux / macOS). Its core measurement is **RAM total**; RAM available, logical core count and CPU utilization are **optional** — their absence never downgrades the report. CPU utilization is a rate between **two counter reads inside the request** (fixed **250 ms** window on Windows/Linux; on macOS the bounded `top -l 2 -n 0` child takes its own interval) — one bounded measurement per sample, not background polling.
 
@@ -216,7 +218,10 @@ Response `200` (`state=ok`, one NVIDIA GPU + system RAM/CPU; Windows sources sho
       "resources": {
         "vram_total": { "value": 25769803776, "unit": "bytes", "provenance": "measured", "source": "nvidia-smi memory.total" },
         "vram_used":  { "value": 1073741824,  "unit": "bytes", "provenance": "measured", "source": "nvidia-smi memory.used" },
-        "vram_free":  { "value": 24696061952, "unit": "bytes", "provenance": "measured", "source": "nvidia-smi memory.free" }
+        "vram_free":  { "value": 24696061952, "unit": "bytes", "provenance": "measured", "source": "nvidia-smi memory.free" },
+        "gpu_util":        { "value": 87, "unit": "percent", "provenance": "measured", "source": "nvidia-smi utilization.gpu" },
+        "gpu_temperature": { "value": 63, "unit": "celsius", "provenance": "measured", "source": "nvidia-smi temperature.gpu" },
+        "gpu_power":       { "value": 350500, "unit": "milliwatts", "provenance": "measured", "source": "nvidia-smi power.draw" }
       }
     }
   ],
@@ -248,9 +253,12 @@ Response `200` (`state=ok`, one NVIDIA GPU + system RAM/CPU; Windows sources sho
     "nvidia-smi": {
       "vendor": "nvidia",
       "metrics": {
-        "vram_total": { "supported": true, "available": true, "sampled": true },
-        "vram_used":  { "supported": true, "available": true, "sampled": true },
-        "vram_free":  { "supported": true, "available": true, "sampled": true }
+        "vram_total":        { "supported": true, "available": true, "sampled": true },
+        "vram_used":         { "supported": true, "available": true, "sampled": true },
+        "vram_free":         { "supported": true, "available": true, "sampled": true },
+        "gpu_util":          { "supported": true, "available": true, "sampled": true },
+        "gpu_temperature":   { "supported": true, "available": true, "sampled": true },
+        "gpu_power":         { "supported": true, "available": true, "sampled": true }
       }
     },
     "system": {
@@ -316,9 +324,12 @@ Response `200` (`state=ok`, **CPU-only / no NVIDIA** — healthy, D-8.3; Linux s
     "nvidia-smi": {
       "vendor": "nvidia",
       "metrics": {
-        "vram_total": { "supported": true, "available": false, "sampled": false },
-        "vram_used":  { "supported": true, "available": false, "sampled": false },
-        "vram_free":  { "supported": true, "available": false, "sampled": false }
+        "vram_total":        { "supported": true, "available": false, "sampled": false },
+        "vram_used":         { "supported": true, "available": false, "sampled": false },
+        "vram_free":         { "supported": true, "available": false, "sampled": false },
+        "gpu_util":          { "supported": true, "available": false, "sampled": false },
+        "gpu_temperature":   { "supported": true, "available": false, "sampled": false },
+        "gpu_power":         { "supported": true, "available": false, "sampled": false }
       }
     },
     "system": {
@@ -365,14 +376,28 @@ Per-device fields:
 | `name` | string | Device product name. |
 | `driver` | string | Driver version. |
 | `memory_class` | string | `dedicated` / `shared` / `unified`. NVIDIA discrete VRAM is `dedicated`. Memory kinds are **never summed** across devices or classes. |
-| `resources` | object | Map of resource type → `Reading`. GPU devices: `vram_total` / `vram_used` / `vram_free`. |
+| `resources` | object | Map of resource type → `Reading`. GPU devices: `vram_total` / `vram_used` / `vram_free` (always, on an `ok` sample) plus the R-1 optional `gpu_util` / `gpu_temperature` / `gpu_power`. |
+
+**NVIDIA extended metrics (R-1, RES-06).** The three optional per-device metrics, all read from the same single `nvidia-smi` sample:
+
+| Metric | Unit | `nvidia-smi` field | Semantics |
+|--------|------|--------------------|-----------|
+| `gpu_util` | `percent` | `utilization.gpu` | GPU **compute-core** occupancy (0–100). Distinct from VRAM usage, memory bandwidth, or throughput. |
+| `gpu_temperature` | `celsius` | `temperature.gpu` | GPU **core** temperature. Not the CPU, memory junction, or hotspot sensor. |
+| `gpu_power` | `milliwatts` | `power.draw` | Whole-device power draw. Not system power, the power limit, or a per-model figure. `nvidia-smi` reports watts (possibly fractional, e.g. `350.50`); the value is stored as an exact integer **milliwatt** (rounded, watts × 1000) so no fractional draw is silently truncated. |
+
+Each is **optional and per-device**. A value the source does not supply is a `Reading` with `provenance=unavailable` and **`value: null`** (never a fabricated `0`), and that absence **never** discards the device's valid VRAM/identity readings nor downgrades the report `state`. The bounded `reason` distinguishes **two** causes (ADR 025 Amendment R-1.3):
+- **`nvidia_metric_unsupported`** — this **source's response** does **not provide** the metric: a "not a value" marker (`N/A`, `[N/A]`, `Not Supported`, `[Not Supported]`), an empty cell, or a **missing** column (the legacy 7-field query returns no extended column). A fact about **this source's response**, not a measurement error, and **not** a proven hardware capability limitation — a driver may omit a field for reasons beyond the absence of the sensor, so the UI presents it as "unavailable", never as "hardware not supported".
+- **`nvidia_metric_invalid`** — the source returned a **present but unusable** value (non-numeric, negative, or outside the value's representable range). This is **not** "unsupported hardware" — the driver answered, but the answer could not be trusted.
+
+A **measured zero** (e.g. `gpu_util: 0`) is a real value, not `null`. The metric's `sampled` capability is `true` only when at least one device actually obtained a **valid** value for it (an invalid one is not sampled). **No subprocess is added** for these fields, and the mandatory VRAM field validation is unchanged. **Older-driver compatibility:** if the extended query is rejected by an older `nvidia-smi` (recognized unrecognized-field signature, marker-gated, not a blind retry), the provider re-runs the legacy 7-field query **once** under the same shared deadline so the VRAM-only sample is preserved and the extended metrics report as `unavailable` with `nvidia_metric_unsupported`.
 
 A `Reading`:
 
 | Field | Type | Note |
 |-------|------|------|
 | `value` | int64\|null | A real number when `measured`/`estimated` (a **measured zero IS a value**); **`null` when `unavailable`** — never `0` or `-1` as a placeholder. |
-| `unit` | string | `bytes` (memory, MiB × 1024 × 1024) / `percent` (utilization) / `count` (logical cores). |
+| `unit` | string | `bytes` (memory, MiB × 1024 × 1024) / `percent` (utilization) / `count` (logical cores) / `celsius` (GPU temperature) / `milliwatts` (GPU power draw, an exact integer unit so a fractional watt source is preserved without truncation). |
 | `provenance` | string | `measured` (driver/OS counter) / `estimated` (named formula) / `unavailable`. |
 | `source` | string | Counter/source, e.g. `nvidia-smi memory.used`. |
 | `reason` | string | Bounded; why unavailable / how estimated (omitted when empty). |

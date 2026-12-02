@@ -61,6 +61,9 @@ type gpuSpec struct {
 	ExitCode int    `json:"exit_code"`
 	SleepMS  int    `json:"sleep_ms"`
 	Hang     bool   `json:"hang"`
+	// RejectExtended models an older nvidia-smi that rejects the R-1 extended
+	// fields (see the fake).
+	RejectExtended bool `json:"reject_extended"`
 }
 
 func writeGpuSpec(t *testing.T, dir string, s gpuSpec) {
@@ -111,6 +114,10 @@ func gpuRunCount(t *testing.T, dir string) int {
 
 const validTwoGPU = "0, GPU-aaa, NVIDIA GeForce RTX 4090, 555.99, 24576, 1024, 23552\n" +
 	"1, GPU-bbb, NVIDIA GeForce RTX 3080, 555.99, 10240, 512, 9728\n"
+
+// validTwoGPUExt is the R-1 extended (10-column) form of validTwoGPU.
+const validTwoGPUExt = "0, GPU-aaa, NVIDIA GeForce RTX 4090, 555.99, 24576, 1024, 23552, 87, 63, 350.50\n" +
+	"1, GPU-bbb, NVIDIA GeForce RTX 3080, 555.99, 10240, 512, 9728, 12, 41, 210.25\n"
 
 func TestGpuProviderValidMultiGPU(t *testing.T) {
 	p, _ := newFakeGpuProvider(t, 3*time.Second, gpuSpec{CSV: validTwoGPU})
@@ -328,6 +335,8 @@ func TestParseGpuCSVStrict(t *testing.T) {
 		wantN   int
 	}{
 		{"valid", "0, GPU-x, Name, 555.99, 1, 1, 0\n", nil, 1},
+		{"valid extended 10col", "0, GPU-x, Name, 555.99, 1, 1, 0, 50, 30, 12.5\n", nil, 1},
+		{"extended unsupported optionals", "0, GPU-x, Name, 555.99, 1, 1, 0, N/A, [N/A], N/A\n", nil, 1},
 		{"blank lines skipped", "\n\n0, GPU-x, Name, 555.99, 1, 1, 0\n\n", nil, 1},
 		{"negative index", "-1, GPU-x, Name, 555.99, 1, 1, 0\n", errInvalidNumeric, 0},
 		{"non-numeric index", "abc, GPU-x, Name, 555.99, 1, 1, 0\n", errInvalidNumeric, 0},
@@ -373,4 +382,228 @@ func TestParseMiBConversion(t *testing.T) {
 	if _, err := parseMiB("N/A"); err != errInvalidNumeric {
 		t.Fatalf("parseMiB(N/A) err = %v, want errInvalidNumeric", err)
 	}
+}
+
+// TestParseGpuCSVOptionalMetrics pins the tolerant parsing of the R-1 extended
+// columns: usable values parse, unsupported/malformed/out-of-range values are
+// nil (never a fabricated zero), and the mandatory columns are unaffected. The
+// reason distinguishes a device-reported "not a value" marker (unsupported) from
+// a present-but-invalid cell (invalid) — the R-1.3 A/C distinction.
+func TestParseGpuCSVOptionalMetrics(t *testing.T) {
+	cases := []struct {
+		name        string
+		csv         string
+		wantUtil    *int64
+		wantUtilRsn string
+		wantTemp    *int64
+		wantTempRsn string
+		wantPowerMW *int64
+		wantPwrRsn  string
+	}{
+		{"all present", "0, GPU-x, Name, 555.99, 1, 1, 0, 50, 30, 12.5\n", i64p(50), "", i64p(30), "", i64p(12500), ""},
+		{"measured zero util", "0, GPU-x, Name, 555.99, 1, 1, 0, 0, 30, 7.0\n", i64p(0), "", i64p(30), "", i64p(7000), ""},
+		{"unsupported util", "0, GPU-x, Name, 555.99, 1, 1, 0, N/A, 30, 7.0\n", nil, GpuOptUnsupported, i64p(30), "", i64p(7000), ""},
+		{"bracketed N/A temp", "0, GPU-x, Name, 555.99, 1, 1, 0, 50, [N/A], 7.0\n", i64p(50), "", nil, GpuOptUnsupported, i64p(7000), ""},
+		{"not supported power", "0, GPU-x, Name, 555.99, 1, 1, 0, 50, 30, Not Supported\n", i64p(50), "", i64p(30), "", nil, GpuOptUnsupported},
+		{"malformed util", "0, GPU-x, Name, 555.99, 1, 1, 0, abc, 30, 7.0\n", nil, GpuOptInvalid, i64p(30), "", i64p(7000), ""},
+		{"util over 100", "0, GPU-x, Name, 555.99, 1, 1, 0, 150, 30, 7.0\n", nil, GpuOptInvalid, i64p(30), "", i64p(7000), ""},
+		{"malformed power", "0, GPU-x, Name, 555.99, 1, 1, 0, 50, 30, xxx\n", i64p(50), "", i64p(30), "", nil, GpuOptInvalid},
+		{"empty optionals", "0, GPU-x, Name, 555.99, 1, 1, 0, , , \n", nil, GpuOptUnsupported, nil, GpuOptUnsupported, nil, GpuOptUnsupported},
+		{"temp high measured", "0, GPU-x, Name, 555.99, 1, 1, 0, 50, 200, 7.0\n", i64p(50), "", i64p(200), "", i64p(7000), ""},
+		{"temp negative", "0, GPU-x, Name, 555.99, 1, 1, 0, 50, -5, 7.0\n", i64p(50), "", nil, GpuOptInvalid, i64p(7000), ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			devs, err := parseGpuCSV(tc.csv)
+			if err != nil {
+				t.Fatalf("unexpected err: %v", err)
+			}
+			if len(devs) != 1 {
+				t.Fatalf("len = %d, want 1", len(devs))
+			}
+			d := devs[0]
+			if !ptrEq(d.UtilPercent, tc.wantUtil) || d.UtilReason != tc.wantUtilRsn {
+				t.Fatalf("util = %v/%q, want %v/%q", ptrVal(d.UtilPercent), d.UtilReason, ptrVal(tc.wantUtil), tc.wantUtilRsn)
+			}
+			if !ptrEq(d.TempCelsius, tc.wantTemp) || d.TempReason != tc.wantTempRsn {
+				t.Fatalf("temp = %v/%q, want %v/%q", ptrVal(d.TempCelsius), d.TempReason, ptrVal(tc.wantTemp), tc.wantTempRsn)
+			}
+			if !ptrEq(d.PowerMilliwatts, tc.wantPowerMW) || d.PowerReason != tc.wantPwrRsn {
+				t.Fatalf("power = %v/%q, want %v/%q", ptrVal(d.PowerMilliwatts), d.PowerReason, ptrVal(tc.wantPowerMW), tc.wantPwrRsn)
+			}
+			// Mandatory columns remain valid.
+			if d.TotalBytes != 1048576 || d.UUID != "GPU-x" {
+				t.Fatalf("mandatory fields changed: %+v", d)
+			}
+		})
+	}
+}
+
+// (D): a fractional watt value converts to an exact integer milliwatt value with
+// round-half-up rounding, never a truncated watt.
+func TestParseGpuPowerRounding(t *testing.T) {
+	cases := []struct {
+		in   string
+		want int64
+	}{
+		{"350.50", 350500},
+		{"2", 2000},
+		{"0.0005", 1}, // 0.5 mW rounds to 1
+		{"12.25", 12250},
+		{"7.0", 7000},
+	}
+	for _, tc := range cases {
+		got, reason := parseGpuPowerMilliwatts(tc.in)
+		if reason != "" {
+			t.Fatalf("parseGpuPowerMilliwatts(%q) reason = %q, want measured (empty)", tc.in, reason)
+		}
+		if !ptrEq(got, i64p(tc.want)) {
+			t.Fatalf("parseGpuPowerMilliwatts(%q) = %v, want %d", tc.in, ptrVal(got), tc.want)
+		}
+	}
+	if got, reason := parseGpuPowerMilliwatts("N/A"); got != nil || reason != GpuOptUnsupported {
+		t.Fatalf("unsupported power = %v/%q, want nil/unsupported", ptrVal(got), reason)
+	}
+	if got, reason := parseGpuPowerMilliwatts("-3"); got != nil || reason != GpuOptInvalid {
+		t.Fatalf("negative power = %v/%q, want nil/invalid", ptrVal(got), reason)
+	}
+	if got, reason := parseGpuPowerMilliwatts("NaN"); got != nil || reason != GpuOptInvalid {
+		t.Fatalf("non-finite power = %v/%q, want nil/invalid", ptrVal(got), reason)
+	}
+	if got, reason := parseGpuPowerMilliwatts("Inf"); got != nil || reason != GpuOptInvalid {
+		t.Fatalf("non-finite power = %v/%q, want nil/invalid", ptrVal(got), reason)
+	}
+	// Finite values whose milliwatt result cannot fit a non-negative int64 are
+	// invalid, not wrapped: 9.3e15 W rounds to 9.3e18 mW (> 2^63), and a value
+	// whose watt*1000 product overflows float64 to +Inf is likewise invalid.
+	if got, reason := parseGpuPowerMilliwatts("9.3e15"); got != nil || reason != GpuOptInvalid {
+		t.Fatalf("out-of-int64 power = %v/%q, want nil/invalid", ptrVal(got), reason)
+	}
+	if got, reason := parseGpuPowerMilliwatts("1e306"); got != nil || reason != GpuOptInvalid {
+		t.Fatalf("overflowing power = %v/%q, want nil/invalid", ptrVal(got), reason)
+	}
+}
+
+// (A): the provider surfaces the extended metrics on a full 10-column sample.
+func TestGpuProviderExtendedMetrics(t *testing.T) {
+	p, _ := newFakeGpuProvider(t, 3*time.Second, gpuSpec{CSV: validTwoGPUExt})
+	r := p.Sample(context.Background())
+	if r.State != GpuStateOK {
+		t.Fatalf("state = %q, want ok (error=%q)", r.State, r.Error)
+	}
+	d0 := r.GPUs[0]
+	if !ptrEq(d0.UtilPercent, i64p(87)) || !ptrEq(d0.TempCelsius, i64p(63)) || !ptrEq(d0.PowerMilliwatts, i64p(350500)) {
+		t.Fatalf("device0 extended = util=%v temp=%v power=%v, want 87/63/350500",
+			ptrVal(d0.UtilPercent), ptrVal(d0.TempCelsius), ptrVal(d0.PowerMilliwatts))
+	}
+}
+
+// Bounded older-driver compatibility (R-1.4): when the extended query is
+// rejected by the driver, the legacy 7-field query is re-run once and the VRAM
+// sample is preserved; the extended metrics are then unavailable.
+func TestGpuProviderOlderDriverFallback(t *testing.T) {
+	p, dir := newFakeGpuProvider(t, 3*time.Second, gpuSpec{
+		CSV:            validTwoGPU,
+		RejectExtended: true,
+	})
+	r := p.Sample(context.Background())
+	if r.State != GpuStateOK {
+		t.Fatalf("state = %q, want ok after fallback (error=%q)", r.State, r.Error)
+	}
+	d0 := r.GPUs[0]
+	if d0.TotalBytes != 24576*mib {
+		t.Fatalf("fallback vram_total = %d, want the measured VRAM value", d0.TotalBytes)
+	}
+	// The base query carries no extended columns ⇒ unavailable, not zero.
+	if d0.UtilPercent != nil || d0.TempCelsius != nil || d0.PowerMilliwatts != nil {
+		t.Fatalf("fallback extended metrics = %v/%v/%v, want all nil",
+			ptrVal(d0.UtilPercent), ptrVal(d0.TempCelsius), ptrVal(d0.PowerMilliwatts))
+	}
+	// Absent (7-field) ⇒ unsupported reason, never invalid (R-1.3).
+	if d0.UtilReason != GpuOptUnsupported || d0.TempReason != GpuOptUnsupported || d0.PowerReason != GpuOptUnsupported {
+		t.Fatalf("fallback reasons = %q/%q/%q, want all unsupported", d0.UtilReason, d0.TempReason, d0.PowerReason)
+	}
+	// Exactly two children: the rejected extended query + the base fallback.
+	if n := gpuRunCount(t, dir); n != 2 {
+		t.Fatalf("runs = %d, want 2 (extended rejected + base fallback)", n)
+	}
+}
+
+// TestGpuProviderNoFallbackOnUnrelatedExit pins R-1.4: a non-driver non-zero
+// exit that is NOT a recognized field-rejection signature must not trigger the
+// legacy fallback — exactly one child runs, and the failure is preserved.
+func TestGpuProviderNoFallbackOnUnrelatedExit(t *testing.T) {
+	p, dir := newFakeGpuProvider(t, 3*time.Second, gpuSpec{
+		Stderr:   "unexpected internal error",
+		ExitCode: 1,
+	})
+	r := p.Sample(context.Background())
+	if r.State != GpuStateFailed || r.Error != "nvidia_smi_exit_error" {
+		t.Fatalf("state/error = %q/%q, want measurement_failed/nvidia_smi_exit_error", r.State, r.Error)
+	}
+	if n := gpuRunCount(t, dir); n != 1 {
+		t.Fatalf("runs = %d, want 1 (no fallback on an unrelated exit)", n)
+	}
+}
+
+// TestGpuProviderNoFallbackOnDriverUnavailable pins R-1.4: a driver-unavailable
+// exit is classified gpu_unavailable and must not trigger the legacy fallback.
+func TestGpuProviderNoFallbackOnDriverUnavailable(t *testing.T) {
+	p, dir := newFakeGpuProvider(t, 3*time.Second, gpuSpec{
+		Stderr:   "NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver.",
+		ExitCode: 9,
+	})
+	r := p.Sample(context.Background())
+	if r.State != GpuStateUnavailable || r.Error != "nvidia_driver_unavailable" {
+		t.Fatalf("state/error = %q/%q, want gpu_unavailable/nvidia_driver_unavailable", r.State, r.Error)
+	}
+	if n := gpuRunCount(t, dir); n != 1 {
+		t.Fatalf("runs = %d, want 1 (no fallback on driver-unavailable)", n)
+	}
+}
+
+// TestGpuProviderFallbackSharesDeadline pins R-1.4: the rejected extended query
+// and the base fallback run under one shared deadline (no per-attempt reset).
+// The extended query rejects immediately, then the base query is killed by the
+// remaining shared budget; the total wall time stays within one deadline.
+func TestGpuProviderFallbackSharesDeadline(t *testing.T) {
+	const timeout = 1500 * time.Millisecond
+	p, dir := newFakeGpuProvider(t, timeout, gpuSpec{
+		CSV:            validTwoGPU,
+		SleepMS:        5000,
+		RejectExtended: true,
+	})
+	start := time.Now()
+	r := p.Sample(context.Background())
+	elapsed := time.Since(start)
+
+	// The base fallback also fails (it exceeds the shared budget), so measure()
+	// returns the extended query's own error; the observable guarantee is that
+	// the whole attempt stays within one shared deadline, not two.
+	if r.State != GpuStateFailed || r.Error != "nvidia_smi_exit_error" {
+		t.Fatalf("state/error = %q/%q, want measurement_failed/nvidia_smi_exit_error", r.State, r.Error)
+	}
+	if elapsed > 4*time.Second {
+		t.Fatalf("shared deadline not respected: took %v (a reset deadline would let the base query run a second full budget)", elapsed)
+	}
+	if n := gpuRunCount(t, dir); n != 2 {
+		t.Fatalf("runs = %d, want 2 (rejected extended + base)", n)
+	}
+}
+
+// i64p / ptrEq / ptrVal are small test helpers for the *int64 optional metrics.
+func i64p(v int64) *int64 { return &v }
+
+func ptrEq(a, b *int64) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+func ptrVal(p *int64) any {
+	if p == nil {
+		return nil
+	}
+	return *p
 }

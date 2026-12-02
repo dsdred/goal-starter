@@ -36,6 +36,18 @@ const (
 	ResourceCPULogicalCores    ResourceType = "cpu_logical_cores"
 	ResourceCPUUtil            ResourceType = "cpu_util"
 
+	// NVIDIA extended metrics (ADR 025 Amendment R-1, additive under ADR 026 D-5).
+	// These are
+	// distinct kinds from the VRAM metrics: GPU utilization is compute-core
+	// occupancy (percent), NOT VRAM usage or bandwidth; temperature is the GPU
+	// core temperature (celsius), not CPU/memory/junction/hotspot; power is the
+	// device's power draw (milliwatts), not system or power-limit. Each is
+	// optional: an unsupported metric is an unavailable Reading, never a
+	// measured zero, and its absence never downgrades the VRAM reading (D-7).
+	ResourceGPUUtil        ResourceType = "gpu_util"
+	ResourceGPUTemperature ResourceType = "gpu_temperature"
+	ResourceGPUPower       ResourceType = "gpu_power"
+
 	// ResourceProcessRSS is the per-process resident-set attribution reserved
 	// by D-5 and ratified by ADR 026 Amendment A-026-1 (RES-05A). It is
 	// accounting, not ownership: values are the OS charge to the verified PID
@@ -44,13 +56,17 @@ const (
 )
 
 // Unit is the explicit unit of a Reading (D-5). Memory is bytes; utilization is
-// percent.
+// percent; GPU temperature is celsius; GPU power draw is milliwatts (an exact
+// integer unit so a fractional watt source such as 350.50 W is preserved as
+// 350500 mW without truncation).
 type Unit string
 
 const (
-	UnitBytes   Unit = "bytes"
-	UnitPercent Unit = "percent"
-	UnitCount   Unit = "count"
+	UnitBytes      Unit = "bytes"
+	UnitPercent    Unit = "percent"
+	UnitCount      Unit = "count"
+	UnitCelsius    Unit = "celsius"
+	UnitMilliwatts Unit = "milliwatts"
 )
 
 // Provenance distinguishes a measured counter from an estimate from absence

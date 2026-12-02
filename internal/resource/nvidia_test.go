@@ -37,13 +37,18 @@ func TestNvidiaAdapterIdentityAndStaticCapabilities(t *testing.T) {
 		t.Fatalf("Vendor = %q, want nvidia", a.Vendor())
 	}
 	caps := a.Capabilities()
-	for _, m := range []ResourceType{ResourceVRAMTotal, ResourceVRAMUsed, ResourceVRAMFree} {
+	// VRAM kinds and the R-1 optional extended metrics are all statically
+	// supported; process RSS is not an NVIDIA metric.
+	for _, m := range []ResourceType{
+		ResourceVRAMTotal, ResourceVRAMUsed, ResourceVRAMFree,
+		ResourceGPUUtil, ResourceGPUTemperature, ResourceGPUPower,
+	} {
 		if !caps.Supported[m] {
 			t.Fatalf("metric %q must be statically supported", m)
 		}
 	}
-	if caps.Supported["gpu_util"] {
-		t.Fatalf("gpu_util is not supported by the RES-02A query")
+	if caps.Supported[ResourceProcessRSS] {
+		t.Fatalf("process_rss is not an NVIDIA metric")
 	}
 }
 
@@ -51,8 +56,10 @@ func TestNvidiaAdapterMapsOKReport(t *testing.T) {
 	g := &fakeGpu{report: platform.GpuReport{
 		State: platform.GpuStateOK,
 		GPUs: []platform.GpuDevice{
-			{UUID: "GPU-aaa", Index: 0, Name: "NVIDIA Test", Driver: "555.99", TotalBytes: 24576 * 1024 * 1024, UsedBytes: 1024 * 1024 * 1024, FreeBytes: 23552 * 1024 * 1024},
-			{UUID: "GPU-bbb", Index: 1, Name: "NVIDIA Other", Driver: "555.99", TotalBytes: 100, UsedBytes: 0, FreeBytes: 100},
+			{UUID: "GPU-aaa", Index: 0, Name: "NVIDIA Test", Driver: "555.99", TotalBytes: 24576 * 1024 * 1024, UsedBytes: 1024 * 1024 * 1024, FreeBytes: 23552 * 1024 * 1024,
+				UtilPercent: i64p(87), TempCelsius: i64p(63), PowerMilliwatts: i64p(350500)},
+			{UUID: "GPU-bbb", Index: 1, Name: "NVIDIA Other", Driver: "555.99", TotalBytes: 100, UsedBytes: 0, FreeBytes: 100,
+				UtilPercent: i64p(12), TempCelsius: i64p(41), PowerMilliwatts: i64p(210250)},
 		},
 		SampledAt: "2026-11-19T00:00:00Z",
 	}}
@@ -99,6 +106,22 @@ func TestNvidiaAdapterMapsOKReport(t *testing.T) {
 	if pr.Devices[0].DeviceID == pr.Devices[1].DeviceID {
 		t.Fatalf("device IDs are not distinct")
 	}
+
+	// R-1 optional metrics map to measured readings with the right unit/provenance
+	// and a distinct value per device (B: multi-GPU distinct values).
+	if got := *d0.Resources[ResourceGPUUtil].Value; got != 87 || d0.Resources[ResourceGPUUtil].Unit != UnitPercent || d0.Resources[ResourceGPUUtil].Provenance != ProvenanceMeasured || d0.Resources[ResourceGPUUtil].Source != "nvidia-smi utilization.gpu" {
+		t.Fatalf("gpu_util = %+v, want measured 87 percent (utilization.gpu)", d0.Resources[ResourceGPUUtil])
+	}
+	if got := *d0.Resources[ResourceGPUTemperature].Value; got != 63 || d0.Resources[ResourceGPUTemperature].Unit != UnitCelsius || d0.Resources[ResourceGPUTemperature].Provenance != ProvenanceMeasured {
+		t.Fatalf("gpu_temperature = %+v, want measured 63 celsius", d0.Resources[ResourceGPUTemperature])
+	}
+	if got := *d0.Resources[ResourceGPUPower].Value; got != 350500 || d0.Resources[ResourceGPUPower].Unit != UnitMilliwatts || d0.Resources[ResourceGPUPower].Provenance != ProvenanceMeasured {
+		t.Fatalf("gpu_power = %+v, want measured 350500 milliwatts", d0.Resources[ResourceGPUPower])
+	}
+	if got := *d1.Resources[ResourceGPUUtil].Value; got != 12 || got == *d0.Resources[ResourceGPUUtil].Value {
+		t.Fatalf("device1 gpu_util = %d, want a distinct value from device0", got)
+	}
+
 	for _, m := range nvidiaSupportedMetrics {
 		lvl := pr.Capabilities.Metrics[m]
 		if !lvl.Supported || !lvl.Available || !lvl.Sampled {
@@ -246,6 +269,16 @@ func runCount(t *testing.T, dir string) int {
 const validTwoGPU = "0, GPU-aaa, NVIDIA GeForce RTX 4090, 555.99, 24576, 1024, 23552\n" +
 	"1, GPU-bbb, NVIDIA GeForce RTX 3080, 555.99, 10240, 512, 9728\n"
 
+// validTwoGPUExt is the R-1 extended (10-column) form: the seven mandatory
+// columns plus utilization.gpu (percent), temperature.gpu (celsius) and
+// power.draw (watts, fractional). GPU0 power 350.50 W exercises the fractional
+// milliwatt conversion (D: 350.50 -> 350500 mW).
+const validTwoGPUExt = "0, GPU-aaa, NVIDIA GeForce RTX 4090, 555.99, 24576, 1024, 23552, 87, 63, 350.50\n" +
+	"1, GPU-bbb, NVIDIA GeForce RTX 3080, 555.99, 10240, 512, 9728, 12, 41, 210.25\n"
+
+// i64p returns a pointer to the given int64, for the optional-metric fields.
+func i64p(v int64) *int64 { return &v }
+
 func TestNvidiaAdapterRealBinaryValid(t *testing.T) {
 	a, dir, _ := newFakeBinaryAdapter(t, 3*time.Second, binarySpec{CSV: validTwoGPU})
 	pr := a.Sample(context.Background())
@@ -361,7 +394,7 @@ func TestNvidiaAdapterTransientFailureThenSuccess(t *testing.T) {
 	if first.State != StateMeasurementFailed {
 		t.Fatalf("first state = %q, want measurement_failed", first.State)
 	}
-	writeBinarySpec(t, dir, binarySpec{CSV: validTwoGPU})
+	writeBinarySpec(t, dir, binarySpec{CSV: validTwoGPUExt})
 	second := a.Sample(context.Background())
 	if second.State != StateOK {
 		t.Fatalf("second state = %q, want ok (no stale failure)", second.State)
@@ -402,5 +435,210 @@ func TestNvidiaAdapterSourceRemovedBetweenRequests(t *testing.T) {
 	}
 	if !second.Capabilities.Metrics[ResourceVRAMTotal].Supported {
 		t.Fatalf("supported is static and must survive source removal")
+	}
+}
+
+// (E/F/G/I/L): a partially supported device keeps the VRAM reading valid, exposes
+// the present optionals as measured and the absent ones as unavailable (never a
+// measured zero), and sets the provider capability's sampled level per metric.
+func TestNvidiaAdapterOptionalPartial(t *testing.T) {
+	g := &fakeGpu{report: platform.GpuReport{
+		State: platform.GpuStateOK,
+		GPUs: []platform.GpuDevice{
+			// util present, temperature unsupported, power present.
+			{UUID: "GPU-p", Index: 0, Name: "N", Driver: "555.99",
+				TotalBytes: 100, UsedBytes: 40, FreeBytes: 60,
+				UtilPercent: i64p(50), PowerMilliwatts: i64p(120000)},
+		},
+		SampledAt: "2026-11-19T00:00:00Z",
+	}}
+	pr := NewNvidiaAdapter(g).Sample(context.Background())
+
+	if pr.State != StateOK {
+		t.Fatalf("state = %q, want ok (partial optionals never downgrade)", pr.State)
+	}
+	d := pr.Devices[0]
+	// (I) VRAM stays valid when an optional is absent.
+	if got := *d.Resources[ResourceVRAMTotal].Value; got != 100 || d.Resources[ResourceVRAMTotal].Provenance != ProvenanceMeasured {
+		t.Fatalf("vram_total = %+v, want measured 100", d.Resources[ResourceVRAMTotal])
+	}
+	// Present optionals are measured.
+	if got := *d.Resources[ResourceGPUUtil].Value; got != 50 || d.Resources[ResourceGPUUtil].Provenance != ProvenanceMeasured {
+		t.Fatalf("gpu_util = %+v, want measured 50", d.Resources[ResourceGPUUtil])
+	}
+	if got := *d.Resources[ResourceGPUPower].Value; got != 120000 {
+		t.Fatalf("gpu_power = %+v, want measured 120000", d.Resources[ResourceGPUPower])
+	}
+	// (E/F) Absent optional is unavailable: Value nil, never a zero.
+	temp := d.Resources[ResourceGPUTemperature]
+	if temp.Value != nil || temp.Provenance != ProvenanceUnavailable || temp.Reason != "nvidia_metric_unsupported" {
+		t.Fatalf("absent gpu_temperature = %+v, want nil/unavailable/nvidia_metric_unsupported", temp)
+	}
+	if temp.Unit != UnitCelsius {
+		t.Fatalf("unavailable gpu_temperature unit = %q, want celsius", temp.Unit)
+	}
+
+	// (L) Provider capability: sampled per metric.
+	caps := pr.Capabilities.Metrics
+	if !caps[ResourceVRAMTotal].Sampled || !caps[ResourceGPUUtil].Sampled || !caps[ResourceGPUPower].Sampled {
+		t.Fatalf("present metrics must be sampled: %+v", caps)
+	}
+	if caps[ResourceGPUTemperature].Sampled {
+		t.Fatalf("absent gpu_temperature must not be sampled: %+v", caps[ResourceGPUTemperature])
+	}
+	for _, m := range nvidiaSupportedMetrics {
+		if !caps[m].Supported || !caps[m].Available {
+			t.Fatalf("metric %q must stay supported+available on a full ok: %+v", m, caps[m])
+		}
+	}
+}
+
+// (C at the adapter level): a present-but-invalid optional cell maps to the
+// distinct universal reason nvidia_metric_invalid, never conflated with the
+// device-reported "not a value" marker (nvidia_metric_unsupported).
+func TestNvidiaAdapterOptionalInvalidReason(t *testing.T) {
+	g := &fakeGpu{report: platform.GpuReport{
+		State: platform.GpuStateOK,
+		GPUs: []platform.GpuDevice{
+			// util/temperature present, power present-but-invalid.
+			{UUID: "GPU-i", Index: 0, Name: "N", Driver: "555.99",
+				TotalBytes: 100, UsedBytes: 40, FreeBytes: 60,
+				UtilPercent: i64p(50), TempCelsius: i64p(30),
+				PowerMilliwatts: nil, PowerReason: platform.GpuOptInvalid},
+		},
+		SampledAt: "2026-11-19T00:00:00Z",
+	}}
+	pr := NewNvidiaAdapter(g).Sample(context.Background())
+
+	if pr.State != StateOK {
+		t.Fatalf("state = %q, want ok (an invalid optional never downgrades)", pr.State)
+	}
+	d := pr.Devices[0]
+	pwr := d.Resources[ResourceGPUPower]
+	if pwr.Value != nil || pwr.Provenance != ProvenanceUnavailable || pwr.Reason != "nvidia_metric_invalid" {
+		t.Fatalf("invalid gpu_power = %+v, want nil/unavailable/nvidia_metric_invalid", pwr)
+	}
+	// The sibling measured metric is unaffected and stays measured.
+	if d.Resources[ResourceGPUUtil].Provenance != ProvenanceMeasured {
+		t.Fatalf("gpu_util = %+v, want measured (an invalid sibling is distinct)", d.Resources[ResourceGPUUtil])
+	}
+	// An invalid metric is not sampled.
+	if pr.Capabilities.Metrics[ResourceGPUPower].Sampled {
+		t.Fatalf("invalid gpu_power must not be sampled: %+v", pr.Capabilities.Metrics[ResourceGPUPower])
+	}
+}
+
+// (C): a measured zero utilization is a value (0), not nil — distinct from an
+// unsupported (nil) metric, and still counts as sampled.
+func TestNvidiaAdapterMeasuredZeroUtil(t *testing.T) {
+	g := &fakeGpu{report: platform.GpuReport{
+		State: platform.GpuStateOK,
+		GPUs: []platform.GpuDevice{
+			{UUID: "GPU-z", Index: 0, Name: "N", Driver: "555.99", TotalBytes: 1, UsedBytes: 0, FreeBytes: 1,
+				UtilPercent: i64p(0), TempCelsius: i64p(30), PowerMilliwatts: i64p(7000)},
+		},
+		SampledAt: "2026-11-19T00:00:00Z",
+	}}
+	pr := NewNvidiaAdapter(g).Sample(context.Background())
+	util := pr.Devices[0].Resources[ResourceGPUUtil]
+	if util.Value == nil || *util.Value != 0 || util.Provenance != ProvenanceMeasured {
+		t.Fatalf("measured zero gpu_util = %+v, want Value &0 measured (not nil)", util)
+	}
+	if !pr.Capabilities.Metrics[ResourceGPUUtil].Sampled {
+		t.Fatalf("measured zero util must still be sampled: %+v", pr.Capabilities.Metrics[ResourceGPUUtil])
+	}
+}
+
+// (A/B/D through the real binary): the extended 10-column query yields per-GPU
+// distinct util/temperature and a fractional power converted exactly to mW.
+func TestNvidiaAdapterRealBinaryExtended(t *testing.T) {
+	a, dir, _ := newFakeBinaryAdapter(t, 3*time.Second, binarySpec{CSV: validTwoGPUExt})
+	pr := a.Sample(context.Background())
+	if pr.State != StateOK {
+		t.Fatalf("state = %q, want ok (error=%q)", pr.State, pr.Error)
+	}
+	if len(pr.Devices) != 2 {
+		t.Fatalf("len(devices) = %d, want 2", len(pr.Devices))
+	}
+	d0 := pr.Devices[0]
+	if got := *d0.Resources[ResourceGPUUtil].Value; got != 87 {
+		t.Fatalf("device0 gpu_util = %d, want 87", got)
+	}
+	if got := *d0.Resources[ResourceGPUTemperature].Value; got != 63 {
+		t.Fatalf("device0 gpu_temperature = %d, want 63", got)
+	}
+	// (D) 350.50 W -> 350500 mW exactly, no truncation.
+	if got := *d0.Resources[ResourceGPUPower].Value; got != 350500 {
+		t.Fatalf("device0 gpu_power = %d mW, want 350500 (350.50 W)", got)
+	}
+	d1 := pr.Devices[1]
+	// (B) distinct per-GPU values.
+	if *d1.Resources[ResourceGPUUtil].Value == *d0.Resources[ResourceGPUUtil].Value {
+		t.Fatalf("gpu_util not distinct across GPUs")
+	}
+	if got := *d1.Resources[ResourceGPUPower].Value; got != 210250 {
+		t.Fatalf("device1 gpu_power = %d, want 210250 (210.25 W)", got)
+	}
+	if n := runCount(t, dir); n != 1 {
+		t.Fatalf("one request spawned %d children, want 1", n)
+	}
+}
+
+// (E/H through the real binary): an unsupported or malformed optional metric is
+// unavailable (never a measured zero) and never discards the valid VRAM reading.
+func TestNvidiaAdapterRealBinaryOptionalAbsent(t *testing.T) {
+	// util unsupported (N/A), temperature unsupported ([N/A]), power malformed.
+	a, _, _ := newFakeBinaryAdapter(t, 3*time.Second, binarySpec{
+		CSV: "0, GPU-a, Name, 555.99, 24576, 1024, 23552, N/A, [N/A], not-a-number\n",
+	})
+	pr := a.Sample(context.Background())
+	if pr.State != StateOK {
+		t.Fatalf("state = %q, want ok (optional absence never downgrades)", pr.State)
+	}
+	d := pr.Devices[0]
+	if got := *d.Resources[ResourceVRAMTotal].Value; got != 24576*1024*1024 {
+		t.Fatalf("vram_total = %d, want the measured value preserved", got)
+	}
+	// (R-1.3) the reason distinguishes the device-reported markers (N/A, [N/A]
+	// ⇒ unsupported) from the present-but-invalid cell (not-a-number ⇒ invalid).
+	wantReason := map[ResourceType]string{
+		ResourceGPUUtil:        "nvidia_metric_unsupported",
+		ResourceGPUTemperature: "nvidia_metric_unsupported",
+		ResourceGPUPower:       "nvidia_metric_invalid",
+	}
+	for _, m := range []ResourceType{ResourceGPUUtil, ResourceGPUTemperature, ResourceGPUPower} {
+		r := d.Resources[m]
+		if r.Value != nil || r.Provenance != ProvenanceUnavailable {
+			t.Fatalf("optional %q = %+v, want unavailable nil (never a zero)", m, r)
+		}
+		if r.Reason != wantReason[m] {
+			t.Fatalf("optional %q reason = %q, want %q", m, r.Reason, wantReason[m])
+		}
+	}
+}
+
+// Compatibility: a legacy 7-column sample (older driver) still yields ok with the
+// VRAM reading valid and the extended metrics reported as unavailable.
+func TestNvidiaAdapterRealBinaryLegacySevenColumn(t *testing.T) {
+	a, dir, _ := newFakeBinaryAdapter(t, 3*time.Second, binarySpec{CSV: validTwoGPU})
+	pr := a.Sample(context.Background())
+	if pr.State != StateOK {
+		t.Fatalf("state = %q, want ok (7-column legacy)", pr.State)
+	}
+	d := pr.Devices[0]
+	if got := *d.Resources[ResourceVRAMTotal].Value; got != 24576*1024*1024 {
+		t.Fatalf("legacy vram_total = %d, want measured", got)
+	}
+	// No extended columns in the source ⇒ optionals unavailable, not sampled.
+	for _, m := range nvidiaOptionalMetrics {
+		if r := d.Resources[m]; r.Value != nil || r.Provenance != ProvenanceUnavailable {
+			t.Fatalf("legacy 7-col optional %q = %+v, want unavailable", m, r)
+		}
+		if pr.Capabilities.Metrics[m].Sampled {
+			t.Fatalf("legacy 7-col optional %q must not be sampled", m)
+		}
+	}
+	if n := runCount(t, dir); n != 1 {
+		t.Fatalf("runs = %d, want 1 (no fallback on a clean sample)", n)
 	}
 }

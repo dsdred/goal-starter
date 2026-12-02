@@ -6,11 +6,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/dsdred/goal/internal/platform"
 )
+
+// ptr64 returns a pointer to the given int64 for the optional GPU metrics.
+func ptr64(v int64) *int64 { return &v }
 
 // fakeSystemProvider is a test-only SystemProvider (ADR 026 RES-03B) returning
 // a fixed report, so handler/state logic is testable without a real 250 ms CPU
@@ -371,5 +375,101 @@ func TestResourcesCPUOnlyHealthy(t *testing.T) {
 	total := system["ram"].(map[string]any)["total"].(map[string]any)
 	if total["value"] != float64(16*1024*1024*1024) {
 		t.Fatalf("cpu-only ram.total = %v", total)
+	}
+}
+
+// (K): the universal /resources endpoint exposes the R-1 NVIDIA extended metric
+// types in the per-device resource map and the provider capabilities, with the
+// exact units and measured provenance.
+func TestResourcesExposesNvidiaExtendedMetrics(t *testing.T) {
+	gpu := &fakeGpuProvider{report: platform.GpuReport{
+		State: platform.GpuStateOK,
+		GPUs: []platform.GpuDevice{
+			{UUID: "GPU-x", Index: 0, Name: "NVIDIA Test", Driver: "555.99",
+				TotalBytes: 100, UsedBytes: 40, FreeBytes: 60,
+				UtilPercent: ptr64(87), TempCelsius: ptr64(63), PowerMilliwatts: ptr64(350500)},
+		},
+		SampledAt: "2026-11-19T00:00:00Z",
+	}}
+	router := newResourceTestRouter(t, gpu, &fakeSystemProvider{report: okSystemReport()}, false)
+	resp := getResources(t, router, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", resp.Code, resp.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	devices := body["devices"].([]any)
+	res := devices[0].(map[string]any)["resources"].(map[string]any)
+	for _, key := range []string{"vram_total", "vram_used", "vram_free", "gpu_util", "gpu_temperature", "gpu_power"} {
+		if _, ok := res[key]; !ok {
+			t.Fatalf("device resources missing %q: %v", key, res)
+		}
+	}
+	if gu := res["gpu_util"].(map[string]any); gu["value"] != float64(87) || gu["unit"] != "percent" || gu["provenance"] != "measured" {
+		t.Fatalf("gpu_util reading = %v, want measured 87 percent", gu)
+	}
+	if tp := res["gpu_temperature"].(map[string]any); tp["value"] != float64(63) || tp["unit"] != "celsius" {
+		t.Fatalf("gpu_temperature reading = %v, want measured 63 celsius", tp)
+	}
+	if pw := res["gpu_power"].(map[string]any); pw["value"] != float64(350500) || pw["unit"] != "milliwatts" {
+		t.Fatalf("gpu_power reading = %v, want measured 350500 milliwatts", pw)
+	}
+	caps := body["capabilities"].(map[string]any)
+	nvMetrics := caps["nvidia-smi"].(map[string]any)["metrics"].(map[string]any)
+	for _, key := range []string{"gpu_util", "gpu_temperature", "gpu_power"} {
+		m, ok := nvMetrics[key].(map[string]any)
+		if !ok {
+			t.Fatalf("nvidia capabilities missing %q: %v", key, nvMetrics)
+		}
+		if m["supported"] != true || m["available"] != true || m["sampled"] != true {
+			t.Fatalf("capability %q = %v, want supported+available+sampled", key, m)
+		}
+	}
+}
+
+// (J): the legacy /system/gpu endpoint never exposes the extended metrics — its
+// per-GPU object keeps exactly the original key set and no extended wire token
+// leaks into the body, even when the source carries the values (D-12).
+func TestLegacyGPUNeverExposesExtendedMetrics(t *testing.T) {
+	report := platform.GpuReport{
+		State: platform.GpuStateOK,
+		GPUs: []platform.GpuDevice{
+			{UUID: "GPU-x", Index: 0, Name: "NVIDIA Test", Driver: "555.99",
+				TotalBytes: 100, UsedBytes: 40, FreeBytes: 60,
+				UtilPercent: ptr64(87), TempCelsius: ptr64(63), PowerMilliwatts: ptr64(350500)},
+		},
+		SampledAt: "2026-11-19T00:00:00Z",
+	}
+	router := newGpuTestRouter(t, &fakeGpuProvider{report: report}, false)
+	resp := getGPU(t, router, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", resp.Code, resp.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	g0 := body["gpus"].([]any)[0].(map[string]any)
+	want := map[string]bool{
+		"uuid": true, "index": true, "name": true, "driver": true,
+		"total_bytes": true, "used_bytes": true, "free_bytes": true,
+	}
+	for k := range g0 {
+		if !want[k] {
+			t.Fatalf("legacy gpu object gained unexpected key %q", k)
+		}
+	}
+	for k := range want {
+		if _, ok := g0[k]; !ok {
+			t.Fatalf("legacy gpu object lost key %q", k)
+		}
+	}
+	raw := resp.Body.String()
+	for _, banned := range []string{"gpu_util", "gpu_temperature", "gpu_power", "celsius", "milliwatts"} {
+		if strings.Contains(raw, banned) {
+			t.Fatalf("legacy gpu body leaked extended token %q: %s", banned, raw)
+		}
 	}
 }
