@@ -40,7 +40,12 @@ func newDispatchTestEnv(t *testing.T) (storage.Repository, *CommandService, *pro
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		_ = sup.Shutdown(ctx)
+		// TEST-FLAKE-DIAG-01/02: a nil return guarantees all asynchronous terminal
+		// persistence has completed before the framework's TempDir RemoveAll runs;
+		// a deadline or failure must be reported, never swallowed.
+		if err := sup.ShutdownWithPersistence(ctx); err != nil {
+			t.Errorf("shutdown with persistence: %v", err)
+		}
 	})
 	insSvc := NewInstanceService(sup, repo)
 	pipeSvc := NewPipelineService(sup, repo)
@@ -461,7 +466,12 @@ func TestDispatch_LockReleasedBeforeDelegation(t *testing.T) {
 		_ = os.WriteFile(filepath.Join(markerDir, "release.json"), []byte("{}"), 0o644)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		_ = sup.Shutdown(ctx)
+		// TEST-FLAKE-DIAG-01/02: the held process is released above before shutdown;
+		// a nil return guarantees the terminal persist has finished before the
+		// framework's TempDir RemoveAll runs. A deadline/failure must be reported.
+		if err := sup.ShutdownWithPersistence(ctx); err != nil {
+			t.Errorf("shutdown with persistence: %v", err)
+		}
 	})
 	insSvc := NewInstanceService(sup, repo)
 	pipeSvc := NewPipelineService(sup, repo)
