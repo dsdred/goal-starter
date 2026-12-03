@@ -3205,6 +3205,15 @@ function resDecimal(n, digits) {
     return n.toLocaleString(loc, { minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
 
+// Temperature is stored as integer milli-celsius (celsius*1000); this converts to
+// celsius presentation-only, at most 2 fractional digits with no trailing zeros
+// (77250 -> "77.25", 64000 -> "64", 0 -> "0"). The decimal separator follows the
+// locale (EN "." / RU ","), matching resDecimal.
+function resTempCelsiusText(m) {
+    const loc = (typeof currentLang === 'string' && currentLang.startsWith('ru')) ? 'ru-RU' : 'en-US';
+    return (m / 1000).toLocaleString(loc, { minimumFractionDigits: 0, maximumFractionDigits: 2, useGrouping: false });
+}
+
 function fmtBytes(v) {
     if (v === null || v === undefined || isNaN(v)) return '—';
     const n = Number(v);
@@ -3311,6 +3320,60 @@ function resSystem(sys) {
     return h;
 }
 
+// R-2 (G3-RES-04): the bounded R-1 reason for a present-but-unavailable optional
+// GPU metric is shown by its localized UI label + a tooltip; the raw nvidia_metric_*
+// token never reaches the DOM. unsupported is a fact about this source's response,
+// never a proven hardware-capability limitation (R-1 reason semantics).
+function resGpuReasonChip(reading) {
+    const reason = reading && reading.reason ? reading.reason : '';
+    if (reason === 'nvidia_metric_unsupported') {
+        return '<span class="res-metric-reason res-metric-reason-unavailable" data-tooltip="' + esc(t('resources.gpu.reason_unsupported_tooltip')) + '">' + esc(t('resources.gpu.reason_unsupported')) + '</span>';
+    }
+    if (reason === 'nvidia_metric_invalid') {
+        return '<span class="res-metric-reason res-metric-reason-invalid" data-tooltip="' + esc(t('resources.gpu.reason_invalid_tooltip')) + '">' + esc(t('resources.gpu.reason_invalid')) + '</span>';
+    }
+    return '<span class="res-prov res-prov-unavailable">' + esc(t('resources.provenance.unavailable')) + '</span>';
+}
+
+// Tag for one extended GPU metric: measured => the existing empty measured tag,
+// estimated => the existing estimated tag, present-but-unavailable => the localized
+// reason chip. A missing key is handled by resGpuExt (no tag).
+function resGpuTag(reading) {
+    if (reading === undefined || reading === null) return '';
+    if (resNum(reading) !== null) return resProvTag(reading);
+    return resGpuReasonChip(reading);
+}
+
+// The three R-1 optional GPU metrics (utilization / temperature / power), rendered
+// vendor-neutrally as their own rows inside the GPU card (no averaging, no
+// cross-device rollup). Measured zero IS a value; unavailable is "—"; power is
+// stored in milliwatts and displayed in watts (display-only conversion). When none
+// of the three keys is present the block renders nothing (missing keys tolerated).
+function resGpuExt(res) {
+    const util = res.gpu_util, temp = res.gpu_temperature, power = res.gpu_power;
+    if ((util === undefined || util === null) &&
+        (temp === undefined || temp === null) &&
+        (power === undefined || power === null)) {
+        return '';
+    }
+    const u = resNum(util), tp = resNum(temp), pw = resNum(power);
+    let h = '<div class="res-ext">';
+    // Utilization: numeric percent + a compact progress indicator (the meter fills
+    // only from a measured value; an unavailable value leaves an empty meter).
+    h += '<div class="res-ext-item"><div class="res-row"><span>' + t('resources.gpu.util') + '</span>' +
+        '<span class="res-row-val">' + (u === null ? '—' : Math.round(u) + '%') + resGpuTag(util) + '</span></div>' +
+        resMeter(u === null ? null : Math.max(0, Math.min(100, u))) + '</div>';
+    // Temperature: stored as milli-celsius, displayed as celsius (no meter, no
+    // arbitrary threshold).
+    h += '<div class="res-row"><span>' + t('resources.gpu.temperature') + '</span>' +
+        '<span class="res-row-val">' + (tp === null ? '—' : resTempCelsiusText(tp) + ' ' + t('resources.unit.deg_c')) + resGpuTag(temp) + '</span></div>';
+    // Power: stored as integer milliwatts, displayed in watts (display-only).
+    h += '<div class="res-row"><span>' + t('resources.gpu.power') + '</span>' +
+        '<span class="res-row-val">' + (pw === null ? '—' : resDecimal(pw / 1000, 1) + ' ' + t('resources.unit.watt')) + resGpuTag(power) + '</span></div>';
+    h += '</div>';
+    return h;
+}
+
 function resGpuCard(d) {
     const res = d.resources || {};
     const vp = resPercent(res.vram_used, res.vram_total);
@@ -3327,7 +3390,9 @@ function resGpuCard(d) {
     h += '<div class="res-rows">' +
         resRow('resources.gpu.vram_total', res.vram_total, 'bytes', res.vram_used) +
         resRow('resources.gpu.vram_used', res.vram_used, 'bytes', res.vram_used) +
-        resRow('resources.gpu.vram_free', res.vram_free, 'bytes', res.vram_used) + '</div></div>';
+        resRow('resources.gpu.vram_free', res.vram_free, 'bytes', res.vram_used) + '</div>';
+    h += resGpuExt(res);
+    h += '</div>';
     return h;
 }
 

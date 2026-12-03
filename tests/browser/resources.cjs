@@ -112,6 +112,59 @@ const FIX_PROC_EMPTY = report({ devices: [], processes: [] });
 // cards (runtime / RSS label + explanation localization) in one render.
 const FIX_GPU_PROCS = report({ devices: [gpu(0, 'nvidia', 'NVIDIA GeForce RTX 4090', '551.23', 'dedicated', 2147483648)], processes: [PROC_A, PROC_B, PROC_C] });
 
+// R-2 (G3-RES-04 / ADR 025 Amendment R-1) — the three optional GPU extended
+// metrics (gpu_util / gpu_temperature / gpu_power) as real ResourceTypes. gpu2()
+// is the extended sibling of gpu(): `ext` is an object of the three optional
+// metric readings, and any omitted key is ABSENT (the missing-key tolerated
+// path). The legacy gpu() fixtures are unchanged so the earlier sections are
+// exercised against a device that exposes no extended metrics.
+const gpu2 = (index, vendor, name, driver, memoryClass, usedVal, ext) => {
+  const resources = {
+    vram_total: R(25769803776, 'bytes', 'measured', 'prov'),
+    vram_used: R(usedVal, 'bytes', 'measured', 'prov'),
+    vram_free: R(23622320128, 'bytes', 'measured', 'prov'),
+  };
+  if (ext) Object.assign(resources, ext);
+  return { device_id: 'gpu-' + index, index, vendor, name, driver, memory_class: memoryClass, resources };
+};
+const EXT_FULL = {
+  gpu_util: R(87, 'percent', 'measured', 'prov'),
+  gpu_temperature: R(63000, 'millicelsius', 'measured', 'prov'),
+  gpu_power: R(350500, 'milliwatts', 'measured', 'prov'),
+};
+const G = 'NVIDIA GeForce RTX 4090', D = '551.23', DK = 'dedicated', V = 2147483648;
+const FIX_R2_ALL = report({ devices: [gpu2(0, 'nvidia', G, D, DK, V, EXT_FULL)] });
+const FIX_R2_TWO = report({ devices: [
+  gpu2(0, 'nvidia', G, D, DK, V, { gpu_util: R(87, 'percent', 'measured', 'prov'), gpu_temperature: R(63000, 'millicelsius', 'measured', 'prov'), gpu_power: R(350500, 'milliwatts', 'measured', 'prov') }),
+  gpu2(1, 'nvidia', 'NVIDIA RTX A6000', D, DK, 4294967296, { gpu_util: R(12, 'percent', 'measured', 'prov'), gpu_temperature: R(41000, 'millicelsius', 'measured', 'prov'), gpu_power: R(210250, 'milliwatts', 'measured', 'prov') }),
+]});
+const FIX_R2_ZERO_UTIL = report({ devices: [gpu2(0, 'nvidia', G, D, DK, V, { gpu_util: R(0, 'percent', 'measured', 'prov'), gpu_temperature: R(63000, 'millicelsius', 'measured', 'prov'), gpu_power: R(350500, 'milliwatts', 'measured', 'prov') })] });
+const FIX_R2_ZERO_POWER = report({ devices: [gpu2(0, 'nvidia', G, D, DK, V, { gpu_util: R(87, 'percent', 'measured', 'prov'), gpu_temperature: R(63000, 'millicelsius', 'measured', 'prov'), gpu_power: R(0, 'milliwatts', 'measured', 'prov') })] });
+const FIX_R2_FRAC_POWER = report({ devices: [gpu2(0, 'nvidia', G, D, DK, V, { gpu_util: R(87, 'percent', 'measured', 'prov'), gpu_temperature: R(63000, 'millicelsius', 'measured', 'prov'), gpu_power: R(210250, 'milliwatts', 'measured', 'prov') })] });
+const FIX_R2_UNSUPPORTED = report({ devices: [gpu2(0, 'nvidia', G, D, DK, V, { gpu_util: R(null, 'percent', 'unavailable', 'prov', 'nvidia_metric_unsupported'), gpu_temperature: R(63000, 'millicelsius', 'measured', 'prov'), gpu_power: R(350500, 'milliwatts', 'measured', 'prov') })] });
+const FIX_R2_INVALID = report({ devices: [gpu2(0, 'nvidia', G, D, DK, V, { gpu_util: R(87, 'percent', 'measured', 'prov'), gpu_temperature: R(null, 'millicelsius', 'unavailable', 'prov', 'nvidia_metric_invalid'), gpu_power: R(350500, 'milliwatts', 'measured', 'prov') })] });
+const FIX_R2_MISSING = report({ devices: [gpu2(0, 'nvidia', G, D, DK, V)] });
+const FIX_R2_MIXED = report({ devices: [gpu2(0, 'nvidia', G, D, DK, V, { gpu_util: R(87, 'percent', 'measured', 'prov'), gpu_temperature: R(null, 'millicelsius', 'unavailable', 'prov', 'nvidia_metric_unsupported'), gpu_power: R(null, 'milliwatts', 'unavailable', 'prov', 'nvidia_metric_invalid') })] });
+const FIX_R2_ESTIMATED = report({ devices: [gpu2(0, 'nvidia', G, D, DK, V, { gpu_util: R(50, 'percent', 'estimated', 'prov'), gpu_temperature: R(63000, 'millicelsius', 'measured', 'prov'), gpu_power: R(350500, 'milliwatts', 'measured', 'prov') })] });
+// L: util + power present, temperature key ABSENT — the previous temperature
+// value must be dropped from the display (stale removed) while the row stays
+// tolerated as "—".
+const FIX_R2_NO_TEMP = report({ devices: [gpu2(0, 'nvidia', G, D, DK, V, { gpu_util: R(87, 'percent', 'measured', 'prov'), gpu_power: R(350500, 'milliwatts', 'measured', 'prov') })] });
+// R-1 temperature defect (ADR 025 Amendment R-1): nvidia-smi reports decimal
+// celsius on the Owner's RTX 5060 Ti (77.25 / 63.49). The corrected pipeline stores
+// integer milli-celsius (77250 / 63490) and the UI presents celsius with at most 2
+// fractional digits and no trailing zeros. These fixtures pin that presentation
+// against the real Owner values (COMMAND 1 & 2); before the fix the integer-only
+// pipeline dropped the decimals and surfaced "Invalid measurement".
+const FIX_T_FRAC = report({ devices: [
+  gpu2(0, 'nvidia', G, D, DK, V, { gpu_util: R(87, 'percent', 'measured', 'prov'), gpu_temperature: R(77250, 'millicelsius', 'measured', 'prov'), gpu_power: R(139760, 'milliwatts', 'measured', 'prov') }),
+  gpu2(1, 'nvidia', 'NVIDIA RTX A6000', D, DK, 4294967296, { gpu_util: R(64, 'percent', 'measured', 'prov'), gpu_temperature: R(63490, 'millicelsius', 'measured', 'prov'), gpu_power: R(136230, 'milliwatts', 'measured', 'prov') }),
+]});
+const FIX_T_ONEDIG = report({ devices: [gpu2(0, 'nvidia', G, D, DK, V, { gpu_util: R(50, 'percent', 'measured', 'prov'), gpu_temperature: R(72300, 'millicelsius', 'measured', 'prov'), gpu_power: R(100000, 'milliwatts', 'measured', 'prov') })] });
+const FIX_T_TWODIG = report({ devices: [gpu2(0, 'nvidia', G, D, DK, V, { gpu_util: R(50, 'percent', 'measured', 'prov'), gpu_temperature: R(60080, 'millicelsius', 'measured', 'prov'), gpu_power: R(100000, 'milliwatts', 'measured', 'prov') })] });
+const FIX_T_INT = report({ devices: [gpu2(0, 'nvidia', G, D, DK, V, { gpu_util: R(50, 'percent', 'measured', 'prov'), gpu_temperature: R(64000, 'millicelsius', 'measured', 'prov'), gpu_power: R(100000, 'milliwatts', 'measured', 'prov') })] });
+const FIX_T_ZERO = report({ devices: [gpu2(0, 'nvidia', G, D, DK, V, { gpu_util: R(50, 'percent', 'measured', 'prov'), gpu_temperature: R(0, 'millicelsius', 'measured', 'prov'), gpu_power: R(100000, 'milliwatts', 'measured', 'prov') })] });
+
 async function main() {
   const ws = H.makeWorkspace('resources');
   const goalBin = H.buildGoal(ws);
@@ -495,6 +548,270 @@ async function main() {
     suite.log('15.13 EN: i18nMissing fully empty (stopping label resolved, not fallback) + no raw keys in DOM',
       miss15en.length === 0 && (await domRawKeys()).length === 0,
       `missing=${JSON.stringify(miss15en.slice(0, 5))} raw=${JSON.stringify((await domRawKeys()).slice(0, 5))}`);
+
+    // ═══ SECTION 16: R-2 extended GPU metrics (G3-RES-04 / ADR 025 Amendment R-1) ═══
+    // The three optional GPU metrics (gpu_util / gpu_temperature / gpu_power) render
+    // vendor-neutrally as their own rows inside each GPU card. Every assertion is
+    // scoped to one GPU card (by model name via .res-dev-name) so a value anywhere
+    // else on the page (CPU/RAM/VRAM-utilization) can never satisfy it. EN is
+    // active from SECTION 10 onward and stays so here, except the explicit M RU/EN leg.
+    const gpuExt = (name) => page.locator('.res-card')
+      .filter({ has: page.locator('.res-dev-name', { hasText: name }) }).first()
+      .locator('.res-ext');
+    const gpuExtText = async (name) => ((await gpuExt(name).textContent()) || '');
+    const rawTokenLeak = () => page.evaluate(() => /nvidia_metric_(unsupported|invalid)/.test(
+      (document.querySelector('#resources-content') || {}).innerText || ''));
+
+    // A: all three measured.
+    await setFixture(FIX_R2_ALL, 'GPU utilization');
+    const a = await gpuExtText(G);
+    suite.log('16.1 A: utilization 87% rendered', a.includes('87%'), `ext=${JSON.stringify(a)}`);
+    suite.log('16.2 A: temperature 63 °C rendered', a.includes('63 °C'));
+    suite.log('16.3 A: power 350.5 W (mW→W display-only conversion)', a.includes('350.5 W'));
+    suite.log('16.4 A: all three localized labels present', a.includes('GPU utilization') && a.includes('GPU temperature') && a.includes('GPU power'));
+    suite.log('16.5 A: measured extended metrics carry no provenance/reason tag', (await gpuExt(G).locator('.res-prov').count()) === 0 && (await gpuExt(G).locator('.res-metric-reason').count()) === 0);
+    suite.log('16.6 A: utilization meter fills high at 87%', await gpuExt(G).locator('.res-meter-fill').evaluate(el => parseFloat(el.style.width) === 87 && el.className.includes('high')));
+    await H.screenshot(page, ws, '16a-r2-all-measured');
+
+    // B: two GPUs, distinct metrics, independent (no averaging / rollup).
+    await setFixture(FIX_R2_TWO, 'RTX A6000');
+    const b1 = await gpuExtText(G);
+    const b2 = await gpuExtText('RTX A6000');
+    suite.log('16.7 B: each card renders its own extended block', (await gpuExt(G).count()) === 1 && (await gpuExt('RTX A6000').count()) === 1);
+    suite.log('16.8 B: card 0 = 87% / 63 °C / 350.5 W', b1.includes('87%') && b1.includes('63 °C') && b1.includes('350.5 W'));
+    suite.log('16.9 B: card 1 = 12% / 41 °C / 210.3 W (independent, not averaged)', b2.includes('12%') && b2.includes('41 °C') && b2.includes('210.3 W'));
+    suite.log('16.10 B: no cross-card bleed (card 1 lacks card 0 values)', !b2.includes('87%') && !b2.includes('63 °C') && !b2.includes('350.5 W'));
+    await H.screenshot(page, ws, '16b-r2-two-gpu');
+
+    // C: measured zero utilization is a value (0%, never —).
+    await setFixture(FIX_R2_ZERO_UTIL, 'GPU utilization');
+    const c = await gpuExtText(G);
+    suite.log('16.11 C: measured-zero utilization renders 0%', c.includes('0%'));
+    suite.log('16.12 C: zero utilization is not unavailable (no reason chip)', (await gpuExt(G).locator('.res-metric-reason').count()) === 0 && !c.includes('Metric unavailable'));
+    suite.log('16.13 C: utilization meter present at 0% width', await gpuExt(G).locator('.res-meter-fill').evaluate(el => parseFloat(el.style.width) === 0));
+
+    // D: measured zero power (0.0 W, never —).
+    await setFixture(FIX_R2_ZERO_POWER, 'GPU utilization');
+    const d = await gpuExtText(G);
+    suite.log('16.14 D: measured-zero power renders 0.0 W', d.includes('0.0 W'));
+    suite.log('16.15 D: zero power carries no unavailable reason', (await gpuExt(G).locator('.res-metric-reason').count()) === 0);
+
+    // E: fractional power conversion (stored 210.25 W in mW → one decimal).
+    await setFixture(FIX_R2_FRAC_POWER, 'GPU utilization');
+    const e = await gpuExtText(G);
+    suite.log('16.16 E: 210.25 W displays 210.3 W (not the raw mW)', e.includes('210.3 W') && !e.includes('210.25'));
+
+    // F: present-but-unavailable, reason nvidia_metric_unsupported.
+    await setFixture(FIX_R2_UNSUPPORTED, 'Metric unavailable');
+    const f = await gpuExtText(G);
+    suite.log('16.17 F: unsupported utilization shows the localized label, not a value', f.includes('Metric unavailable') && !f.includes('87%'));
+    suite.log('16.18 F: raw nvidia_metric_unsupported token never reaches the DOM', (await rawTokenLeak()) === false);
+    suite.log('16.19 F: unsupported value is — (absent), never a fabricated 0', await gpuExt(G).locator('.res-row', { hasText: 'GPU utilization' }).locator('.res-row-val').evaluate(el => (el.textContent || '').includes('—')));
+    suite.log('16.20 F: sibling measured metrics still shown (temp 63 °C, power 350.5 W)', f.includes('63 °C') && f.includes('350.5 W'));
+    const fTip = await gpuExt(G).locator('.res-metric-reason-unavailable').first().getAttribute('data-tooltip');
+    suite.log('16.21 F: tooltip is the localized explanation (source-level, not a hardware claim)', fTip === 'The source did not report this metric in this sample. This does not mean the hardware cannot measure it.', `tip=${JSON.stringify((fTip || '').slice(0, 60))}`);
+
+    // G: present-but-unavailable, reason nvidia_metric_invalid.
+    await setFixture(FIX_R2_INVALID, 'Invalid measurement');
+    const g = await gpuExtText(G);
+    suite.log('16.22 G: invalid temperature shows the "Invalid measurement" label, not a value', g.includes('Invalid measurement') && !g.includes('63 °C'));
+    suite.log('16.23 G: raw nvidia_metric_invalid token never reaches the DOM', (await rawTokenLeak()) === false);
+    suite.log('16.24 G: invalid chip uses the invalid style (distinct from unavailable)', (await gpuExt(G).locator('.res-metric-reason-invalid').count()) === 1 && (await gpuExt(G).locator('.res-metric-reason-unavailable').count()) === 0);
+    const gTip = await gpuExt(G).locator('.res-metric-reason-invalid').first().getAttribute('data-tooltip');
+    suite.log('16.25 G: invalid tooltip is the localized explanation', gTip === 'The source reported a value that could not be used safely.');
+
+    // H: missing metric keys — the block tolerates them (renders nothing).
+    await setFixture(FIX_R2_MISSING, 'VRAM total');
+    suite.log('16.26 H: no extended keys ⇒ no extended block rendered', (await gpuExt(G).count()) === 0);
+    suite.log('16.27 H: base VRAM still renders (missing keys tolerated, not a failure)', (await contentText()).includes('24.0 GiB'));
+
+    // I: mixed available/unavailable on the same GPU.
+    await setFixture(FIX_R2_MIXED, 'GPU utilization');
+    const i = await gpuExtText(G);
+    suite.log('16.28 I: available utilization 87% shown', i.includes('87%'));
+    suite.log('16.29 I: unsupported temperature → "Metric unavailable"', i.includes('Metric unavailable'));
+    suite.log('16.30 I: invalid power → "Invalid measurement"', i.includes('Invalid measurement'));
+    suite.log('16.31 I: unavailable metrics render — (not 0/—-value), both reasons present', (await gpuExt(G).locator('.res-metric-reason-unavailable').count()) === 1 && (await gpuExt(G).locator('.res-metric-reason-invalid').count()) === 1 && !i.includes('0 W'));
+
+    // J: estimated provenance preserved on an extended metric.
+    await setFixture(FIX_R2_ESTIMATED, 'GPU utilization');
+    const j = await gpuExtText(G);
+    suite.log('16.32 J: estimated utilization 50% shown', j.includes('50%'));
+    suite.log('16.33 J: estimated utilization carries the estimated tag', (await gpuExt(G).locator('.res-prov-estimated').count()) === 1);
+    suite.log('16.34 J: measured siblings carry no tag', (await gpuExt(G).locator('.res-metric-reason').count()) === 0);
+
+    // K: refresh updates extended metrics; L: a refresh to a new sample drops the
+    // stale value of a metric that the new sample no longer supplies (the row is
+    // tolerated as "—", the old number is gone).
+    await setFixture(FIX_R2_ALL, 'GPU utilization');
+    await page.waitForTimeout(200);
+    const kBefore = await gpuExtText(G);
+    const kReqBefore = reqCount;
+    await setFixture(FIX_R2_FRAC_POWER, 'GPU utilization');
+    suite.log('16.35 K: manual refresh refetches and updates power 350.5→210.3 W', kBefore.includes('350.5 W') && (await gpuExtText(G)).includes('210.3 W') && reqCount > kReqBefore, `before=${kReqBefore} after=${reqCount}`);
+    await setFixture(FIX_R2_ALL, 'GPU utilization'); // temperature present again
+    const lBefore = await gpuExtText(G);
+    await setFixture(FIX_R2_NO_TEMP, 'GPU utilization'); // temperature key absent
+    const lAfter = await gpuExtText(G);
+    suite.log('16.36 L: refresh drops the stale temperature value (row tolerated, old value gone)', lBefore.includes('63 °C') && !lAfter.includes('63 °C') && lAfter.includes('87%') && lAfter.includes('350.5 W'));
+
+    // M: EN/RU localization of the extended rows + reason labels. Set the fixture
+    // on an EN-stable wait string, then switch to RU (the render re-localizes from
+    // the cache — a fresh loadResources is not required).
+    await setFixture(FIX_R2_MIXED, 'GPU utilization');
+    await page.evaluate(() => window.setLanguage('ru'));
+    await page.evaluate(() => window.loadResources());
+    await page.waitForFunction((txt) => {
+      const el = document.querySelector('#resources-content');
+      return !!el && (el.textContent || '').includes(txt);
+    }, 'Загрузка GPU', { timeout: 6000 }).catch(() => {});
+    const mRu = await gpuExtText(G);
+    suite.log('16.37 M: RU labels localized (Загрузка / Температура / Мощность GPU)', mRu.includes('Загрузка GPU') && mRu.includes('Температура GPU') && mRu.includes('Мощность GPU'));
+    suite.log('16.38 M: RU reason labels localized', mRu.includes('Показатель недоступен') && mRu.includes('Некорректное измерение'));
+    const mRuTip = await gpuExt(G).locator('.res-metric-reason-unavailable').first().getAttribute('data-tooltip');
+    suite.log('16.39 M: RU unsupported tooltip localized', mRuTip === 'Источник не сообщил этот показатель в текущем замере. Это не означает, что оборудование не может его измерять.');
+    // RU units: measured temperature (63 °C) and power (350,5 Вт) carry localized
+    // units with the locale decimal comma. Set a fully-measured fixture so both
+    // values are present to read their units from.
+    await setFixture(FIX_R2_ALL, 'Загрузка GPU');
+    await page.waitForFunction((txt) => {
+      const el = document.querySelector('#resources-content');
+      return !!el && (el.textContent || '').includes(txt);
+    }, 'Загрузка GPU', { timeout: 6000 }).catch(() => {});
+    const mRuAll = await gpuExtText(G);
+    const mRuUnit = await page.evaluate(() => {
+      const c = document.querySelector('#resources-content');
+      return c ? c.innerText : '';
+    });
+    suite.log('16.40 M: RU units localized (°C + Вт with locale comma)', mRuAll.includes('63 °C') && mRuUnit.includes('350,5 Вт'));
+    const mMiss = await missingKeys();
+    suite.log('16.41 M: RU: i18nMissing empty + no raw keys', mMiss.length === 0 && (await domRawKeys()).length === 0, `missing=${JSON.stringify(mMiss.slice(0, 5))}`);
+    await H.screenshot(page, ws, '16m-r2-ru');
+    await page.evaluate(() => window.setLanguage('en'));
+    await page.evaluate(() => window.loadResources());
+    await page.waitForTimeout(400);
+    const mEn = await gpuExtText(G);
+    suite.log('16.42 M: EN relocalizes back (GPU utilization / temperature / power)', mEn.includes('GPU utilization') && mEn.includes('GPU temperature') && mEn.includes('GPU power'));
+    suite.log('16.43 M: EN: i18nMissing empty + no raw keys', (await missingKeys()).length === 0 && (await domRawKeys()).length === 0);
+
+    // N: theme — the extended block inherits the current theme (light → dark).
+    await setFixture(FIX_R2_ALL, 'GPU utilization');
+    await page.evaluate(() => window.setTheme('light'));
+    await page.waitForTimeout(300);
+    const nLight = await page.evaluate(() => document.documentElement.getAttribute('data-theme'));
+    await page.evaluate(() => window.setTheme('dark'));
+    await page.waitForTimeout(300);
+    const nDark = await page.evaluate(() => document.documentElement.getAttribute('data-theme'));
+    const meterBg = await gpuExt(G).locator('.res-meter').evaluate(el => getComputedStyle(el).backgroundColor);
+    suite.log('16.44 N: theme toggles light→dark', nLight === 'light' && nDark === 'dark', `light=${nLight} dark=${nDark}`);
+    suite.log('16.45 N: extended meter is styled under dark theme (computed bg set)', typeof meterBg === 'string' && meterBg.length > 0, `bg=${JSON.stringify(meterBg)}`);
+    await H.screenshot(page, ws, '16n-r2-theme');
+    await page.evaluate(() => window.setTheme('system'));
+    await page.waitForTimeout(300);
+
+    // O: responsive — extended rows stay readable, no horizontal overflow.
+    await setFixture(FIX_R2_TWO, 'RTX A6000');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(400);
+    const oOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    suite.log('16.46 O: narrow screen keeps both extended blocks', (await gpuExt(G).count()) === 1 && (await gpuExt('RTX A6000').count()) === 1);
+    suite.log('16.47 O: narrow screen: no horizontal overflow', oOverflow <= 0, `overflow=${oOverflow}px`);
+    await H.screenshot(page, ws, '16o-r2-narrow');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.waitForTimeout(300);
+
+    // P: existing CPU/RAM/process + VRAM preserved alongside the extended metrics.
+    await setFixture(FIX_R2_ALL, 'GPU utilization');
+    const p = await contentText();
+    suite.log('16.48 P: VRAM total/used/free still present', p.includes('24.0 GiB') && p.includes('2.0 GiB') && p.includes('22.0 GiB'));
+    suite.log('16.49 P: CPU cores + utilization still present', p.includes('Logical cores') && p.includes('23%'));
+    suite.log('16.50 P: RAM total + percent still present', p.includes('32.0 GiB') && p.includes('50%'));
+    const pGpuCard = page.locator('.res-card').filter({ has: page.locator('.res-dev-name', { hasText: G }) }).first();
+    suite.log('16.51 P: GPU card has exactly one extended block (no duplication)', (await pGpuCard.locator('.res-ext').count()) === 1);
+
+    // Q: page-scoped refresh boundary — extended rows come from the same cache.
+    const qBeforeManual = reqCount;
+    await page.click('#view-resources .view-header button');
+    await page.waitForTimeout(400);
+    suite.log('16.52 Q: manual Refresh refetches (page-scoped refresh preserved)', reqCount > qBeforeManual, `before=${qBeforeManual} after=${reqCount}`);
+    await page.evaluate(() => window.navigate('models'));
+    await page.waitForTimeout(300);
+    const qHiddenStart = reqCount;
+    await page.waitForTimeout(5500);
+    suite.log('16.53 Q: no resource fetch while hidden (5s interval)', reqCount === qHiddenStart, `start=${qHiddenStart} end=${reqCount}`);
+    await page.evaluate(() => window.navigate('resources'));
+    await page.waitForTimeout(600);
+    suite.log('16.54 Q: returning resumes sampling and re-renders extended rows', reqCount > qHiddenStart && (await gpuExtText(G)).includes('350.5 W'));
+
+    // ═══ SECTION 17: R-1 decimal temperature presentation (Owner RTX 5060 Ti) ═══
+    // The defect: nvidia-smi emits fractional celsius (77.25 / 63.49); the integer-only
+    // pipeline dropped the decimals and surfaced "Invalid measurement". The corrected
+    // pipeline stores integer milli-celsius and the UI presents celsius with at most 2
+    // fractional digits and no trailing zeros. EN is active from SECTION 16 onward; the
+    // P leg switches to RU and back.
+    await setFixture(FIX_T_FRAC, 'RTX A6000');
+    const t0 = await gpuExtText(G);
+    const t1 = await gpuExtText('RTX A6000');
+    suite.log('17.1 K: fractional temperature 77.25 °C rendered (EN dot)', t0.includes('77.25 °C'), `ext=${JSON.stringify(t0)}`);
+    suite.log('17.2 K: fractional temperature 63.49 °C rendered (EN dot)', t1.includes('63.49 °C'));
+    suite.log('17.3 K: two GPUs independent (card 1 lacks card 0 temperature)', t1.includes('63.49 °C') && !t1.includes('77.25 °C'));
+    suite.log('17.4 K: no cross-card temperature bleed (card 0 lacks card 1)', t0.includes('77.25 °C') && !t0.includes('63.49 °C'));
+    suite.log('17.5 K: decimal preserved, not truncated to integer', !t0.includes('77 °C') && !t1.includes('63 °C'));
+    suite.log('17.6 K: power mirrors the mW→W conversion (139.8 W / 136.2 W)', t0.includes('139.8 W') && t1.includes('136.2 W'));
+    suite.log('17.7 K: a fully-measured fractional sample shows no reason chip', (await gpuExt(G).locator('.res-metric-reason').count()) === 0 && !t0.includes('Invalid measurement') && !t0.includes('Metric unavailable'));
+    await H.screenshot(page, ws, '17k-r2-frac-temp');
+
+    // L: one fractional digit — 72.30 → 72.3 (trailing zero dropped).
+    await setFixture(FIX_T_ONEDIG, 'GPU utilization');
+    const l = await gpuExtText(G);
+    suite.log('17.8 L: 72.30 → 72.3 °C (one digit, trailing zero dropped)', l.includes('72.3 °C') && !l.includes('72.30'));
+    suite.log('17.9 L: not padded to a fixed two decimals', !l.includes('72.30 °C'));
+
+    // M: two fractional digits — 60.08 → 60.08.
+    await setFixture(FIX_T_TWODIG, 'GPU utilization');
+    const m = await gpuExtText(G);
+    suite.log('17.10 M: 60.08 → 60.08 °C (two digits kept)', m.includes('60.08 °C'));
+
+    // N: integer temperature — 64000 → 64 (no trailing zeros, no ".0").
+    await setFixture(FIX_T_INT, 'GPU utilization');
+    const n = await gpuExtText(G);
+    suite.log('17.11 N: 64.00 → 64 °C (integer, no trailing zeros)', n.includes('64 °C') && !n.includes('64.0') && !n.includes('64,0'));
+
+    // O: measured zero temperature is a value (0 °C, never —).
+    await setFixture(FIX_T_ZERO, 'GPU utilization');
+    const o = await gpuExtText(G);
+    suite.log('17.12 O: measured-zero temperature renders 0 °C', o.includes('0 °C'));
+    suite.log('17.13 O: zero temperature is not unavailable', (await gpuExt(G).locator('.res-metric-reason').count()) === 0 && !o.includes('Metric unavailable'));
+
+    // P: RU decimal separator — 77.25 → 77,25 and 63.49 → 63,49; integer 64 stays "64".
+    await setFixture(FIX_T_FRAC, 'RTX A6000');
+    await page.evaluate(() => window.setLanguage('ru'));
+    await page.evaluate(() => window.loadResources());
+    await page.waitForFunction((txt) => {
+      const el = document.querySelector('#resources-content');
+      return !!el && (el.textContent || '').includes(txt);
+    }, 'Загрузка GPU', { timeout: 6000 }).catch(() => {});
+    const p0 = await gpuExtText(G);
+    const p1 = await gpuExtText('RTX A6000');
+    suite.log('17.14 P: RU fractional temperature 77,25 °C (locale comma)', p0.includes('77,25 °C'));
+    suite.log('17.15 P: RU fractional temperature 63,49 °C (locale comma)', p1.includes('63,49 °C'));
+    suite.log('17.16 P: RU does not use the EN dot for the decimals', !p0.includes('77.25') && !p1.includes('63.49'));
+    await setFixture(FIX_T_INT, 'Загрузка GPU');
+    await page.waitForFunction((txt) => {
+      const el = document.querySelector('#resources-content');
+      return !!el && (el.textContent || '').includes(txt);
+    }, 'Загрузка GPU', { timeout: 6000 }).catch(() => {});
+    const pInt = await gpuExtText(G);
+    suite.log('17.17 P: RU integer temperature stays 64 °C (no comma artifact)', pInt.includes('64 °C') && !pInt.includes('64,0'));
+    const pMiss = await missingKeys();
+    suite.log('17.18 P: RU: i18nMissing empty + no raw keys', pMiss.length === 0 && (await domRawKeys()).length === 0, `missing=${JSON.stringify(pMiss.slice(0, 5))}`);
+    await H.screenshot(page, ws, '17p-r2-frac-temp-ru');
+    await page.evaluate(() => window.setLanguage('en'));
+    await page.evaluate(() => window.loadResources());
+    await page.waitForTimeout(400);
+    suite.log('17.19 P: EN relocalizes back', (await missingKeys()).length === 0 && (await domRawKeys()).length === 0);
+    await page.evaluate(() => window.setTheme('system'));
+    await page.waitForTimeout(300);
 
     // ═══ SECTION 14: sanity ═══
     const unexpectedConsole = suite.consoleErrors.filter(e =>

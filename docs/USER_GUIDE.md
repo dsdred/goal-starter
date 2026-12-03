@@ -322,6 +322,17 @@ It observes; it never starts, stops, or schedules anything.
   memory class, and VRAM total / used / free with a usage percent. Multiple GPUs
   from different vendors (NVIDIA, AMD, Intel, Apple) are shown side by side; there
   are no NVIDIA-specific assumptions.
+  - **Utilization / Temperature / Power** (NVIDIA, optional) — when the source
+    reports them, a card also shows GPU utilization (a percent with a compact
+    fill), core temperature (°C), and power draw (watts; the source reports
+    milliwatts and the UI shows watts). Each metric is independent per card and
+    is never averaged across cards.
+    These are optional: a metric the source does not report is shown as `—` with a
+    short reason — **Metric unavailable** (the source did not report it in this
+    sample, which does not mean the hardware cannot measure it) or **Invalid
+    measurement** (the source returned a value that could not be used safely) —
+    never as a fabricated `0`. If none of the three is reported, the card shows no
+    extra rows.
 - **GoAl processes** — one card per tracked live launch of GoAl (starting,
   running, stopping) and per identity-confirmed orphan, showing the model,
   runtime, PID and RAM usage (RSS). Pipeline launches also name their pipeline

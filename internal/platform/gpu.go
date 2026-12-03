@@ -55,7 +55,7 @@ const mib = 1024 * 1024
 // GpuDevice is one enumerated GPU with whole-GPU VRAM totals in bytes (D-5, D-9).
 // UUID is the stable identity; Index is the current enumeration position (D-8).
 //
-// The optional extended metrics (UtilPercent, TempCelsius, PowerMilliwatts,
+// The optional extended metrics (UtilPercent, TempMilliCelsius, PowerMilliwatts,
 // R-1) are in-memory only (json:"-") so the legacy GET /system/gpu wire contract
 // (GpuReport serialized verbatim, ADR 025 D-12 / ADR 026 D-12) is unchanged.
 // Each is a pointer: nil means the field was not a usable numeric value
@@ -72,9 +72,9 @@ type GpuDevice struct {
 
 	// Optional extended metrics (R-1.2). A nil value is not a usable numeric;
 	// the companion reason then carries the bounded classification (R-1.3).
-	UtilPercent     *int64 `json:"-"` // utilization.gpu, percent (0-100)
-	TempCelsius     *int64 `json:"-"` // temperature.gpu, degrees celsius
-	PowerMilliwatts *int64 `json:"-"` // power.draw, milliwatts (watts*1000, rounded)
+	UtilPercent      *int64 `json:"-"` // utilization.gpu, percent (0-100)
+	TempMilliCelsius *int64 `json:"-"` // temperature.gpu, milli-celsius (celsius*1000, rounded)
+	PowerMilliwatts  *int64 `json:"-"` // power.draw, milliwatts (watts*1000, rounded)
 
 	// R-1.3 optional-metric reasons: meaningful only when the corresponding
 	// value above is nil — GpuOptUnsupported or GpuOptInvalid. In-memory only
@@ -301,7 +301,7 @@ func parseGpuCSV(s string) ([]GpuDevice, error) {
 			// unsupported/invalid value; never a failure and never a fabricated
 			// zero.
 			dev.UtilPercent, dev.UtilReason = parseGpuPercent(fields[7])
-			dev.TempCelsius, dev.TempReason = parseGpuTemp(fields[8])
+			dev.TempMilliCelsius, dev.TempReason = parseGpuTempMilliCelsius(fields[8])
 			dev.PowerMilliwatts, dev.PowerReason = parseGpuPowerMilliwatts(fields[9])
 		} else {
 			// Legacy 7-field form: the extended metrics were not queried, so they
@@ -367,21 +367,37 @@ func parseGpuPercent(s string) (*int64, string) {
 	return &v, ""
 }
 
-// parseGpuTemp reads an optional temperature.gpu cell (degrees celsius).
-// nvidia-smi reports an integer degree value; safe numeric parsing rejects a
-// non-numeric or negative cell. There is deliberately no upper bound: an integer
-// degree reading is a value on its own authority, and an arbitrary "plausibility"
-// cap would discard a valid measurement (R-1.3). Same tolerant reason contract
-// as parseGpuPercent.
-func parseGpuTemp(s string) (*int64, string) {
+// parseGpuTempMilliCelsius reads an optional temperature.gpu cell and returns it
+// as an exact integer milli-celsius value (Celsius × 1000), mirroring the GPU
+// power fixed-point conversion (R-1). nvidia-smi reports temperature as a DECIMAL
+// celsius value (e.g. "77.25"), so the cell is parsed as a float64 and rounded to
+// whole milli-celsius (77.25 → 77250); the previous integer-only parser rejected
+// every decimal reading as invalid. A measured 0.0 °C is a value (0). There is
+// deliberately no upper bound: an integer degree reading is a value on its own
+// authority, and an arbitrary "plausibility" cap would discard a valid
+// measurement (R-1.3). Same tolerant reason contract as parseGpuPercent: an
+// unsupported marker / empty cell is unavailable (GpuOptUnsupported); a
+// present-but-unusable value — non-numeric, negative, non-finite, or whose
+// milli-celsius result cannot fit a non-negative int64 — is GpuOptInvalid.
+func parseGpuTempMilliCelsius(s string) (*int64, string) {
 	if gpuUnsupported(s) {
 		return nil, GpuOptUnsupported
 	}
-	n, err := strconv.Atoi(s)
-	if err != nil || n < 0 {
+	c, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(c) || math.IsInf(c, 0) || c < 0 {
 		return nil, GpuOptInvalid
 	}
-	v := int64(n)
+	// Convert in float64 first and bound-check before the int64 conversion:
+	// c*1000 can overflow to +Inf, and a finite product past the int64 range
+	// would make int64(...) undefined (a wrapped value), so both are invalid.
+	// 2^63 is the smallest float64 strictly above math.MaxInt64, so mc >= 2^63
+	// rejects every value the int64 conversion cannot represent.
+	const int64Ceil = 1 << 63
+	mc := math.Round(c * 1000)
+	if math.IsInf(mc, 0) || mc >= int64Ceil {
+		return nil, GpuOptInvalid
+	}
+	v := int64(mc)
 	return &v, ""
 }
 

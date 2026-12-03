@@ -400,16 +400,16 @@ func TestParseGpuCSVOptionalMetrics(t *testing.T) {
 		wantPowerMW *int64
 		wantPwrRsn  string
 	}{
-		{"all present", "0, GPU-x, Name, 555.99, 1, 1, 0, 50, 30, 12.5\n", i64p(50), "", i64p(30), "", i64p(12500), ""},
-		{"measured zero util", "0, GPU-x, Name, 555.99, 1, 1, 0, 0, 30, 7.0\n", i64p(0), "", i64p(30), "", i64p(7000), ""},
-		{"unsupported util", "0, GPU-x, Name, 555.99, 1, 1, 0, N/A, 30, 7.0\n", nil, GpuOptUnsupported, i64p(30), "", i64p(7000), ""},
+		{"all present", "0, GPU-x, Name, 555.99, 1, 1, 0, 50, 30, 12.5\n", i64p(50), "", i64p(30000), "", i64p(12500), ""},
+		{"measured zero util", "0, GPU-x, Name, 555.99, 1, 1, 0, 0, 30, 7.0\n", i64p(0), "", i64p(30000), "", i64p(7000), ""},
+		{"unsupported util", "0, GPU-x, Name, 555.99, 1, 1, 0, N/A, 30, 7.0\n", nil, GpuOptUnsupported, i64p(30000), "", i64p(7000), ""},
 		{"bracketed N/A temp", "0, GPU-x, Name, 555.99, 1, 1, 0, 50, [N/A], 7.0\n", i64p(50), "", nil, GpuOptUnsupported, i64p(7000), ""},
-		{"not supported power", "0, GPU-x, Name, 555.99, 1, 1, 0, 50, 30, Not Supported\n", i64p(50), "", i64p(30), "", nil, GpuOptUnsupported},
-		{"malformed util", "0, GPU-x, Name, 555.99, 1, 1, 0, abc, 30, 7.0\n", nil, GpuOptInvalid, i64p(30), "", i64p(7000), ""},
-		{"util over 100", "0, GPU-x, Name, 555.99, 1, 1, 0, 150, 30, 7.0\n", nil, GpuOptInvalid, i64p(30), "", i64p(7000), ""},
-		{"malformed power", "0, GPU-x, Name, 555.99, 1, 1, 0, 50, 30, xxx\n", i64p(50), "", i64p(30), "", nil, GpuOptInvalid},
+		{"not supported power", "0, GPU-x, Name, 555.99, 1, 1, 0, 50, 30, Not Supported\n", i64p(50), "", i64p(30000), "", nil, GpuOptUnsupported},
+		{"malformed util", "0, GPU-x, Name, 555.99, 1, 1, 0, abc, 30, 7.0\n", nil, GpuOptInvalid, i64p(30000), "", i64p(7000), ""},
+		{"util over 100", "0, GPU-x, Name, 555.99, 1, 1, 0, 150, 30, 7.0\n", nil, GpuOptInvalid, i64p(30000), "", i64p(7000), ""},
+		{"malformed power", "0, GPU-x, Name, 555.99, 1, 1, 0, 50, 30, xxx\n", i64p(50), "", i64p(30000), "", nil, GpuOptInvalid},
 		{"empty optionals", "0, GPU-x, Name, 555.99, 1, 1, 0, , , \n", nil, GpuOptUnsupported, nil, GpuOptUnsupported, nil, GpuOptUnsupported},
-		{"temp high measured", "0, GPU-x, Name, 555.99, 1, 1, 0, 50, 200, 7.0\n", i64p(50), "", i64p(200), "", i64p(7000), ""},
+		{"temp high measured", "0, GPU-x, Name, 555.99, 1, 1, 0, 50, 200, 7.0\n", i64p(50), "", i64p(200000), "", i64p(7000), ""},
 		{"temp negative", "0, GPU-x, Name, 555.99, 1, 1, 0, 50, -5, 7.0\n", i64p(50), "", nil, GpuOptInvalid, i64p(7000), ""},
 	}
 	for _, tc := range cases {
@@ -425,8 +425,8 @@ func TestParseGpuCSVOptionalMetrics(t *testing.T) {
 			if !ptrEq(d.UtilPercent, tc.wantUtil) || d.UtilReason != tc.wantUtilRsn {
 				t.Fatalf("util = %v/%q, want %v/%q", ptrVal(d.UtilPercent), d.UtilReason, ptrVal(tc.wantUtil), tc.wantUtilRsn)
 			}
-			if !ptrEq(d.TempCelsius, tc.wantTemp) || d.TempReason != tc.wantTempRsn {
-				t.Fatalf("temp = %v/%q, want %v/%q", ptrVal(d.TempCelsius), d.TempReason, ptrVal(tc.wantTemp), tc.wantTempRsn)
+			if !ptrEq(d.TempMilliCelsius, tc.wantTemp) || d.TempReason != tc.wantTempRsn {
+				t.Fatalf("temp = %v/%q, want %v/%q", ptrVal(d.TempMilliCelsius), d.TempReason, ptrVal(tc.wantTemp), tc.wantTempRsn)
 			}
 			if !ptrEq(d.PowerMilliwatts, tc.wantPowerMW) || d.PowerReason != tc.wantPwrRsn {
 				t.Fatalf("power = %v/%q, want %v/%q", ptrVal(d.PowerMilliwatts), d.PowerReason, ptrVal(tc.wantPowerMW), tc.wantPwrRsn)
@@ -484,6 +484,76 @@ func TestParseGpuPowerRounding(t *testing.T) {
 	}
 }
 
+// TestParseGpuTempMilliCelsius pins the corrected fixed-point temperature parser
+// (A–L): real Owner decimals, integers, measured zero, fractional precision,
+// tolerant unsupported markers, and full numeric validation (malformed, negative,
+// non-finite, multiplication overflow, out-of-int64-range) with the exact
+// unsupported/invalid reason contract. There is deliberately no upper temperature
+// bound.
+func TestParseGpuTempMilliCelsius(t *testing.T) {
+	valid := []struct {
+		in   string
+		want int64
+	}{
+		// A. actual Owner hardware values (nvidia-smi COMMAND 1 & 2).
+		{"72.30", 72300}, {"60.08", 60080}, {"77.25", 77250}, {"63.49", 63490},
+		// B. integer temperatures.
+		{"64", 64000}, {"200", 200000},
+		// C. measured zero is a value, not nil.
+		{"0", 0}, {"0.0", 0}, {"0.00", 0},
+		// D. fractional precision and deterministic rounding (>3 digits).
+		{"0.5", 500}, {"2.5", 2500}, {"1.999", 1999}, {"12.3456", 12346}, {"9.9999", 10000},
+		// D-tie. exact .5 mC boundary (a float64-tie, not an approximation):
+		// 45.0005 × 1000 == 45000.5 and 41.0005 × 1000 == 41000.5 are both exact.
+		// math.Round ties half AWAY FROM ZERO ⇒ 45001 / 41001; a half-to-even rule
+		// would give 45000 / 41000 (both integer parts are even). These pin the
+		// tie-break direction — a swap of math.Round for math.RoundToEven fails here.
+		{"45.0005", 45001}, {"41.0005", 41001},
+		// Go's ParseFloat accepts a trailing dot, so "77." is a valid 77.0.
+		{"77.", 77000},
+		// L. a large but safely representable value (9e15 mC < 2^63).
+		{"9000000000000.0", 9000000000000000},
+	}
+	for _, tc := range valid {
+		got, reason := parseGpuTempMilliCelsius(tc.in)
+		if reason != "" || !ptrEq(got, i64p(tc.want)) {
+			t.Fatalf("parseGpuTempMilliCelsius(%q) = %v/%q, want %d/measured", tc.in, ptrVal(got), reason, tc.want)
+		}
+	}
+	// E. unsupported source markers → unavailable (GpuOptUnsupported), never a zero.
+	for _, in := range []string{"N/A", "[N/A]", "Not Supported", "[Not Supported]", ""} {
+		if got, reason := parseGpuTempMilliCelsius(in); got != nil || reason != GpuOptUnsupported {
+			t.Fatalf("unsupported temp %q = %v/%q, want nil/unsupported", in, ptrVal(got), reason)
+		}
+	}
+	// G. malformed present values → invalid (GpuOptInvalid).
+	for _, in := range []string{"abc", "77.25x", "12.34.56"} {
+		if got, reason := parseGpuTempMilliCelsius(in); got != nil || reason != GpuOptInvalid {
+			t.Fatalf("malformed temp %q = %v/%q, want nil/invalid", in, ptrVal(got), reason)
+		}
+	}
+	// H. negative temperatures are invalid per the existing NVIDIA metric contract.
+	for _, in := range []string{"-5", "-0.5"} {
+		if got, reason := parseGpuTempMilliCelsius(in); got != nil || reason != GpuOptInvalid {
+			t.Fatalf("negative temp %q = %v/%q, want nil/invalid", in, ptrVal(got), reason)
+		}
+	}
+	// I. non-finite values are invalid.
+	for _, in := range []string{"NaN", "Inf", "-Inf"} {
+		if got, reason := parseGpuTempMilliCelsius(in); got != nil || reason != GpuOptInvalid {
+			t.Fatalf("non-finite temp %q = %v/%q, want nil/invalid", in, ptrVal(got), reason)
+		}
+	}
+	// J. finite input whose milli-celsius result overflows float64 to +Inf is invalid.
+	if got, reason := parseGpuTempMilliCelsius("1e306"); got != nil || reason != GpuOptInvalid {
+		t.Fatalf("overflowing temp 1e306 = %v/%q, want nil/invalid", ptrVal(got), reason)
+	}
+	// K. a finite value whose milli-celsius result is beyond int64 representability is invalid.
+	if got, reason := parseGpuTempMilliCelsius("1e16"); got != nil || reason != GpuOptInvalid {
+		t.Fatalf("out-of-int64 temp 1e16 = %v/%q, want nil/invalid", ptrVal(got), reason)
+	}
+}
+
 // (A): the provider surfaces the extended metrics on a full 10-column sample.
 func TestGpuProviderExtendedMetrics(t *testing.T) {
 	p, _ := newFakeGpuProvider(t, 3*time.Second, gpuSpec{CSV: validTwoGPUExt})
@@ -492,9 +562,9 @@ func TestGpuProviderExtendedMetrics(t *testing.T) {
 		t.Fatalf("state = %q, want ok (error=%q)", r.State, r.Error)
 	}
 	d0 := r.GPUs[0]
-	if !ptrEq(d0.UtilPercent, i64p(87)) || !ptrEq(d0.TempCelsius, i64p(63)) || !ptrEq(d0.PowerMilliwatts, i64p(350500)) {
+	if !ptrEq(d0.UtilPercent, i64p(87)) || !ptrEq(d0.TempMilliCelsius, i64p(63000)) || !ptrEq(d0.PowerMilliwatts, i64p(350500)) {
 		t.Fatalf("device0 extended = util=%v temp=%v power=%v, want 87/63/350500",
-			ptrVal(d0.UtilPercent), ptrVal(d0.TempCelsius), ptrVal(d0.PowerMilliwatts))
+			ptrVal(d0.UtilPercent), ptrVal(d0.TempMilliCelsius), ptrVal(d0.PowerMilliwatts))
 	}
 }
 
@@ -515,9 +585,9 @@ func TestGpuProviderOlderDriverFallback(t *testing.T) {
 		t.Fatalf("fallback vram_total = %d, want the measured VRAM value", d0.TotalBytes)
 	}
 	// The base query carries no extended columns ⇒ unavailable, not zero.
-	if d0.UtilPercent != nil || d0.TempCelsius != nil || d0.PowerMilliwatts != nil {
+	if d0.UtilPercent != nil || d0.TempMilliCelsius != nil || d0.PowerMilliwatts != nil {
 		t.Fatalf("fallback extended metrics = %v/%v/%v, want all nil",
-			ptrVal(d0.UtilPercent), ptrVal(d0.TempCelsius), ptrVal(d0.PowerMilliwatts))
+			ptrVal(d0.UtilPercent), ptrVal(d0.TempMilliCelsius), ptrVal(d0.PowerMilliwatts))
 	}
 	// Absent (7-field) ⇒ unsupported reason, never invalid (R-1.3).
 	if d0.UtilReason != GpuOptUnsupported || d0.TempReason != GpuOptUnsupported || d0.PowerReason != GpuOptUnsupported {
@@ -588,6 +658,93 @@ func TestGpuProviderFallbackSharesDeadline(t *testing.T) {
 	}
 	if n := gpuRunCount(t, dir); n != 2 {
 		t.Fatalf("runs = %d, want 2 (rejected extended + base)", n)
+	}
+}
+
+// TestGpuTempDecimalHardware pins the corrected parsing of the physical Owner
+// CSV (2× RTX 5060 Ti, driver 621.24): decimal Celsius temperatures (77.25 /
+// 63.49) now parse to exact milli-celsius values (77250 / 63490) with the other
+// extended metrics intact. This is the deterministic regression for the GPU
+// temperature defect, where the previous integer-only parser rejected both
+// decimal readings as invalid.
+func TestGpuTempDecimalHardware(t *testing.T) {
+	ownerCSV := "0, GPU-45b825c3-189f-4ae5-ccb2-fcc216836b95, NVIDIA GeForce RTX 5060 Ti, 621.24, 16311, 15334, 717, 87, 77.25, 139.76\n" +
+		"1, GPU-533dfe81-5abf-797b-3abe-d97ed3fc6bf1, NVIDIA GeForce RTX 5060 Ti, 621.24, 16311, 13350, 2701, 64, 63.49, 136.23\n"
+	devs, err := parseGpuCSV(ownerCSV)
+	if err != nil {
+		t.Fatalf("parseGpuCSV(owner CSV) = err %v", err)
+	}
+	if len(devs) != 2 {
+		t.Fatalf("len(devs) = %d, want 2", len(devs))
+	}
+	// GPU 0.
+	d0 := devs[0]
+	if d0.UUID != "GPU-45b825c3-189f-4ae5-ccb2-fcc216836b95" || d0.Index != 0 || d0.Name != "NVIDIA GeForce RTX 5060 Ti" || d0.Driver != "621.24" {
+		t.Fatalf("gpu0 identity = %+v", d0)
+	}
+	if d0.TotalBytes != 16311*mib || d0.UsedBytes != 15334*mib || d0.FreeBytes != 717*mib {
+		t.Fatalf("gpu0 vram bytes = %+v (source MiB preserved, free NOT recomputed)", d0)
+	}
+	if !ptrEq(d0.UtilPercent, i64p(87)) {
+		t.Fatalf("gpu0 util = %v, want 87", ptrVal(d0.UtilPercent))
+	}
+	if !ptrEq(d0.TempMilliCelsius, i64p(77250)) || d0.TempReason != "" {
+		t.Fatalf("gpu0 temperature = %v/%q, want 77250 millicelsius (measured)", ptrVal(d0.TempMilliCelsius), d0.TempReason)
+	}
+	if !ptrEq(d0.PowerMilliwatts, i64p(139760)) {
+		t.Fatalf("gpu0 power = %v, want 139760 milliwatts", ptrVal(d0.PowerMilliwatts))
+	}
+	// GPU 1 (a distinct, independent fractional reading).
+	d1 := devs[1]
+	if d1.UUID != "GPU-533dfe81-5abf-797b-3abe-d97ed3fc6bf1" || d1.Index != 1 {
+		t.Fatalf("gpu1 identity = %+v", d1)
+	}
+	if d1.TotalBytes != 16311*mib || d1.UsedBytes != 13350*mib || d1.FreeBytes != 2701*mib {
+		t.Fatalf("gpu1 vram bytes = %+v", d1)
+	}
+	if !ptrEq(d1.UtilPercent, i64p(64)) {
+		t.Fatalf("gpu1 util = %v, want 64", ptrVal(d1.UtilPercent))
+	}
+	if !ptrEq(d1.TempMilliCelsius, i64p(63490)) || d1.TempReason != "" {
+		t.Fatalf("gpu1 temperature = %v/%q, want 63490 millicelsius (measured)", ptrVal(d1.TempMilliCelsius), d1.TempReason)
+	}
+	if !ptrEq(d1.PowerMilliwatts, i64p(136230)) {
+		t.Fatalf("gpu1 power = %v, want 136230 milliwatts", ptrVal(d1.PowerMilliwatts))
+	}
+}
+
+// (N + O): one GPU's invalid temperature never affects another GPU's valid
+// reading, and an invalid temperature never discards the sibling VRAM, identity,
+// utilization or power of its own GPU.
+func TestGpuProviderMixedTempValidInvalid(t *testing.T) {
+	// GPU 0 has a valid fractional temperature; GPU 1 has an invalid (malformed)
+	// one. Both GPUs must still parse and the report stays ok.
+	csv := "0, GPU-aaa, NVIDIA GeForce RTX 5060 Ti, 621.24, 16311, 15334, 717, 87, 77.25, 139.76\n" +
+		"1, GPU-bbb, NVIDIA GeForce RTX 5060 Ti, 621.24, 16311, 13350, 2701, 64, garbage, 136.23\n"
+	p, _ := newFakeGpuProvider(t, 3*time.Second, gpuSpec{CSV: csv})
+	r := p.Sample(context.Background())
+	if r.State != GpuStateOK {
+		t.Fatalf("state = %q, want ok (one invalid temp never downgrades the report)", r.State)
+	}
+	if len(r.GPUs) != 2 {
+		t.Fatalf("len(gpus) = %d, want 2", len(r.GPUs))
+	}
+	g0 := r.GPUs[0]
+	if !ptrEq(g0.TempMilliCelsius, i64p(77250)) {
+		t.Fatalf("gpu0 temp = %v, want 77250 (a sibling's invalid temp is independent)", ptrVal(g0.TempMilliCelsius))
+	}
+	g1 := r.GPUs[1]
+	// The invalid temperature is unavailable (invalid), never a zero.
+	if !ptrEq(g1.TempMilliCelsius, nil) || g1.TempReason != GpuOptInvalid {
+		t.Fatalf("gpu1 temp = %v/%q, want nil/invalid", ptrVal(g1.TempMilliCelsius), g1.TempReason)
+	}
+	// The GPU 1 sibling metrics are fully preserved.
+	if g1.UUID != "GPU-bbb" || g1.TotalBytes != 16311*mib || g1.UsedBytes != 13350*mib || g1.FreeBytes != 2701*mib {
+		t.Fatalf("gpu1 identity/vram not preserved with an invalid temp: %+v", g1)
+	}
+	if !ptrEq(g1.UtilPercent, i64p(64)) || !ptrEq(g1.PowerMilliwatts, i64p(136230)) {
+		t.Fatalf("gpu1 util/power not preserved with an invalid temp: util=%v power=%v",
+			ptrVal(g1.UtilPercent), ptrVal(g1.PowerMilliwatts))
 	}
 }
 

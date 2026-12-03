@@ -40,8 +40,8 @@ const (
 	// These are
 	// distinct kinds from the VRAM metrics: GPU utilization is compute-core
 	// occupancy (percent), NOT VRAM usage or bandwidth; temperature is the GPU
-	// core temperature (celsius), not CPU/memory/junction/hotspot; power is the
-	// device's power draw (milliwatts), not system or power-limit. Each is
+	// core temperature (milli-celsius), not CPU/memory/junction/hotspot; power is
+	// the device's power draw (milliwatts), not system or power-limit. Each is
 	// optional: an unsupported metric is an unavailable Reading, never a
 	// measured zero, and its absence never downgrades the VRAM reading (D-7).
 	ResourceGPUUtil        ResourceType = "gpu_util"
@@ -56,17 +56,17 @@ const (
 )
 
 // Unit is the explicit unit of a Reading (D-5). Memory is bytes; utilization is
-// percent; GPU temperature is celsius; GPU power draw is milliwatts (an exact
-// integer unit so a fractional watt source such as 350.50 W is preserved as
-// 350500 mW without truncation).
+// percent; GPU temperature is milli-celsius and GPU power draw is milliwatts
+// (exact integer units so a fractional source — 77.25 °C or 350.50 W — is
+// preserved as 77250 mC or 350500 mW without truncation).
 type Unit string
 
 const (
-	UnitBytes      Unit = "bytes"
-	UnitPercent    Unit = "percent"
-	UnitCount      Unit = "count"
-	UnitCelsius    Unit = "celsius"
-	UnitMilliwatts Unit = "milliwatts"
+	UnitBytes        Unit = "bytes"
+	UnitPercent      Unit = "percent"
+	UnitCount        Unit = "count"
+	UnitMillicelsius Unit = "millicelsius"
+	UnitMilliwatts   Unit = "milliwatts"
 )
 
 // Provenance distinguishes a measured counter from an estimate from absence

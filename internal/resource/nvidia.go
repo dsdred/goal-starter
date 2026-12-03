@@ -46,7 +46,7 @@ var nvidiaMetricUnit = map[ResourceType]Unit{
 	ResourceVRAMUsed:       UnitBytes,
 	ResourceVRAMFree:       UnitBytes,
 	ResourceGPUUtil:        UnitPercent,
-	ResourceGPUTemperature: UnitCelsius,
+	ResourceGPUTemperature: UnitMillicelsius,
 	ResourceGPUPower:       UnitMilliwatts,
 }
 
@@ -129,7 +129,7 @@ func nvidiaDevice(d platform.GpuDevice) ResourceDevice {
 		ResourceVRAMFree:  MeasuredReading(d.FreeBytes, UnitBytes, nvidiaMetricSource[ResourceVRAMFree]),
 	}
 	setOptionalMetric(res, ResourceGPUUtil, d.UtilPercent, d.UtilReason)
-	setOptionalMetric(res, ResourceGPUTemperature, d.TempCelsius, d.TempReason)
+	setOptionalMetric(res, ResourceGPUTemperature, d.TempMilliCelsius, d.TempReason)
 	setOptionalMetric(res, ResourceGPUPower, d.PowerMilliwatts, d.PowerReason)
 	return ResourceDevice{
 		DeviceID:    d.UUID,

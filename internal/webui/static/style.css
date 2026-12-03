@@ -973,6 +973,14 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
 /* RSS explanation line: canonical info button scaled to the text line. */
 .res-proc-note { margin-left: 6px; vertical-align: middle; }
 .res-proc-rss .res-row-val { font-size: 0.95rem; font-weight: 700; color: var(--text-primary); flex-wrap: wrap; }
+/* R-2 (G3-RES-04): the three R-1 optional GPU metrics (utilization / temperature /
+   power), grouped as an extension block below the VRAM rows inside each GPU card. */
+.res-ext { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--border); }
+.res-ext-item { display: flex; flex-direction: column; gap: 2px; }
+.res-ext .res-meter { width: 100%; }
+.res-metric-reason { display: inline-block; padding: 1px 5px; border-radius: var(--radius-sm); font-size: 0.62rem; font-family: var(--font); cursor: help; }
+.res-metric-reason-unavailable { background: rgba(154, 154, 180, 0.12); color: var(--text-muted); }
+.res-metric-reason-invalid { background: rgba(243, 156, 18, 0.15); color: var(--warning); }
 @media (max-width: 768px) {
     .res-grid { grid-template-columns: 1fr; }
     .res-metric { font-size: 1.4rem; }

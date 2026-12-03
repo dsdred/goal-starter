@@ -387,7 +387,7 @@ func TestResourcesExposesNvidiaExtendedMetrics(t *testing.T) {
 		GPUs: []platform.GpuDevice{
 			{UUID: "GPU-x", Index: 0, Name: "NVIDIA Test", Driver: "555.99",
 				TotalBytes: 100, UsedBytes: 40, FreeBytes: 60,
-				UtilPercent: ptr64(87), TempCelsius: ptr64(63), PowerMilliwatts: ptr64(350500)},
+				UtilPercent: ptr64(87), TempMilliCelsius: ptr64(63000), PowerMilliwatts: ptr64(350500)},
 		},
 		SampledAt: "2026-11-19T00:00:00Z",
 	}}
@@ -410,8 +410,8 @@ func TestResourcesExposesNvidiaExtendedMetrics(t *testing.T) {
 	if gu := res["gpu_util"].(map[string]any); gu["value"] != float64(87) || gu["unit"] != "percent" || gu["provenance"] != "measured" {
 		t.Fatalf("gpu_util reading = %v, want measured 87 percent", gu)
 	}
-	if tp := res["gpu_temperature"].(map[string]any); tp["value"] != float64(63) || tp["unit"] != "celsius" {
-		t.Fatalf("gpu_temperature reading = %v, want measured 63 celsius", tp)
+	if tp := res["gpu_temperature"].(map[string]any); tp["value"] != float64(63000) || tp["unit"] != "millicelsius" {
+		t.Fatalf("gpu_temperature reading = %v, want measured 63000 millicelsius", tp)
 	}
 	if pw := res["gpu_power"].(map[string]any); pw["value"] != float64(350500) || pw["unit"] != "milliwatts" {
 		t.Fatalf("gpu_power reading = %v, want measured 350500 milliwatts", pw)
@@ -438,7 +438,7 @@ func TestLegacyGPUNeverExposesExtendedMetrics(t *testing.T) {
 		GPUs: []platform.GpuDevice{
 			{UUID: "GPU-x", Index: 0, Name: "NVIDIA Test", Driver: "555.99",
 				TotalBytes: 100, UsedBytes: 40, FreeBytes: 60,
-				UtilPercent: ptr64(87), TempCelsius: ptr64(63), PowerMilliwatts: ptr64(350500)},
+				UtilPercent: ptr64(87), TempMilliCelsius: ptr64(63000), PowerMilliwatts: ptr64(350500)},
 		},
 		SampledAt: "2026-11-19T00:00:00Z",
 	}
@@ -467,7 +467,7 @@ func TestLegacyGPUNeverExposesExtendedMetrics(t *testing.T) {
 		}
 	}
 	raw := resp.Body.String()
-	for _, banned := range []string{"gpu_util", "gpu_temperature", "gpu_power", "celsius", "milliwatts"} {
+	for _, banned := range []string{"gpu_util", "gpu_temperature", "gpu_power", "celsius", "millicelsius", "milliwatts"} {
 		if strings.Contains(raw, banned) {
 			t.Fatalf("legacy gpu body leaked extended token %q: %s", banned, raw)
 		}

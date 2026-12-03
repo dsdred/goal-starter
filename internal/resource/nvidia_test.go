@@ -57,9 +57,9 @@ func TestNvidiaAdapterMapsOKReport(t *testing.T) {
 		State: platform.GpuStateOK,
 		GPUs: []platform.GpuDevice{
 			{UUID: "GPU-aaa", Index: 0, Name: "NVIDIA Test", Driver: "555.99", TotalBytes: 24576 * 1024 * 1024, UsedBytes: 1024 * 1024 * 1024, FreeBytes: 23552 * 1024 * 1024,
-				UtilPercent: i64p(87), TempCelsius: i64p(63), PowerMilliwatts: i64p(350500)},
+				UtilPercent: i64p(87), TempMilliCelsius: i64p(63000), PowerMilliwatts: i64p(350500)},
 			{UUID: "GPU-bbb", Index: 1, Name: "NVIDIA Other", Driver: "555.99", TotalBytes: 100, UsedBytes: 0, FreeBytes: 100,
-				UtilPercent: i64p(12), TempCelsius: i64p(41), PowerMilliwatts: i64p(210250)},
+				UtilPercent: i64p(12), TempMilliCelsius: i64p(41000), PowerMilliwatts: i64p(210250)},
 		},
 		SampledAt: "2026-11-19T00:00:00Z",
 	}}
@@ -112,8 +112,8 @@ func TestNvidiaAdapterMapsOKReport(t *testing.T) {
 	if got := *d0.Resources[ResourceGPUUtil].Value; got != 87 || d0.Resources[ResourceGPUUtil].Unit != UnitPercent || d0.Resources[ResourceGPUUtil].Provenance != ProvenanceMeasured || d0.Resources[ResourceGPUUtil].Source != "nvidia-smi utilization.gpu" {
 		t.Fatalf("gpu_util = %+v, want measured 87 percent (utilization.gpu)", d0.Resources[ResourceGPUUtil])
 	}
-	if got := *d0.Resources[ResourceGPUTemperature].Value; got != 63 || d0.Resources[ResourceGPUTemperature].Unit != UnitCelsius || d0.Resources[ResourceGPUTemperature].Provenance != ProvenanceMeasured {
-		t.Fatalf("gpu_temperature = %+v, want measured 63 celsius", d0.Resources[ResourceGPUTemperature])
+	if got := *d0.Resources[ResourceGPUTemperature].Value; got != 63000 || d0.Resources[ResourceGPUTemperature].Unit != UnitMillicelsius || d0.Resources[ResourceGPUTemperature].Provenance != ProvenanceMeasured {
+		t.Fatalf("gpu_temperature = %+v, want measured 63000 millicelsius", d0.Resources[ResourceGPUTemperature])
 	}
 	if got := *d0.Resources[ResourceGPUPower].Value; got != 350500 || d0.Resources[ResourceGPUPower].Unit != UnitMilliwatts || d0.Resources[ResourceGPUPower].Provenance != ProvenanceMeasured {
 		t.Fatalf("gpu_power = %+v, want measured 350500 milliwatts", d0.Resources[ResourceGPUPower])
@@ -270,7 +270,7 @@ const validTwoGPU = "0, GPU-aaa, NVIDIA GeForce RTX 4090, 555.99, 24576, 1024, 2
 	"1, GPU-bbb, NVIDIA GeForce RTX 3080, 555.99, 10240, 512, 9728\n"
 
 // validTwoGPUExt is the R-1 extended (10-column) form: the seven mandatory
-// columns plus utilization.gpu (percent), temperature.gpu (celsius) and
+// columns plus utilization.gpu (percent), temperature.gpu (milli-celsius) and
 // power.draw (watts, fractional). GPU0 power 350.50 W exercises the fractional
 // milliwatt conversion (D: 350.50 -> 350500 mW).
 const validTwoGPUExt = "0, GPU-aaa, NVIDIA GeForce RTX 4090, 555.99, 24576, 1024, 23552, 87, 63, 350.50\n" +
@@ -474,8 +474,8 @@ func TestNvidiaAdapterOptionalPartial(t *testing.T) {
 	if temp.Value != nil || temp.Provenance != ProvenanceUnavailable || temp.Reason != "nvidia_metric_unsupported" {
 		t.Fatalf("absent gpu_temperature = %+v, want nil/unavailable/nvidia_metric_unsupported", temp)
 	}
-	if temp.Unit != UnitCelsius {
-		t.Fatalf("unavailable gpu_temperature unit = %q, want celsius", temp.Unit)
+	if temp.Unit != UnitMillicelsius {
+		t.Fatalf("unavailable gpu_temperature unit = %q, want millicelsius", temp.Unit)
 	}
 
 	// (L) Provider capability: sampled per metric.
@@ -503,7 +503,7 @@ func TestNvidiaAdapterOptionalInvalidReason(t *testing.T) {
 			// util/temperature present, power present-but-invalid.
 			{UUID: "GPU-i", Index: 0, Name: "N", Driver: "555.99",
 				TotalBytes: 100, UsedBytes: 40, FreeBytes: 60,
-				UtilPercent: i64p(50), TempCelsius: i64p(30),
+				UtilPercent: i64p(50), TempMilliCelsius: i64p(30000),
 				PowerMilliwatts: nil, PowerReason: platform.GpuOptInvalid},
 		},
 		SampledAt: "2026-11-19T00:00:00Z",
@@ -535,7 +535,7 @@ func TestNvidiaAdapterMeasuredZeroUtil(t *testing.T) {
 		State: platform.GpuStateOK,
 		GPUs: []platform.GpuDevice{
 			{UUID: "GPU-z", Index: 0, Name: "N", Driver: "555.99", TotalBytes: 1, UsedBytes: 0, FreeBytes: 1,
-				UtilPercent: i64p(0), TempCelsius: i64p(30), PowerMilliwatts: i64p(7000)},
+				UtilPercent: i64p(0), TempMilliCelsius: i64p(30000), PowerMilliwatts: i64p(7000)},
 		},
 		SampledAt: "2026-11-19T00:00:00Z",
 	}}
@@ -564,8 +564,8 @@ func TestNvidiaAdapterRealBinaryExtended(t *testing.T) {
 	if got := *d0.Resources[ResourceGPUUtil].Value; got != 87 {
 		t.Fatalf("device0 gpu_util = %d, want 87", got)
 	}
-	if got := *d0.Resources[ResourceGPUTemperature].Value; got != 63 {
-		t.Fatalf("device0 gpu_temperature = %d, want 63", got)
+	if got := *d0.Resources[ResourceGPUTemperature].Value; got != 63000 {
+		t.Fatalf("device0 gpu_temperature = %d, want 63000 (milli-celsius)", got)
 	}
 	// (D) 350.50 W -> 350500 mW exactly, no truncation.
 	if got := *d0.Resources[ResourceGPUPower].Value; got != 350500 {
