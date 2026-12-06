@@ -432,9 +432,9 @@
   "resources.gpu.empty_hint": "На этом хосте нет дискретного GPU или провайдер GPU недоступен. Мониторинг ЦП и ОЗУ продолжает работать.",
   "resources.gpu.driver": "Драйвер",
   "resources.gpu.memory_class": "Память",
-  "resources.gpu.vram_total": "Видеопамять: всего",
-  "resources.gpu.vram_used": "Видеопамять: используется",
-  "resources.gpu.vram_free": "Видеопамять: свободно",
+  "resources.gpu.vram": "Видеопамять",
+  "resources.gpu.used": "Занято",
+  "resources.gpu.free": "Свободно",
   "resources.gpu.util": "Загрузка GPU",
   "resources.gpu.temperature": "Температура GPU",
   "resources.gpu.power": "Мощность GPU",
@@ -467,5 +467,11 @@
   "resources.processes.runtime": "Рантайм",
   "resources.processes.pid": "PID",
   "resources.processes.rss": "ОЗУ процесса",
-  "resources.processes.rss_note": "Резидентная память процесса может включать общие страницы и смонтированные в память файлы моделей."
+  "resources.processes.rss_note": "Резидентная память процесса может включать общие страницы и смонтированные в память файлы моделей.",
+  "resources.association.instances": "Наблюдаемые процессы GoAl",
+  "resources.association.vram": "Видеопамять",
+  "resources.association.details": "Подробности",
+  "resources.association.vram_unavailable": "Источник не сообщает видеопамять процесса.",
+  "resources.association.note": "Наблюдаемая связь — не доказательство размещения модели.",
+  "resources.association.unavailable": "Ассоциация процессов с GPU недоступна на этом хосте."
 }

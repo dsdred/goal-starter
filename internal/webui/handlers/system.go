@@ -57,6 +57,12 @@ type SystemHandler struct {
 	sys        platform.SystemProvider
 	proc       platform.ProcessMemProvider
 	attr       resource.InstanceAttributor
+	// gpuApps is the compute-apps association source (R-3.1) — the same
+	// nvidia-smi provider as gpu, seen through its GpuAppsSampler face. It is
+	// separate so the association sample and the VRAM sample keep independent
+	// single-flights and a broken association source never touches the VRAM read.
+	gpuApps       platform.GpuAppsSampler
+	assocVerifier platform.IdentityVerifier
 
 	tmplFS    fs.FS
 	tmplOnce  sync.Once
@@ -76,15 +82,18 @@ type SystemHandler struct {
 
 // NewSystemHandler creates a new SystemHandler.
 func NewSystemHandler(supervisor *process.Supervisor, sess *security.SessionStore, csrf *security.CSRF, insSvc *application.InstanceService, opts ...SystemHandlerOption) *SystemHandler {
+	gpuProvider := platform.NewNvidiaSmiProvider()
 	h := &SystemHandler{
-		supervisor: supervisor,
-		sess:       sess,
-		csrf:       csrf,
-		insSvc:     insSvc,
-		gpu:        platform.NewNvidiaSmiProvider(),
-		sys:        platform.NewSystemProvider(),
-		proc:       platform.NewProcessMemProvider(),
-		startedAt:  time.Now(),
+		supervisor:    supervisor,
+		sess:          sess,
+		csrf:          csrf,
+		insSvc:        insSvc,
+		gpu:           gpuProvider,
+		sys:           platform.NewSystemProvider(),
+		proc:          platform.NewProcessMemProvider(),
+		gpuApps:       gpuProvider,
+		assocVerifier: platform.NewRecoveryIdentityVerifier(),
+		startedAt:     time.Now(),
 	}
 	for _, opt := range opts {
 		opt(h)
@@ -170,6 +179,13 @@ func (h *SystemHandler) Resources(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.attr != nil {
 		providers = append(providers, resource.NewProcessAdapter(h.proc, h.attr))
+		// R-3.1 observed GPU↔process association, gated on the same
+		// tracked-instance seam as the process adapter: without tracked
+		// instances there is nothing to associate, and the extra nvidia-smi
+		// child is not spawned.
+		if h.gpuApps != nil && h.assocVerifier != nil {
+			providers = append(providers, resource.NewGpuAssociationProvider(h.gpuApps, h.attr, h.assocVerifier))
+		}
 	}
 	agg := resource.NewAggregator(providers...)
 	writeJSON(w, http.StatusOK, agg.Report(r.Context()))

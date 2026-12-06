@@ -112,6 +112,64 @@ const FIX_PROC_EMPTY = report({ devices: [], processes: [] });
 // cards (runtime / RSS label + explanation localization) in one render.
 const FIX_GPU_PROCS = report({ devices: [gpu(0, 'nvidia', 'NVIDIA GeForce RTX 4090', '551.23', 'dedicated', 2147483648)], processes: [PROC_A, PROC_B, PROC_C] });
 
+// R-3.1 — observed GPU <-> GoAl process association wire shape (ADR 026
+// A-026-2): {status, rows:[{instance_id, model_id, runtime_id, pid,
+// pipeline_id?, pipeline_entry_id?, gpus:[{device_id, gpu_index, gpu_name,
+// memory}]}], reason?}. A per-edge memory Reading value:null is [N/A]/unavailable
+// (never 0); a measured value (incl. 0) is a real figure.
+const AMEM = (value, reason) => {
+  const r = { value, unit: 'bytes', provenance: value === null ? 'unavailable' : 'measured', source: 'nvidia_compute_apps' };
+  if (reason) r.reason = reason;
+  return r;
+};
+const aedge = (deviceId, gpuIndex, gpuName, mem) => ({ device_id: deviceId, gpu_index: gpuIndex, gpu_name: gpuName, memory: mem });
+const aassoc = (status, rows, reason) => Object.assign({ status, rows }, reason ? { reason } : {});
+const AROW = (over) => Object.assign({ instance_id: 'inst-alpha', model_id: 'm-alpha', runtime_id: 'r-beta', pid: 4242 }, over);
+// A: single GPU / single process, one measured edge.
+const FIX_ASSOC_A = report({
+  devices: [gpu(0, 'nvidia', 'NVIDIA GeForce RTX 4090', '551.23', 'dedicated', 2147483648)],
+  processes: [PROC_A],
+  association: aassoc('observed', [AROW({ gpus: [aedge('gpu-0', 0, 'NVIDIA GeForce RTX 4090', AMEM(2147483648))] })]),
+});
+// B: one process on two GPUs; the second edge is WDDM [N/A] (unavailable, never 0).
+const FIX_ASSOC_B = report({
+  devices: [gpu(0, 'nvidia', 'NVIDIA GeForce RTX 4090', '551.23', 'dedicated', 2147483648), gpu(1, 'nvidia', 'NVIDIA RTX A6000', '551.23', 'dedicated', 4294967296)],
+  processes: [PROC_A],
+  association: aassoc('observed', [AROW({ gpus: [
+    aedge('gpu-0', 0, 'NVIDIA GeForce RTX 4090', AMEM(2147483648)),
+    aedge('gpu-1', 1, 'NVIDIA RTX A6000', AMEM(null, 'nvidia_compute_apps_memory_unavailable')),
+  ] })]),
+});
+// C: single GPU / two processes (a plain instance + a pipeline entry); count must be 2.
+const FIX_ASSOC_C = report({
+  devices: [gpu(0, 'nvidia', 'NVIDIA GeForce RTX 4090', '551.23', 'dedicated', 2147483648)],
+  processes: [PROC_A, PROC_B],
+  association: aassoc('observed', [
+    AROW({ gpus: [aedge('gpu-0', 0, 'NVIDIA GeForce RTX 4090', AMEM(2147483648))] }),
+    AROW({ instance_id: 'inst-pipe', model_id: 'm-gamma', pipeline_id: 'pl-main', pipeline_entry_id: 'pe-0123456789abcdef', pid: 4343,
+      gpus: [aedge('gpu-0', 0, 'NVIDIA GeForce RTX 4090', AMEM(1073741824))] }),
+  ]),
+});
+// D: association source unavailable — a muted banner, no per-card edges.
+const FIX_ASSOC_UNAVAIL = report({
+  devices: [gpu(0, 'nvidia', 'NVIDIA GeForce RTX 4090', '551.23', 'dedicated', 2147483648)],
+  processes: [PROC_A],
+  association: aassoc('unavailable', [], 'nvidia_smi_not_found'),
+});
+// E: source OK but no association observed — no banner, no per-card edges.
+const FIX_ASSOC_NONE = report({
+  devices: [gpu(0, 'nvidia', 'NVIDIA GeForce RTX 4090', '551.23', 'dedicated', 2147483648)],
+  processes: [PROC_A],
+  association: aassoc('none_observed', []),
+});
+// F: an edge whose GPU UUID was not among the enumerated devices — kept, rendered
+// by a stable id suffix, never dropped nor attributed to a different GPU.
+const FIX_ASSOC_UNKNOWN = report({
+  devices: [gpu(0, 'nvidia', 'NVIDIA GeForce RTX 4090', '551.23', 'dedicated', 2147483648)],
+  processes: [PROC_A],
+  association: aassoc('observed', [AROW({ gpus: [aedge('GPU-abcdef12-3456-7890-abcd-ef1234567890', -1, '', AMEM(null, 'x'))] })]),
+});
+
 // R-2 (G3-RES-04 / ADR 025 Amendment R-1) — the three optional GPU extended
 // metrics (gpu_util / gpu_temperature / gpu_power) as real ResourceTypes. gpu2()
 // is the extended sibling of gpu(): `ext` is an object of the three optional
@@ -133,6 +191,12 @@ const EXT_FULL = {
   gpu_power: R(350500, 'milliwatts', 'measured', 'prov'),
 };
 const G = 'NVIDIA GeForce RTX 4090', D = '551.23', DK = 'dedicated', V = 2147483648;
+// Owner 2026-12-06 (R-3.1 final polish): the vendor chip already states the
+// vendor, so the card NAME renders without the duplicated leading vendor word.
+// G stays the API/fixture name (fixtures and association labels keep the full
+// name — the API contract is unchanged); GD is the DISPLAY name used to locate
+// a GPU card by .res-dev-name.
+const GD = 'GeForce RTX 4090';
 const FIX_R2_ALL = report({ devices: [gpu2(0, 'nvidia', G, D, DK, V, EXT_FULL)] });
 const FIX_R2_TWO = report({ devices: [
   gpu2(0, 'nvidia', G, D, DK, V, { gpu_util: R(87, 'percent', 'measured', 'prov'), gpu_temperature: R(63000, 'millicelsius', 'measured', 'prov'), gpu_power: R(350500, 'milliwatts', 'measured', 'prov') }),
@@ -164,6 +228,79 @@ const FIX_T_ONEDIG = report({ devices: [gpu2(0, 'nvidia', G, D, DK, V, { gpu_uti
 const FIX_T_TWODIG = report({ devices: [gpu2(0, 'nvidia', G, D, DK, V, { gpu_util: R(50, 'percent', 'measured', 'prov'), gpu_temperature: R(60080, 'millicelsius', 'measured', 'prov'), gpu_power: R(100000, 'milliwatts', 'measured', 'prov') })] });
 const FIX_T_INT = report({ devices: [gpu2(0, 'nvidia', G, D, DK, V, { gpu_util: R(50, 'percent', 'measured', 'prov'), gpu_temperature: R(64000, 'millicelsius', 'measured', 'prov'), gpu_power: R(100000, 'milliwatts', 'measured', 'prov') })] });
 const FIX_T_ZERO = report({ devices: [gpu2(0, 'nvidia', G, D, DK, V, { gpu_util: R(50, 'percent', 'measured', 'prov'), gpu_temperature: R(0, 'millicelsius', 'measured', 'prov'), gpu_power: R(100000, 'milliwatts', 'measured', 'prov') })] });
+
+// Owner 2026-12-06 (R-3.1 compact GPU card) — unified VRAM block fixtures.
+// FIX_COMPACT proves the free figure is READ from telemetry, never computed:
+// total 24.0 GiB, used 2.0 GiB, but the source's own free is 10.0 GiB, while
+// total − used would be 22.0 GiB and must never appear. The ext readings match
+// the Owner's mock (41.96 °C, 1.7 W). HIGH/LOW pin the meter thresholds.
+const FIX_COMPACT = report({ devices: [{
+  device_id: 'gpu-0', index: 0, vendor: 'nvidia', name: G, driver: D, memory_class: DK,
+  resources: {
+    vram_total: R(25769803776, 'bytes', 'measured', 'prov'),
+    vram_used: R(2147483648, 'bytes', 'measured', 'prov'),
+    vram_free: R(10737418240, 'bytes', 'measured', 'prov'),
+    gpu_util: R(37, 'percent', 'measured', 'prov'),
+    gpu_temperature: R(41960, 'millicelsius', 'measured', 'prov'),
+    gpu_power: R(1700, 'milliwatts', 'measured', 'prov'),
+  },
+}] });
+const FIX_COMPACT_HIGH = report({ devices: [gpu2(0, 'nvidia', G, D, DK, 22548578304, EXT_FULL)] });
+const FIX_COMPACT_LOW = report({ devices: [gpu2(0, 'nvidia', G, D, DK, V, EXT_FULL)] });
+const FIX_COMPACT_UNAVAIL = report({ state: 'partial', devices: [{
+  device_id: 'gpu-0', index: 0, vendor: 'nvidia', name: G, driver: D, memory_class: DK,
+  resources: {
+    vram_total: R(25769803776, 'bytes', 'measured', 'prov'),
+    vram_used: R(null, 'bytes', 'unavailable', 'prov', 'metric_unavailable'),
+    vram_free: R(23622320128, 'bytes', 'measured', 'prov'),
+  },
+}] });
+// Owner 2026-12-06 (R-3.1 final polish) — vendor-dedup fixtures. The API keeps
+// FULL device names; only the card head strips a duplicated leading vendor word,
+// vendor-neutrally. Card 1's name does NOT start with its vendor ⇒ verbatim.
+const FIX_DEDUP = report({ devices: [
+  gpu2(0, 'amd', 'AMD Radeon RX 7900 XTX', D, DK, V),
+  gpu2(1, 'nvidia', 'GeForce RTX 4090', D, DK, V),
+  gpu2(2, 'intel', 'Intel Arc A770', D, DK, V),
+] });
+
+// Round 3 (Owner Acceptance 2026-12-06) — disclosure-state persistence across
+// REAL automatic telemetry refreshes. The 5 s poll replaces the view's HTML;
+// these fixtures vary the DATA while the block shape stays stable, so the
+// regression checks prove both halves: the expanded state survives the
+// rebuild AND the rebuilt block carries the fresh telemetry.
+// P2: the gpu-0 edge VRAM changes 2.0 GiB -> 1.0 GiB (data update inside the
+// expanded block). P3: the GPU cards are REORDERED (A6000 first) — state must
+// follow the card identity, not its position. P4: the process is REPLACED by
+// a fresh launch identity (inst-new, pid 9999) — a vanished process must not
+// leak its disclosure state into the newly appeared one.
+const A6K = 'NVIDIA RTX A6000';
+const FIX_ASSOC_P2 = report({
+  devices: [gpu(0, 'nvidia', G, D, DK, V), gpu(1, 'nvidia', A6K, D, DK, 4294967296)],
+  processes: [PROC_A],
+  association: aassoc('observed', [AROW({ gpus: [
+    aedge('gpu-0', 0, G, AMEM(1073741824)),
+    aedge('gpu-1', 1, A6K, AMEM(null, 'nvidia_compute_apps_memory_unavailable')),
+  ] })]),
+});
+const FIX_ASSOC_P3 = report({
+  devices: [gpu(1, 'nvidia', A6K, D, DK, 4294967296), gpu(0, 'nvidia', G, D, DK, V)],
+  processes: [PROC_A],
+  association: aassoc('observed', [AROW({ gpus: [
+    aedge('gpu-0', 0, G, AMEM(1073741824)),
+    aedge('gpu-1', 1, A6K, AMEM(null, 'nvidia_compute_apps_memory_unavailable')),
+  ] })]),
+});
+const PROC_NEW = P({ instance_id: 'inst-new', model_id: 'm-alpha', runtime_id: 'r-beta', pid: 9999,
+  resources: { process_rss: R(1610612736, 'bytes', 'measured', 'kmem') } });
+const FIX_ASSOC_P4 = report({
+  devices: [gpu(0, 'nvidia', G, D, DK, V), gpu(1, 'nvidia', A6K, D, DK, 4294967296)],
+  processes: [PROC_NEW],
+  association: aassoc('observed', [AROW({ instance_id: 'inst-new', pid: 9999, gpus: [
+    aedge('gpu-0', 0, G, AMEM(1073741824)),
+    aedge('gpu-1', 1, A6K, AMEM(null, 'nvidia_compute_apps_memory_unavailable')),
+  ] })]),
+});
 
 async function main() {
   const ws = H.makeWorkspace('resources');
@@ -253,7 +390,9 @@ async function main() {
     await setFixture(FIX_OK_GPU, 'RTX 4090');
     suite.log('2.1 state badge is OK', (await stateText()) === 'OK', `state=${JSON.stringify(await stateText())}`);
     suite.log('2.2 exactly one GPU card', (await vendorCount()) === 1, `vendors=${await vendorCount()}`);
-    suite.log('2.3 GPU vendor + name rendered', (await contentText()).includes('NVIDIA') && (await contentText()).includes('NVIDIA GeForce RTX 4090'));
+    suite.log('2.3 GPU vendor chip + name rendered (duplicated vendor word stripped from the name)',
+      (await contentText()).includes('NVIDIA') &&
+      ((await page.locator('.res-gpu-card .res-dev-name').first().textContent()) || '') === GD);
     const t2 = await contentText();
     suite.log('2.4 VRAM total = 24.0 GiB', t2.includes('24.0 GiB'));
     suite.log('2.5 VRAM used = 2.0 GiB', t2.includes('2.0 GiB'));
@@ -282,7 +421,7 @@ async function main() {
     const t4 = await contentText();
     suite.log('4.3 each model name rendered', t4.includes('RTX 4090') && t4.includes('RX 7900 XTX') && t4.includes('Arc A770'));
     suite.log('4.4 memory class labels (Dedicated / Shared)', t4.includes('Dedicated') && t4.includes('Shared'));
-    suite.log('4.5 AMD card shows VRAM rows (no NVIDIA-only assumption)', t4.includes('VRAM total') && (await page.locator('.res-row').count()) >= 9);
+    suite.log('4.5 AMD card shows the unified VRAM block (no NVIDIA-only assumption)', t4.includes('Video memory') && (await page.locator('.res-vram').count()) === 3);
     await H.screenshot(page, ws, '04-resources-multi-vendor');
 
     // ═══ SECTION 5: partial — missing optional metrics ═══
@@ -506,7 +645,7 @@ async function main() {
     });
     suite.log('15.5 RU RSS explanation in the info button tooltip only', rssTip15ru === 'Резидентная память процесса может включать общие страницы и смонтированные в память файлы моделей.' && !t15ru.includes('Резидентная память процесса может включать'),
       `tip=${JSON.stringify(rssTip15ru.slice(0, 60))} visible=${t15ru.includes('Резидентная память процесса может включать')}`);
-    suite.log('15.6 RU VRAM label uses the Russian equivalent', t15ru.includes('Видеопамять: всего'));
+    suite.log('15.6 RU compact VRAM block labels are Russian (Видеопамять / Занято / Свободно)', t15ru.includes('Видеопамять') && t15ru.includes('Занято') && t15ru.includes('Свободно'));
     suite.log('15.7 RU: no untranslated VRAM/English unit remains in the view', !t15ru.includes('VRAM') && !/GiB|MiB|KiB/.test(t15ru));
     // I18N-HIST-01: the SECTION 13 live instance rendered its `stopping`
     // state through historyStateLabel while the history.state.stopping key was
@@ -551,10 +690,13 @@ async function main() {
 
     // ═══ SECTION 16: R-2 extended GPU metrics (G3-RES-04 / ADR 025 Amendment R-1) ═══
     // The three optional GPU metrics (gpu_util / gpu_temperature / gpu_power) render
-    // vendor-neutrally as their own rows inside each GPU card. Every assertion is
-    // scoped to one GPU card (by model name via .res-dev-name) so a value anywhere
-    // else on the page (CPU/RAM/VRAM-utilization) can never satisfy it. EN is
-    // active from SECTION 10 onward and stays so here, except the explicit M RU/EN leg.
+    // vendor-neutrally inside each GPU card: utilization keeps its percent + meter
+    // row; temperature and power share one compact icon row (Owner 2026-12-06)
+    // whose localized labels live on the icon's tooltip + aria-label, not in text.
+    // Every assertion is scoped to one GPU card (by model name via .res-dev-name)
+    // so a value anywhere else on the page (CPU/RAM/VRAM-utilization) can never
+    // satisfy it. EN is active from SECTION 10 onward and stays so here, except
+    // the explicit M RU/EN leg.
     const gpuExt = (name) => page.locator('.res-card')
       .filter({ has: page.locator('.res-dev-name', { hasText: name }) }).first()
       .locator('.res-ext');
@@ -564,20 +706,21 @@ async function main() {
 
     // A: all three measured.
     await setFixture(FIX_R2_ALL, 'GPU utilization');
-    const a = await gpuExtText(G);
+    const a = await gpuExtText(GD);
     suite.log('16.1 A: utilization 87% rendered', a.includes('87%'), `ext=${JSON.stringify(a)}`);
     suite.log('16.2 A: temperature 63 °C rendered', a.includes('63 °C'));
     suite.log('16.3 A: power 350.5 W (mW→W display-only conversion)', a.includes('350.5 W'));
-    suite.log('16.4 A: all three localized labels present', a.includes('GPU utilization') && a.includes('GPU temperature') && a.includes('GPU power'));
-    suite.log('16.5 A: measured extended metrics carry no provenance/reason tag', (await gpuExt(G).locator('.res-prov').count()) === 0 && (await gpuExt(G).locator('.res-metric-reason').count()) === 0);
-    suite.log('16.6 A: utilization meter fills high at 87%', await gpuExt(G).locator('.res-meter-fill').evaluate(el => parseFloat(el.style.width) === 87 && el.className.includes('high')));
+    const aIcons = await gpuExt(GD).locator('.res-metric-icon').evaluateAll(els => els.map(el => el.getAttribute('aria-label') + '|' + el.getAttribute('data-tooltip')));
+    suite.log('16.4 A: util label visible; temp/power labels localized on the icon tooltip + aria-label', a.includes('GPU utilization') && aIcons.join(',') === 'GPU temperature|GPU temperature,GPU power|GPU power', `icons=${JSON.stringify(aIcons)}`);
+    suite.log('16.5 A: measured extended metrics carry no provenance/reason tag', (await gpuExt(GD).locator('.res-prov').count()) === 0 && (await gpuExt(GD).locator('.res-metric-reason').count()) === 0);
+    suite.log('16.6 A: utilization meter fills high at 87%', await gpuExt(GD).locator('.res-meter-fill').evaluate(el => parseFloat(el.style.width) === 87 && el.className.includes('high')));
     await H.screenshot(page, ws, '16a-r2-all-measured');
 
     // B: two GPUs, distinct metrics, independent (no averaging / rollup).
     await setFixture(FIX_R2_TWO, 'RTX A6000');
-    const b1 = await gpuExtText(G);
+    const b1 = await gpuExtText(GD);
     const b2 = await gpuExtText('RTX A6000');
-    suite.log('16.7 B: each card renders its own extended block', (await gpuExt(G).count()) === 1 && (await gpuExt('RTX A6000').count()) === 1);
+    suite.log('16.7 B: each card renders its own extended block', (await gpuExt(GD).count()) === 1 && (await gpuExt('RTX A6000').count()) === 1);
     suite.log('16.8 B: card 0 = 87% / 63 °C / 350.5 W', b1.includes('87%') && b1.includes('63 °C') && b1.includes('350.5 W'));
     suite.log('16.9 B: card 1 = 12% / 41 °C / 210.3 W (independent, not averaged)', b2.includes('12%') && b2.includes('41 °C') && b2.includes('210.3 W'));
     suite.log('16.10 B: no cross-card bleed (card 1 lacks card 0 values)', !b2.includes('87%') && !b2.includes('63 °C') && !b2.includes('350.5 W'));
@@ -585,74 +728,74 @@ async function main() {
 
     // C: measured zero utilization is a value (0%, never —).
     await setFixture(FIX_R2_ZERO_UTIL, 'GPU utilization');
-    const c = await gpuExtText(G);
+    const c = await gpuExtText(GD);
     suite.log('16.11 C: measured-zero utilization renders 0%', c.includes('0%'));
-    suite.log('16.12 C: zero utilization is not unavailable (no reason chip)', (await gpuExt(G).locator('.res-metric-reason').count()) === 0 && !c.includes('Metric unavailable'));
-    suite.log('16.13 C: utilization meter present at 0% width', await gpuExt(G).locator('.res-meter-fill').evaluate(el => parseFloat(el.style.width) === 0));
+    suite.log('16.12 C: zero utilization is not unavailable (no reason chip)', (await gpuExt(GD).locator('.res-metric-reason').count()) === 0 && !c.includes('Metric unavailable'));
+    suite.log('16.13 C: utilization meter present at 0% width', await gpuExt(GD).locator('.res-meter-fill').evaluate(el => parseFloat(el.style.width) === 0));
 
     // D: measured zero power (0.0 W, never —).
     await setFixture(FIX_R2_ZERO_POWER, 'GPU utilization');
-    const d = await gpuExtText(G);
+    const d = await gpuExtText(GD);
     suite.log('16.14 D: measured-zero power renders 0.0 W', d.includes('0.0 W'));
-    suite.log('16.15 D: zero power carries no unavailable reason', (await gpuExt(G).locator('.res-metric-reason').count()) === 0);
+    suite.log('16.15 D: zero power carries no unavailable reason', (await gpuExt(GD).locator('.res-metric-reason').count()) === 0);
 
     // E: fractional power conversion (stored 210.25 W in mW → one decimal).
     await setFixture(FIX_R2_FRAC_POWER, 'GPU utilization');
-    const e = await gpuExtText(G);
+    const e = await gpuExtText(GD);
     suite.log('16.16 E: 210.25 W displays 210.3 W (not the raw mW)', e.includes('210.3 W') && !e.includes('210.25'));
 
     // F: present-but-unavailable, reason nvidia_metric_unsupported.
     await setFixture(FIX_R2_UNSUPPORTED, 'Metric unavailable');
-    const f = await gpuExtText(G);
+    const f = await gpuExtText(GD);
     suite.log('16.17 F: unsupported utilization shows the localized label, not a value', f.includes('Metric unavailable') && !f.includes('87%'));
     suite.log('16.18 F: raw nvidia_metric_unsupported token never reaches the DOM', (await rawTokenLeak()) === false);
-    suite.log('16.19 F: unsupported value is — (absent), never a fabricated 0', await gpuExt(G).locator('.res-row', { hasText: 'GPU utilization' }).locator('.res-row-val').evaluate(el => (el.textContent || '').includes('—')));
+    suite.log('16.19 F: unsupported value is — (absent), never a fabricated 0', await gpuExt(GD).locator('.res-row', { hasText: 'GPU utilization' }).locator('.res-row-val').evaluate(el => (el.textContent || '').includes('—')));
     suite.log('16.20 F: sibling measured metrics still shown (temp 63 °C, power 350.5 W)', f.includes('63 °C') && f.includes('350.5 W'));
-    const fTip = await gpuExt(G).locator('.res-metric-reason-unavailable').first().getAttribute('data-tooltip');
+    const fTip = await gpuExt(GD).locator('.res-metric-reason-unavailable').first().getAttribute('data-tooltip');
     suite.log('16.21 F: tooltip is the localized explanation (source-level, not a hardware claim)', fTip === 'The source did not report this metric in this sample. This does not mean the hardware cannot measure it.', `tip=${JSON.stringify((fTip || '').slice(0, 60))}`);
 
     // G: present-but-unavailable, reason nvidia_metric_invalid.
     await setFixture(FIX_R2_INVALID, 'Invalid measurement');
-    const g = await gpuExtText(G);
+    const g = await gpuExtText(GD);
     suite.log('16.22 G: invalid temperature shows the "Invalid measurement" label, not a value', g.includes('Invalid measurement') && !g.includes('63 °C'));
     suite.log('16.23 G: raw nvidia_metric_invalid token never reaches the DOM', (await rawTokenLeak()) === false);
-    suite.log('16.24 G: invalid chip uses the invalid style (distinct from unavailable)', (await gpuExt(G).locator('.res-metric-reason-invalid').count()) === 1 && (await gpuExt(G).locator('.res-metric-reason-unavailable').count()) === 0);
-    const gTip = await gpuExt(G).locator('.res-metric-reason-invalid').first().getAttribute('data-tooltip');
+    suite.log('16.24 G: invalid chip uses the invalid style (distinct from unavailable)', (await gpuExt(GD).locator('.res-metric-reason-invalid').count()) === 1 && (await gpuExt(GD).locator('.res-metric-reason-unavailable').count()) === 0);
+    const gTip = await gpuExt(GD).locator('.res-metric-reason-invalid').first().getAttribute('data-tooltip');
     suite.log('16.25 G: invalid tooltip is the localized explanation', gTip === 'The source reported a value that could not be used safely.');
 
     // H: missing metric keys — the block tolerates them (renders nothing).
-    await setFixture(FIX_R2_MISSING, 'VRAM total');
-    suite.log('16.26 H: no extended keys ⇒ no extended block rendered', (await gpuExt(G).count()) === 0);
+    await setFixture(FIX_R2_MISSING, 'Video memory');
+    suite.log('16.26 H: no extended keys ⇒ no extended block rendered', (await gpuExt(GD).count()) === 0);
     suite.log('16.27 H: base VRAM still renders (missing keys tolerated, not a failure)', (await contentText()).includes('24.0 GiB'));
 
     // I: mixed available/unavailable on the same GPU.
     await setFixture(FIX_R2_MIXED, 'GPU utilization');
-    const i = await gpuExtText(G);
+    const i = await gpuExtText(GD);
     suite.log('16.28 I: available utilization 87% shown', i.includes('87%'));
     suite.log('16.29 I: unsupported temperature → "Metric unavailable"', i.includes('Metric unavailable'));
     suite.log('16.30 I: invalid power → "Invalid measurement"', i.includes('Invalid measurement'));
-    suite.log('16.31 I: unavailable metrics render — (not 0/—-value), both reasons present', (await gpuExt(G).locator('.res-metric-reason-unavailable').count()) === 1 && (await gpuExt(G).locator('.res-metric-reason-invalid').count()) === 1 && !i.includes('0 W'));
+    suite.log('16.31 I: unavailable metrics render — (not 0/—-value), both reasons present', (await gpuExt(GD).locator('.res-metric-reason-unavailable').count()) === 1 && (await gpuExt(GD).locator('.res-metric-reason-invalid').count()) === 1 && !i.includes('0 W'));
 
     // J: estimated provenance preserved on an extended metric.
     await setFixture(FIX_R2_ESTIMATED, 'GPU utilization');
-    const j = await gpuExtText(G);
+    const j = await gpuExtText(GD);
     suite.log('16.32 J: estimated utilization 50% shown', j.includes('50%'));
-    suite.log('16.33 J: estimated utilization carries the estimated tag', (await gpuExt(G).locator('.res-prov-estimated').count()) === 1);
-    suite.log('16.34 J: measured siblings carry no tag', (await gpuExt(G).locator('.res-metric-reason').count()) === 0);
+    suite.log('16.33 J: estimated utilization carries the estimated tag', (await gpuExt(GD).locator('.res-prov-estimated').count()) === 1);
+    suite.log('16.34 J: measured siblings carry no tag', (await gpuExt(GD).locator('.res-metric-reason').count()) === 0);
 
     // K: refresh updates extended metrics; L: a refresh to a new sample drops the
-    // stale value of a metric that the new sample no longer supplies (the row is
-    // tolerated as "—", the old number is gone).
+    // stale value of a metric that the new sample no longer supplies (the icon
+    // segment is tolerated as "—", the old number is gone).
     await setFixture(FIX_R2_ALL, 'GPU utilization');
     await page.waitForTimeout(200);
-    const kBefore = await gpuExtText(G);
+    const kBefore = await gpuExtText(GD);
     const kReqBefore = reqCount;
     await setFixture(FIX_R2_FRAC_POWER, 'GPU utilization');
-    suite.log('16.35 K: manual refresh refetches and updates power 350.5→210.3 W', kBefore.includes('350.5 W') && (await gpuExtText(G)).includes('210.3 W') && reqCount > kReqBefore, `before=${kReqBefore} after=${reqCount}`);
+    suite.log('16.35 K: manual refresh refetches and updates power 350.5→210.3 W', kBefore.includes('350.5 W') && (await gpuExtText(GD)).includes('210.3 W') && reqCount > kReqBefore, `before=${kReqBefore} after=${reqCount}`);
     await setFixture(FIX_R2_ALL, 'GPU utilization'); // temperature present again
-    const lBefore = await gpuExtText(G);
+    const lBefore = await gpuExtText(GD);
     await setFixture(FIX_R2_NO_TEMP, 'GPU utilization'); // temperature key absent
-    const lAfter = await gpuExtText(G);
+    const lAfter = await gpuExtText(GD);
     suite.log('16.36 L: refresh drops the stale temperature value (row tolerated, old value gone)', lBefore.includes('63 °C') && !lAfter.includes('63 °C') && lAfter.includes('87%') && lAfter.includes('350.5 W'));
 
     // M: EN/RU localization of the extended rows + reason labels. Set the fixture
@@ -665,10 +808,11 @@ async function main() {
       const el = document.querySelector('#resources-content');
       return !!el && (el.textContent || '').includes(txt);
     }, 'Загрузка GPU', { timeout: 6000 }).catch(() => {});
-    const mRu = await gpuExtText(G);
-    suite.log('16.37 M: RU labels localized (Загрузка / Температура / Мощность GPU)', mRu.includes('Загрузка GPU') && mRu.includes('Температура GPU') && mRu.includes('Мощность GPU'));
+    const mRu = await gpuExtText(GD);
+    const mRuIcons = await gpuExt(GD).locator('.res-metric-icon').evaluateAll(els => els.map(el => el.getAttribute('aria-label') + '|' + el.getAttribute('data-tooltip')));
+    suite.log('16.37 M: RU labels localized (Загрузка visible; Температура/Мощность on the icon tooltip + aria-label)', mRu.includes('Загрузка GPU') && mRuIcons.join(',') === 'Температура GPU|Температура GPU,Мощность GPU|Мощность GPU', `icons=${JSON.stringify(mRuIcons)}`);
     suite.log('16.38 M: RU reason labels localized', mRu.includes('Показатель недоступен') && mRu.includes('Некорректное измерение'));
-    const mRuTip = await gpuExt(G).locator('.res-metric-reason-unavailable').first().getAttribute('data-tooltip');
+    const mRuTip = await gpuExt(GD).locator('.res-metric-reason-unavailable').first().getAttribute('data-tooltip');
     suite.log('16.39 M: RU unsupported tooltip localized', mRuTip === 'Источник не сообщил этот показатель в текущем замере. Это не означает, что оборудование не может его измерять.');
     // RU units: measured temperature (63 °C) and power (350,5 Вт) carry localized
     // units with the locale decimal comma. Set a fully-measured fixture so both
@@ -678,7 +822,7 @@ async function main() {
       const el = document.querySelector('#resources-content');
       return !!el && (el.textContent || '').includes(txt);
     }, 'Загрузка GPU', { timeout: 6000 }).catch(() => {});
-    const mRuAll = await gpuExtText(G);
+    const mRuAll = await gpuExtText(GD);
     const mRuUnit = await page.evaluate(() => {
       const c = document.querySelector('#resources-content');
       return c ? c.innerText : '';
@@ -690,8 +834,9 @@ async function main() {
     await page.evaluate(() => window.setLanguage('en'));
     await page.evaluate(() => window.loadResources());
     await page.waitForTimeout(400);
-    const mEn = await gpuExtText(G);
-    suite.log('16.42 M: EN relocalizes back (GPU utilization / temperature / power)', mEn.includes('GPU utilization') && mEn.includes('GPU temperature') && mEn.includes('GPU power'));
+    const mEn = await gpuExtText(GD);
+    const mEnIcons = await gpuExt(GD).locator('.res-metric-icon').evaluateAll(els => els.map(el => el.getAttribute('aria-label')));
+    suite.log('16.42 M: EN relocalizes back (GPU utilization visible; temp/power icon labels EN)', mEn.includes('GPU utilization') && mEnIcons.join(',') === 'GPU temperature,GPU power', `icons=${JSON.stringify(mEnIcons)}`);
     suite.log('16.43 M: EN: i18nMissing empty + no raw keys', (await missingKeys()).length === 0 && (await domRawKeys()).length === 0);
 
     // N: theme — the extended block inherits the current theme (light → dark).
@@ -702,7 +847,7 @@ async function main() {
     await page.evaluate(() => window.setTheme('dark'));
     await page.waitForTimeout(300);
     const nDark = await page.evaluate(() => document.documentElement.getAttribute('data-theme'));
-    const meterBg = await gpuExt(G).locator('.res-meter').evaluate(el => getComputedStyle(el).backgroundColor);
+    const meterBg = await gpuExt(GD).locator('.res-meter').evaluate(el => getComputedStyle(el).backgroundColor);
     suite.log('16.44 N: theme toggles light→dark', nLight === 'light' && nDark === 'dark', `light=${nLight} dark=${nDark}`);
     suite.log('16.45 N: extended meter is styled under dark theme (computed bg set)', typeof meterBg === 'string' && meterBg.length > 0, `bg=${JSON.stringify(meterBg)}`);
     await H.screenshot(page, ws, '16n-r2-theme');
@@ -714,7 +859,7 @@ async function main() {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(400);
     const oOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-    suite.log('16.46 O: narrow screen keeps both extended blocks', (await gpuExt(G).count()) === 1 && (await gpuExt('RTX A6000').count()) === 1);
+    suite.log('16.46 O: narrow screen keeps both extended blocks', (await gpuExt(GD).count()) === 1 && (await gpuExt('RTX A6000').count()) === 1);
     suite.log('16.47 O: narrow screen: no horizontal overflow', oOverflow <= 0, `overflow=${oOverflow}px`);
     await H.screenshot(page, ws, '16o-r2-narrow');
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -723,10 +868,10 @@ async function main() {
     // P: existing CPU/RAM/process + VRAM preserved alongside the extended metrics.
     await setFixture(FIX_R2_ALL, 'GPU utilization');
     const p = await contentText();
-    suite.log('16.48 P: VRAM total/used/free still present', p.includes('24.0 GiB') && p.includes('2.0 GiB') && p.includes('22.0 GiB'));
+    suite.log('16.48 P: VRAM values still present in the compact block', p.includes('24.0 GiB') && p.includes('2.0 GiB') && p.includes('22.0 GiB'));
     suite.log('16.49 P: CPU cores + utilization still present', p.includes('Logical cores') && p.includes('23%'));
     suite.log('16.50 P: RAM total + percent still present', p.includes('32.0 GiB') && p.includes('50%'));
-    const pGpuCard = page.locator('.res-card').filter({ has: page.locator('.res-dev-name', { hasText: G }) }).first();
+    const pGpuCard = page.locator('.res-card').filter({ has: page.locator('.res-dev-name', { hasText: GD }) }).first();
     suite.log('16.51 P: GPU card has exactly one extended block (no duplication)', (await pGpuCard.locator('.res-ext').count()) === 1);
 
     // Q: page-scoped refresh boundary — extended rows come from the same cache.
@@ -741,7 +886,7 @@ async function main() {
     suite.log('16.53 Q: no resource fetch while hidden (5s interval)', reqCount === qHiddenStart, `start=${qHiddenStart} end=${reqCount}`);
     await page.evaluate(() => window.navigate('resources'));
     await page.waitForTimeout(600);
-    suite.log('16.54 Q: returning resumes sampling and re-renders extended rows', reqCount > qHiddenStart && (await gpuExtText(G)).includes('350.5 W'));
+    suite.log('16.54 Q: returning resumes sampling and re-renders extended rows', reqCount > qHiddenStart && (await gpuExtText(GD)).includes('350.5 W'));
 
     // ═══ SECTION 17: R-1 decimal temperature presentation (Owner RTX 5060 Ti) ═══
     // The defect: nvidia-smi emits fractional celsius (77.25 / 63.49); the integer-only
@@ -750,7 +895,7 @@ async function main() {
     // fractional digits and no trailing zeros. EN is active from SECTION 16 onward; the
     // P leg switches to RU and back.
     await setFixture(FIX_T_FRAC, 'RTX A6000');
-    const t0 = await gpuExtText(G);
+    const t0 = await gpuExtText(GD);
     const t1 = await gpuExtText('RTX A6000');
     suite.log('17.1 K: fractional temperature 77.25 °C rendered (EN dot)', t0.includes('77.25 °C'), `ext=${JSON.stringify(t0)}`);
     suite.log('17.2 K: fractional temperature 63.49 °C rendered (EN dot)', t1.includes('63.49 °C'));
@@ -758,30 +903,30 @@ async function main() {
     suite.log('17.4 K: no cross-card temperature bleed (card 0 lacks card 1)', t0.includes('77.25 °C') && !t0.includes('63.49 °C'));
     suite.log('17.5 K: decimal preserved, not truncated to integer', !t0.includes('77 °C') && !t1.includes('63 °C'));
     suite.log('17.6 K: power mirrors the mW→W conversion (139.8 W / 136.2 W)', t0.includes('139.8 W') && t1.includes('136.2 W'));
-    suite.log('17.7 K: a fully-measured fractional sample shows no reason chip', (await gpuExt(G).locator('.res-metric-reason').count()) === 0 && !t0.includes('Invalid measurement') && !t0.includes('Metric unavailable'));
+    suite.log('17.7 K: a fully-measured fractional sample shows no reason chip', (await gpuExt(GD).locator('.res-metric-reason').count()) === 0 && !t0.includes('Invalid measurement') && !t0.includes('Metric unavailable'));
     await H.screenshot(page, ws, '17k-r2-frac-temp');
 
     // L: one fractional digit — 72.30 → 72.3 (trailing zero dropped).
     await setFixture(FIX_T_ONEDIG, 'GPU utilization');
-    const l = await gpuExtText(G);
+    const l = await gpuExtText(GD);
     suite.log('17.8 L: 72.30 → 72.3 °C (one digit, trailing zero dropped)', l.includes('72.3 °C') && !l.includes('72.30'));
     suite.log('17.9 L: not padded to a fixed two decimals', !l.includes('72.30 °C'));
 
     // M: two fractional digits — 60.08 → 60.08.
     await setFixture(FIX_T_TWODIG, 'GPU utilization');
-    const m = await gpuExtText(G);
+    const m = await gpuExtText(GD);
     suite.log('17.10 M: 60.08 → 60.08 °C (two digits kept)', m.includes('60.08 °C'));
 
     // N: integer temperature — 64000 → 64 (no trailing zeros, no ".0").
     await setFixture(FIX_T_INT, 'GPU utilization');
-    const n = await gpuExtText(G);
+    const n = await gpuExtText(GD);
     suite.log('17.11 N: 64.00 → 64 °C (integer, no trailing zeros)', n.includes('64 °C') && !n.includes('64.0') && !n.includes('64,0'));
 
     // O: measured zero temperature is a value (0 °C, never —).
     await setFixture(FIX_T_ZERO, 'GPU utilization');
-    const o = await gpuExtText(G);
+    const o = await gpuExtText(GD);
     suite.log('17.12 O: measured-zero temperature renders 0 °C', o.includes('0 °C'));
-    suite.log('17.13 O: zero temperature is not unavailable', (await gpuExt(G).locator('.res-metric-reason').count()) === 0 && !o.includes('Metric unavailable'));
+    suite.log('17.13 O: zero temperature is not unavailable', (await gpuExt(GD).locator('.res-metric-reason').count()) === 0 && !o.includes('Metric unavailable'));
 
     // P: RU decimal separator — 77.25 → 77,25 and 63.49 → 63,49; integer 64 stays "64".
     await setFixture(FIX_T_FRAC, 'RTX A6000');
@@ -791,7 +936,7 @@ async function main() {
       const el = document.querySelector('#resources-content');
       return !!el && (el.textContent || '').includes(txt);
     }, 'Загрузка GPU', { timeout: 6000 }).catch(() => {});
-    const p0 = await gpuExtText(G);
+    const p0 = await gpuExtText(GD);
     const p1 = await gpuExtText('RTX A6000');
     suite.log('17.14 P: RU fractional temperature 77,25 °C (locale comma)', p0.includes('77,25 °C'));
     suite.log('17.15 P: RU fractional temperature 63,49 °C (locale comma)', p1.includes('63,49 °C'));
@@ -801,7 +946,7 @@ async function main() {
       const el = document.querySelector('#resources-content');
       return !!el && (el.textContent || '').includes(txt);
     }, 'Загрузка GPU', { timeout: 6000 }).catch(() => {});
-    const pInt = await gpuExtText(G);
+    const pInt = await gpuExtText(GD);
     suite.log('17.17 P: RU integer temperature stays 64 °C (no comma artifact)', pInt.includes('64 °C') && !pInt.includes('64,0'));
     const pMiss = await missingKeys();
     suite.log('17.18 P: RU: i18nMissing empty + no raw keys', pMiss.length === 0 && (await domRawKeys()).length === 0, `missing=${JSON.stringify(pMiss.slice(0, 5))}`);
@@ -812,6 +957,477 @@ async function main() {
     suite.log('17.19 P: EN relocalizes back', (await missingKeys()).length === 0 && (await domRawKeys()).length === 0);
     await page.evaluate(() => window.setTheme('system'));
     await page.waitForTimeout(300);
+
+    // ═══ SECTION 18: R-3.1 observed GPU <-> process association ═══
+    // The association is an OBSERVED many-to-many mapping, never an ownership
+    // claim: GPU cards list the GoAl instances the source observed on them (UI A),
+    // process cards list the GPUs the source observed each process on (UI B). EN
+    // is active (set in SECTION 17's P leg). Re-stub the listing caches (SECTION 13
+    // unroute'd them) so model/runtime names resolve for the join assertions.
+    await page.route('**/api/v1/runtimes', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ id: 'r-beta', name: 'RT Beta' }]) }));
+    await page.route('**/api/v1/models', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ id: 'm-alpha', name: 'Alpha Model', runtime_id: 'r-beta' }]) }));
+    await page.route('**/api/v1/pipelines', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ id: 'pl-main', name: 'Main Pipe', models: [{ id: 'pe-0123456789abcdef', model_id: 'm-gamma', auto_start: false }] }]) }));
+    await page.evaluate(() => window.reloadAllData());
+    await page.waitForTimeout(400);
+
+    // Simplified UI (Owner Acceptance feedback 2026-12-06 B): the GPU-card
+    // list is a <details> COLLAPSED BY DEFAULT with the count in its title;
+    // the process card shows compact "GPU #0" chips (full identity in the chip
+    // tooltip + collapsed details); a per-edge VRAM value renders ONLY where
+    // the source reported one — an unavailable edge is an absence, never a
+    // repeated "VRAM —" row and never 0, covered by ONE muted explanation per
+    // block; the shared placement-semantics note renders ONCE per view.
+    const setAssocOpen = async (d, open) => {
+        if ((await d.evaluate(el => el.open)) !== open) {
+            await d.locator('summary').click();
+            await page.waitForTimeout(100);
+        }
+    };
+
+    // A: single GPU / single process — both directions render, VRAM measured.
+    await setFixture(FIX_ASSOC_A, 'Observed GoAl processes');
+    const aGpuCard = page.locator('.res-card').filter({ has: page.locator('.res-dev-name', { hasText: GD }) }).first();
+    const aGpuAssoc = aGpuCard.locator('.res-assoc').first();
+    const aGpuDetails = aGpuAssoc.locator('details.res-assoc-list').first();
+    let aGpuAssocText = (await aGpuAssoc.textContent()) || '';
+    suite.log('18.1 A: GPU card title carries the observed-process count; the list is collapsed by default',
+      aGpuAssocText.includes('Observed GoAl processes') &&
+      (await aGpuAssoc.locator('.res-count').first().textContent()) === '1' &&
+      (await aGpuDetails.evaluate(el => el.open)) === false);
+    suite.log('18.1a A: the placement note is NOT repeated in the card — it appears once per view',
+      !aGpuAssocText.includes('not proof of model placement') &&
+      (await page.locator('.res-view-note').count()) === 1 &&
+      (await contentText()).includes('not proof of model placement'));
+    await setAssocOpen(aGpuDetails, true);
+    aGpuAssocText = (await aGpuAssoc.textContent()) || '';
+    suite.log('18.2 A: the expanded GPU list shows the instance with PID + measured VRAM',
+      (await aGpuDetails.locator('.res-assoc-item').count()) === 1 &&
+      (await aGpuDetails.locator('.res-assoc-item').first().isVisible()) &&
+      aGpuAssocText.includes('Alpha Model') && aGpuAssocText.includes('4242') && aGpuAssocText.includes('2.0 GiB'));
+    await setAssocOpen(aGpuDetails, false);
+    suite.log('18.2a A: clicking the summary again collapses the list', (await aGpuDetails.evaluate(el => el.open)) === false);
+    const aProcCard = page.locator('.res-proc').filter({ hasText: '4242' }).first();
+    const aProcAssoc = aProcCard.locator('.res-assoc').first();
+    const aProcDetails = aProcAssoc.locator('details.res-assoc-list').first();
+    const aChip = aProcAssoc.locator('.res-gpu-chip').first();
+    suite.log('18.3 A: process card shows a compact GPU #0 chip (full name in tooltip, details collapsed)',
+      (await aChip.textContent()) === 'GPU #0 · 2.0 GiB' &&
+      ((await aChip.getAttribute('title')) || '').includes(G) &&
+      (await aChip.isVisible()) &&
+      (await aProcDetails.evaluate(el => el.open)) === false);
+    await setAssocOpen(aProcDetails, true);
+    const aProcText = (await aProcAssoc.textContent()) || '';
+    suite.log('18.4 A: the process details carry the full GPU identity + measured VRAM',
+      aProcText.includes('#0 ' + G) && aProcText.includes('2.0 GiB'));
+    suite.log('18.5 A: no unavailable banner on an observed association', await page.locator('.res-banner-muted').count() === 0);
+    await H.screenshot(page, ws, '18a-assoc-observed');
+
+    // B: one process on two GPUs; the second edge is WDDM [N/A] — no repeated
+    // "VRAM —" row; the measured value stays on its own chip.
+    await setFixture(FIX_ASSOC_B, 'RTX A6000');
+    const bGpu0 = page.locator('.res-card').filter({ has: page.locator('.res-dev-name', { hasText: GD }) }).first().locator('.res-assoc');
+    const bGpu1 = page.locator('.res-card').filter({ has: page.locator('.res-dev-name', { hasText: 'RTX A6000' }) }).first().locator('.res-assoc');
+    suite.log('18.6 B: each GPU card lists the single shared instance (many-to-one)', (await bGpu0.count()) === 1 && (await bGpu1.count()) === 1);
+    const bProc = page.locator('.res-proc').filter({ hasText: '4242' }).first().locator('.res-assoc');
+    const bProcText = (await bProc.textContent()) || '';
+    const bChips = bProc.locator('.res-gpu-chip');
+    suite.log('18.7 B: process card lists BOTH GPUs as compact chips (one-to-many)',
+      (await bChips.count()) === 2 &&
+      (await bChips.nth(0).textContent()) === 'GPU #0 · 2.0 GiB' &&
+      (await bChips.nth(1).textContent()) === 'GPU #1');
+    suite.log('18.8 B: the [N/A] edge is an absence — no repeated "VRAM —", no fabricated 0, no block note while a value exists',
+      !/VRAM\s*—/.test(bProcText) && !bProcText.includes('0 B') && !bProcText.includes('not reported by this source'));
+    await H.screenshot(page, ws, '18b-assoc-multi-gpu');
+
+    // C: single GPU / two processes (plain + pipeline entry) — count 2, component chip.
+    await setFixture(FIX_ASSOC_C, 'Observed GoAl processes');
+    const cGpu = page.locator('.res-card').filter({ has: page.locator('.res-dev-name', { hasText: GD }) }).first().locator('.res-assoc').first();
+    const cGpuDetails = cGpu.locator('details.res-assoc-list').first();
+    await setAssocOpen(cGpuDetails, true);
+    suite.log('18.9 C: GPU card lists two distinct instances', (await cGpuDetails.locator('.res-assoc-item').count()) === 2 && (await cGpu.locator('.res-count').first().textContent()) === '2');
+    const cGpuText = (await cGpu.textContent()) || '';
+    suite.log('18.10 C: the pipeline entry carries its component chip (distinct instance)', cGpuText.includes('…89abcdef') && cGpuText.includes('4242') && cGpuText.includes('4343'));
+    // No cross-attribution: the two instances of (potentially) one model are not merged.
+    suite.log('18.11 C: both PIDs stay distinct on the same GPU card', cGpuText.includes('4242') && cGpuText.includes('4343'));
+    await H.screenshot(page, ws, '18c-assoc-multi-proc');
+
+    // D: association source unavailable — muted banner, no per-card edges.
+    await setFixture(FIX_ASSOC_UNAVAIL, 'association is unavailable');
+    suite.log('18.12 D: unavailable source shows the muted banner', (await page.locator('.res-banner-muted').count()) === 1 && (await contentText()).includes('association is unavailable'));
+    suite.log('18.13 D: no per-card association edges are rendered', (await page.locator('.res-assoc').count()) === 0);
+    suite.log('18.14 D: the GPU card still renders its base telemetry', (await contentText()).includes('24.0 GiB'));
+
+    // E: source OK, no association observed — neither a banner nor per-card edges.
+    await setFixture(FIX_ASSOC_NONE, 'GoAl Processes');
+    suite.log('18.15 E: none_observed shows no unavailable banner', (await page.locator('.res-banner-muted').count()) === 0);
+    suite.log('18.16 E: none_observed renders no per-card association edges', (await page.locator('.res-assoc').count()) === 0);
+
+    // F: an edge whose GPU UUID is not among the enumerated devices — kept and
+    // rendered by a stable id suffix, never dropped nor attributed to GPU 0.
+    // The only edge points to a non-enumerated UUID, so the GPU-side "GoAl
+    // instances" block is (correctly) absent; wait on the process card's PID,
+    // which always renders.
+    await setFixture(FIX_ASSOC_UNKNOWN, '4242');
+    const fProc = page.locator('.res-proc').filter({ hasText: '4242' }).first().locator('.res-assoc');
+    const fProcText = (await fProc.textContent()) || '';
+    suite.log('18.17 F: unknown-UUID edge is kept and labeled by id suffix', (await fProc.locator('.res-gpu-chip').count()) === 1 && fProcText.includes('567890'));
+    suite.log('18.18 F: unknown edge is NOT attributed to the enumerated GPU 0', !fProcText.includes('#0 ' + G));
+    const fGpu0 = page.locator('.res-card').filter({ has: page.locator('.res-dev-name', { hasText: GD }) }).first().locator('.res-assoc');
+    suite.log('18.19 F: the enumerated GPU card shows no fabricated instance for the unknown edge', (await fGpu0.count()) === 0);
+    suite.log('18.19a F: with no VRAM value on any edge, ONE muted explanation replaces repeated "—" rows',
+      (await fProc.locator('.res-assoc-note').count()) === 1 &&
+      fProcText.includes('not reported by this source') &&
+      !/VRAM\s*—/.test(fProcText));
+
+    // RU localization of the association block: load the observed fixture while
+    // EN is active, then re-localize from the cache to RU.
+    await setFixture(FIX_ASSOC_A, 'Observed GoAl processes');
+    await page.evaluate(() => window.setLanguage('ru'));
+    await page.waitForTimeout(400);
+    const ruGpuDetails = aGpuCard.locator('.res-assoc').first().locator('details.res-assoc-list').first();
+    await setAssocOpen(ruGpuDetails, true);
+    const ruAssocGpu = ((await aGpuCard.locator('.res-assoc').first().textContent()) || '');
+    suite.log('18.20 RU: GPU-side section title localized (Наблюдаемые процессы GoAl)', ruAssocGpu.includes('Наблюдаемые процессы GoAl'));
+    suite.log('18.21 RU: VRAM label localized (Видеопамять); the placement note stays view-level and appears once',
+      ruAssocGpu.includes('Видеопамять') &&
+      !ruAssocGpu.includes('не доказательство размещения модели') &&
+      (await page.locator('.res-view-note').count()) === 1 &&
+      (await contentText()).includes('не доказательство размещения модели'));
+    await H.screenshot(page, ws, '18ru-assoc');
+    await page.evaluate(() => window.setLanguage('en'));
+    await page.waitForTimeout(400);
+
+    // Theme: the association block and the GPU chips inherit the current theme
+    // (computed style set).
+    await setFixture(FIX_ASSOC_A, 'Observed GoAl processes');
+    await page.evaluate(() => window.setTheme('light'));
+    await page.waitForTimeout(200);
+    await page.evaluate(() => window.setTheme('dark'));
+    await page.waitForTimeout(200);
+    const assocBg = await aGpuCard.locator('.res-assoc').first().evaluate(el => typeof getComputedStyle(el).color === 'string');
+    const chipBg = await aProcCard.locator('.res-gpu-chip').first().evaluate(el => getComputedStyle(el).backgroundColor);
+    suite.log('18.22 theme: association block + GPU chip are styled under the dark theme', assocBg === true && chipBg.length > 0, `chipBg=${chipBg}`);
+    await page.evaluate(() => window.setTheme('system'));
+    await page.waitForTimeout(200);
+
+    // Responsive: the EXPANDED association lists stay stacked, no horizontal
+    // overflow (the worst case for narrow screens).
+    await setFixture(FIX_ASSOC_B, 'RTX A6000');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(400);
+    await setAssocOpen(page.locator('.res-card').filter({ has: page.locator('.res-dev-name', { hasText: GD }) }).first().locator('.res-assoc details.res-assoc-list').first(), true);
+    await setAssocOpen(page.locator('.res-proc').filter({ hasText: '4242' }).first().locator('.res-assoc details.res-assoc-list').first(), true);
+    const fAssocOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    suite.log('18.23 narrow screen: expanded association lists render without horizontal overflow', fAssocOverflow <= 0, `overflow=${fAssocOverflow}px`);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.waitForTimeout(300);
+    const miss18 = await missingKeys();
+    suite.log('18.24 EN: i18nMissing empty + no raw keys', (await missingKeys()).length === 0 && (await domRawKeys()).length === 0, `missing=${JSON.stringify(miss18.slice(0, 5))}`);
+
+    // ═══ SECTION 19: disclosure state persists across real telemetry refreshes ═══
+    // Owner Acceptance 2026-12-06 round 3 regression: renderResources rebuilds
+    // the container HTML on every 5 s poll (and on every language switch), so
+    // freshly built <details> nodes are natively collapsed — the defect let an
+    // automatic refresh silently collapse «Наблюдаемые процессы GoAl» on GPU
+    // cards and «Подробности» on process cards. The checks below drive the REAL
+    // 5 s poll timer (never a manual loadResources for the refresh legs): each
+    // waitPolls window is proven by the stub's reqCount delta, so a silent
+    // "no refresh happened" can never masquerade as a PASS.
+    const swapFixture = async (rep) => {
+      await page.unroute(RES_URL).catch(() => {});
+      await page.route(RES_URL, route => { reqCount++; route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(rep) }); });
+    };
+    const waitPolls = async (n, timeoutMs = 30000) => {
+      const start = reqCount;
+      const t0 = Date.now();
+      while (reqCount - start < n && Date.now() - t0 < timeoutMs) await page.waitForTimeout(250);
+      return reqCount - start;
+    };
+    const gpu0Card = () => page.locator('.res-card').filter({ has: page.locator('.res-dev-name', { hasText: GD }) }).first();
+    const gpu1Card = () => page.locator('.res-card').filter({ has: page.locator('.res-dev-name', { hasText: 'RTX A6000' }) }).first();
+    const gpu0Assoc = () => gpu0Card().locator('.res-assoc').first();
+    const gpu0Details = () => gpu0Assoc().locator('details.res-assoc-list').first();
+    const gpu1Details = () => gpu1Card().locator('.res-assoc details.res-assoc-list').first();
+    const procCardByPid = (pid) => page.locator('.res-proc').filter({ hasText: String(pid) }).first();
+    const procDetailsByPid = (pid) => procCardByPid(pid).locator('.res-assoc details.res-assoc-list').first();
+
+    // Baseline: FIX_ASSOC_B shape (two GPUs, one process on both edges).
+    await setFixture(FIX_ASSOC_B, 'RTX A6000');
+    await setAssocOpen(gpu0Details(), true);
+    await setAssocOpen(procDetailsByPid(4242), true);
+
+    // Leg 1: swap the DATA without any manual load — only the 5 s poll timer
+    // can apply it — and hold ≥3 real refresh cycles.
+    await swapFixture(FIX_ASSOC_P2);
+    const polls1 = await waitPolls(3);
+    suite.log('19.1 the window covered ≥3 real automatic refresh polls', polls1 >= 3, `polls=${polls1}`);
+    suite.log('19.2 the GPU card list stays expanded after ≥3 refreshes', (await gpu0Details().evaluate(el => el.open)) === true, `polls=${polls1}`);
+    suite.log('19.3 the process card details stay expanded after ≥3 refreshes', (await procDetailsByPid(4242).evaluate(el => el.open)) === true, `polls=${polls1}`);
+    const g0Text = (await gpu0Assoc().textContent()) || '';
+    suite.log('19.4 the expanded GPU block carries the UPDATED telemetry (1.0 GiB, not the stale 2.0 GiB)',
+      g0Text.includes('1.0 GiB') && !g0Text.includes('2.0 GiB'), `text=${JSON.stringify(g0Text.slice(0, 80))}`);
+    const pDet = procDetailsByPid(4242);
+    suite.log('19.5 the updated data is VISIBLE inside the expanded process block',
+      (await pDet.locator('.res-assoc-item').first().isVisible()) && ((await pDet.textContent()) || '').includes('1.0 GiB'));
+
+    // Leg 2: the user manually collapses the process block; the GPU block
+    // stays expanded and the untouched second GPU card stays collapsed —
+    // per-block independence across the next refreshes.
+    await setAssocOpen(pDet, false);
+    const polls2 = await waitPolls(2);
+    suite.log('19.6 manual collapse persists; blocks are independent (GPU0 open, GPU1 collapsed, process collapsed)',
+      (await procDetailsByPid(4242).evaluate(el => el.open)) === false &&
+      (await gpu0Details().evaluate(el => el.open)) === true &&
+      (await gpu1Details().evaluate(el => el.open)) === false, `polls=${polls2}`);
+
+    // Leg 3: reorder the GPU cards — state must follow the card identity,
+    // never its position.
+    await swapFixture(FIX_ASSOC_P3);
+    const polls3 = await waitPolls(2);
+    // page.evaluate (not a Playwright locator wait): if the view is ever not
+    // the normal grid, the check must report the container's actual state
+    // instead of stalling 30 s in a locator timeout (RED-run FATAL lesson).
+    // The GPU grid must be located by CONTENT: the system section renders its
+    // own .res-grid first (resSystem), and its cards carry .res-card-title,
+    // never .res-dev-name.
+    const firstGpuName = await page.evaluate(() => {
+      const grids = Array.from(document.querySelectorAll('.res-grid'));
+      const gpuGrid = grids.find(g => g.querySelector('.res-dev-name'));
+      if (!gpuGrid) {
+        const c = document.getElementById('resources-content');
+        return 'NO-GRID:' + ((c && c.textContent) || '').slice(0, 120);
+      }
+      const name = gpuGrid.querySelector('.res-card .res-dev-name');
+      return name ? name.textContent : 'NO-CARD';
+    });
+    suite.log('19.7 reorder: the new first card (A6000) starts collapsed and the expanded GPU0 stays expanded',
+      firstGpuName.includes('A6000') &&
+      (await gpu1Details().evaluate(el => el.open)) === false &&
+      (await gpu0Details().evaluate(el => el.open)) === true, `polls=${polls3} first=${JSON.stringify(String(firstGpuName).slice(0, 60))}`);
+
+    // Leg 4: the process vanishes and a process with a FRESH launch identity
+    // appears — no state may transfer to the newcomer; the GPU blocks keep
+    // their own state.
+    await swapFixture(FIX_ASSOC_P4);
+    const polls4 = await waitPolls(2);
+    suite.log('19.8 the vanished process card is gone and the new process starts COLLAPSED (no state inheritance)',
+      (await page.locator('.res-proc').filter({ hasText: '4242' }).count()) === 0 &&
+      (await procCardByPid(9999).count()) === 1 &&
+      (await procDetailsByPid(9999).evaluate(el => el.open)) === false, `polls=${polls4}`);
+    suite.log('19.9 the GPU blocks keep their state across the process replacement',
+      (await gpu0Details().evaluate(el => el.open)) === true);
+
+    // Leg 5: RU switch (renderAll rebuild), themes, narrow viewport, and one
+    // more real refresh — the expanded state survives all of them.
+    await page.evaluate(() => window.setLanguage('ru'));
+    await page.waitForTimeout(300);
+    const ruGpu0Text = (await gpu0Assoc().textContent()) || '';
+    suite.log('19.10 RU switch (renderAll) keeps the expanded GPU block expanded and localized',
+      (await gpu0Details().evaluate(el => el.open)) === true && ruGpu0Text.includes('Наблюдаемые процессы GoAl'), `text=${JSON.stringify(ruGpu0Text.slice(0, 60))}`);
+    await page.evaluate(() => window.setTheme('light'));
+    await page.waitForTimeout(150);
+    await page.evaluate(() => window.setTheme('dark'));
+    await page.waitForTimeout(150);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(300);
+    const polls5 = await waitPolls(1, 15000);
+    const narrowOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    suite.log('19.11 narrow window + theme switches + one more refresh: still expanded, no horizontal overflow',
+      (await gpu0Details().evaluate(el => el.open)) === true && narrowOverflow <= 0, `overflow=${narrowOverflow}px polls=${polls5}`);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.evaluate(() => window.setLanguage('en'));
+    await page.waitForTimeout(300);
+    await page.evaluate(() => window.setTheme('system'));
+    await page.waitForTimeout(200);
+    const miss19 = await missingKeys();
+    suite.log('19.12 EN restored: i18nMissing empty + no raw keys', (await missingKeys()).length === 0 && (await domRawKeys()).length === 0, `missing=${JSON.stringify(miss19.slice(0, 5))}`);
+
+    // ═══ SECTION 20: R-3.1 compact GPU card (Owner 2026-12-06) ═══
+    // The unified video-memory block (percent + label + total, one meter, a
+    // used/free sub-row), the single temperature+power icon row with localized
+    // tooltip + aria-label, the meter thresholds, the unavailable semantics,
+    // the scoped vertical compaction and the no-font-reduction contract. Plus
+    // the final-polish legs (20.16-20.20): vendor-word dedup in the card name,
+    // used-left/free-right and temp-left/power-right edge alignment, and
+    // narrow-screen wrapping. Disclosure persistence and card identity on
+    // refresh are already covered by SECTION 19 against this same markup path.
+    await setFixture(FIX_COMPACT, 'Video memory');
+    const c20Card = () => page.locator('.res-card').filter({ has: page.locator('.res-dev-name', { hasText: GD }) }).first();
+    const c20Text = async () => ((await c20Card().textContent()) || '');
+    const c2 = await c20Text();
+    suite.log('20.1 one unified VRAM block per card; the three separate VRAM rows are gone',
+      (await c20Card().locator('.res-vram').count()) === 1 && !c2.includes('VRAM total') && !c2.includes('VRAM used') && !c2.includes('VRAM free'));
+    suite.log('20.2 headline = percent + Video memory label + right-aligned total', c2.includes('8%') && c2.includes('Video memory') && c2.includes('24.0 GiB'));
+    suite.log('20.3 the free figure is read from telemetry, never computed (total−used = 22.0 must NOT appear)', c2.includes('10.0 GiB') && !c2.includes('22.0 GiB'));
+    suite.log('20.4 sub-row: Used / Free labels carry the source readings', c2.includes('Used:') && c2.includes('Free:') && (await c20Card().locator('.res-vram-sub-item').first().locator('.res-row-val').textContent()) === '2.0 GiB' && (await c20Card().locator('.res-vram-sub-item').nth(1).locator('.res-row-val').textContent()) === '10.0 GiB');
+    suite.log('20.5 utilization stays a separate block with exactly one meter in .res-ext',
+      (await c20Card().locator('.res-ext .res-meter').count()) === 1 && c2.includes('GPU utilization') && c2.includes('37%'));
+    suite.log('20.6 temperature + power share ONE horizontal icon row with SVG icons (no emoji)',
+      (await c20Card().locator('.res-tp').count()) === 1 &&
+      (await c20Card().locator('.res-tp-item').count()) === 2 &&
+      (await c20Card().locator('.res-metric-icon svg').count()) === 2 &&
+      c2.includes('41.96 °C') && c2.includes('1.7 W'));
+    const c20Icons = await c20Card().locator('.res-metric-icon').evaluateAll(els => els.map(el => ({
+      tip: el.getAttribute('data-tooltip'), aria: el.getAttribute('aria-label'), title: el.getAttribute('title'),
+      nonAscii: /[^\x00-\x7F]/.test(el.textContent || ''),
+    })));
+    suite.log('20.7 icons carry the localized tooltip + aria-label, no native title, no emoji',
+      c20Icons[0].tip === 'GPU temperature' && c20Icons[0].aria === 'GPU temperature' &&
+      c20Icons[1].tip === 'GPU power' && c20Icons[1].aria === 'GPU power' &&
+      c20Icons.every(i => i.title === null && !i.nonAscii), JSON.stringify(c20Icons));
+    await H.screenshot(page, ws, '20-compact-gpu-card');
+
+    // Meter thresholds preserved on the VRAM block (87.5% → high, 8.3% → low).
+    await setFixture(FIX_COMPACT_HIGH, 'Video memory');
+    const c20High = await c20Card().locator('.res-vram .res-meter-fill').evaluate(el => ({ w: parseFloat(el.style.width), cls: el.className }));
+    await setFixture(FIX_COMPACT_LOW, 'Video memory');
+    const c20Low = await c20Card().locator('.res-vram .res-meter-fill').evaluate(el => ({ w: parseFloat(el.style.width), cls: el.className }));
+    suite.log('20.8 VRAM meter thresholds preserved (87.5% → high, 8.3% → low)',
+      c20High.cls.includes('res-meter-high') && c20High.w === 87.5 && c20Low.cls.includes('res-meter-low') && c20Low.w === 8.3,
+      `high=${JSON.stringify(c20High)} low=${JSON.stringify(c20Low)}`);
+
+    // Unavailable semantics preserved inside the compact block: — headline,
+    // empty meter, one unavailable chip; the total and the source's free value
+    // still render (absence never downgrades siblings).
+    await setFixture(FIX_COMPACT_UNAVAIL, 'Video memory');
+    const c20Un = await c20Text();
+    const c20EmptyMeter = await c20Card().locator('.res-vram .res-meter-fill').evaluate(el => el.style.width === '0%' && !/res-meter-(low|mid|high)/.test(el.className));
+    suite.log('20.9 unavailable used ⇒ — headline + empty meter + unavailable chip; used sub-row —; total and free still render',
+      c20Un.includes('—') && c20EmptyMeter &&
+      (await c20Card().locator('.res-vram .res-prov-unavailable').count()) === 1 &&
+      (await c20Card().locator('.res-vram-sub-item').first().locator('.res-row-val').textContent()) === '—' &&
+      c20Un.includes('24.0 GiB') && c20Un.includes('22.0 GiB') && !c20Un.includes('0%'),
+      `text=${JSON.stringify(c20Un.slice(0, 140))}`);
+
+    // No font-size was reduced for compactness: the compact percent keeps the
+    // .res-metric size (identical to the system card headline), the sub-row
+    // label keeps the .res-row size, the values keep the .res-row-val size.
+    const c20Fonts = await page.evaluate(() => {
+      const cards = Array.from(document.querySelectorAll('#resources-content .res-card'));
+      const gpu = cards.find(c => c.classList.contains('res-gpu-card'));
+      const sys = cards.find(c => !c.classList.contains('res-gpu-card') && c.querySelector('.res-metric'));
+      const gs = (el, sel) => { const n = el && el.querySelector(sel); return n ? getComputedStyle(n).fontSize : null; };
+      return {
+        gpuMetric: gs(gpu, '.res-vram .res-metric'), sysMetric: gs(sys, '.res-metric'),
+        subLabel: gs(gpu, '.res-vram-sub-item'), sysRow: gs(sys, '.res-row'),
+        gpuVal: gs(gpu, '.res-vram .res-row-val'), sysVal: gs(sys, '.res-row-val'),
+      };
+    });
+    suite.log('20.10 no font-size reduced for compactness (compact percent = system metric size; labels/values unchanged)',
+      c20Fonts.gpuMetric !== null && c20Fonts.gpuMetric === c20Fonts.sysMetric &&
+      c20Fonts.subLabel === c20Fonts.sysRow && c20Fonts.gpuVal === c20Fonts.sysVal,
+      JSON.stringify(c20Fonts));
+
+    // The vertical compaction is scoped to GPU cards: system cards keep the
+    // shared .res-card rhythm.
+    const c20Spacing = await page.evaluate(() => {
+      const cards = Array.from(document.querySelectorAll('#resources-content .res-card'));
+      const gpu = cards.find(c => c.classList.contains('res-gpu-card'));
+      const sys = cards.find(c => !c.classList.contains('res-gpu-card'));
+      const cs = (el) => el ? getComputedStyle(el) : null;
+      return { gpuGap: cs(gpu) && cs(gpu).gap, sysGap: cs(sys) && cs(sys).gap, gpuPadTop: cs(gpu) && cs(gpu).paddingTop };
+    });
+    suite.log('20.11 vertical compaction is scoped to GPU cards (system cards untouched)',
+      c20Spacing.gpuGap === '6px' && c20Spacing.sysGap === '8px' && c20Spacing.gpuPadTop === '12px', JSON.stringify(c20Spacing));
+
+    // RU leg: the block labels, units and icon aria-labels localize; no ASCII
+    // unit or "VRAM" leaks into the card.
+    await setFixture(FIX_COMPACT, 'Video memory');
+    await page.evaluate(() => window.setLanguage('ru'));
+    await page.evaluate(() => window.loadResources());
+    await page.waitForFunction((txt) => {
+      const el = document.querySelector('#resources-content');
+      return !!el && (el.textContent || '').includes(txt);
+    }, 'Видеопамять', { timeout: 6000 }).catch(() => {});
+    const c20Ru = await c20Text();
+    const c20RuIcons = await c20Card().locator('.res-metric-icon').evaluateAll(els => els.map(el => el.getAttribute('aria-label')));
+    suite.log('20.12 RU: Видеопамять block + Занято/Свободно sub-row + RU units and icon labels, no VRAM/GiB leak',
+      c20Ru.includes('Видеопамять') && c20Ru.includes('Занято:') && c20Ru.includes('Свободно:') &&
+      c20Ru.includes('10,0 ГиБ') && c20Ru.includes('41,96 °C') && c20Ru.includes('1,7 Вт') &&
+      c20RuIcons.join(',') === 'Температура GPU,Мощность GPU' &&
+      !c20Ru.includes('VRAM') && !/GiB|MiB|KiB/.test(c20Ru),
+      `text=${JSON.stringify(c20Ru.slice(0, 160))} icons=${JSON.stringify(c20RuIcons)}`);
+    await page.evaluate(() => window.setLanguage('en'));
+    await page.evaluate(() => window.loadResources());
+    await page.waitForTimeout(400);
+
+    // Narrow screen + dark theme: the compact card keeps both icon segments
+    // without horizontal overflow and resolves concrete icon colors.
+    await setFixture(FIX_R2_TWO, 'RTX A6000');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(400);
+    const c20Overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    suite.log('20.13 narrow screen: compact blocks stay readable, no horizontal overflow',
+      c20Overflow <= 0 && (await c20Card().locator('.res-tp').count()) === 1, `overflow=${c20Overflow}px`);
+    await H.screenshot(page, ws, '20-compact-narrow');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.evaluate(() => window.setTheme('dark'));
+    await page.waitForTimeout(300);
+    const c20IconColor = await c20Card().locator('.res-metric-icon').first().evaluate(el => getComputedStyle(el).color);
+    const c20IconFill = await c20Card().locator('.res-metric-icon svg').first().evaluate(el => getComputedStyle(el).fill);
+    await page.evaluate(() => window.setTheme('system'));
+    await page.waitForTimeout(200);
+    suite.log('20.14 dark theme: icons resolve a concrete fill (currentColor → theme color)',
+      typeof c20IconColor === 'string' && c20IconColor.length > 0 && typeof c20IconFill === 'string' && c20IconFill.indexOf('rgb') === 0,
+      `color=${c20IconColor} fill=${c20IconFill}`);
+
+    const c20Miss = await missingKeys();
+    suite.log('20.15 i18nMissing empty + no raw keys after the compact-card legs',
+      (await missingKeys()).length === 0 && (await domRawKeys()).length === 0, `missing=${JSON.stringify(c20Miss.slice(0, 5))}`);
+
+    // Owner 2026-12-06 (R-3.1 final polish): the duplicated vendor word is
+    // stripped from the card name (display-only, vendor-neutral), the VRAM
+    // sub-row spans used-left / free-right, the temperature+power row spans
+    // temp-left / power-right, and both rows wrap without overflow at 390 px.
+    await setFixture(FIX_COMPACT, 'Video memory');
+    const c20DedupName = ((await page.locator('.res-gpu-card .res-dev-name').first().textContent()) || '').trim();
+    const c20DedupChip = ((await page.locator('.res-gpu-card .res-vendor').first().textContent()) || '').trim();
+    const c20DedupText = await c20Text();
+    suite.log('20.16 the vendor chip stays; the duplicated leading vendor word is stripped from the card name (display-only)',
+      c20DedupChip === 'NVIDIA' && c20DedupName === GD && !c20DedupText.includes('NVIDIA GeForce RTX 4090'),
+      `chip=${JSON.stringify(c20DedupChip)} name=${JSON.stringify(c20DedupName)}`);
+
+    await setFixture(FIX_DEDUP, 'Radeon');
+    const c20Names = await page.locator('.res-gpu-card .res-dev-name').evaluateAll(els => els.map(el => (el.textContent || '').trim()));
+    suite.log('20.17 dedup is vendor-neutral: AMD/Intel prefixes strip; a name without its vendor prefix stays verbatim',
+      c20Names.join('|') === 'Radeon RX 7900 XTX|GeForce RTX 4090|Arc A770', JSON.stringify(c20Names));
+
+    await setFixture(FIX_COMPACT, 'Video memory');
+    const c20Align = await c20Card().evaluate(card => {
+      const sub = card.querySelector('.res-vram-sub');
+      const tp = card.querySelector('.res-tp');
+      const box = (el) => { const r = el.getBoundingClientRect(); return { l: r.left, r: r.right }; };
+      const subItems = sub.querySelectorAll('.res-vram-sub-item');
+      const tpItems = tp.querySelectorAll('.res-tp-item');
+      return {
+        subJustify: getComputedStyle(sub).justifyContent,
+        tpJustify: getComputedStyle(tp).justifyContent,
+        vram: box(sub), sub1: box(subItems[0]), sub2: box(subItems[1]),
+        tpBox: box(tp), tp1: box(tpItems[0]), tp2: box(tpItems[1]),
+      };
+    });
+    suite.log('20.18 VRAM sub-row: used on the LEFT edge, free on the RIGHT edge (space-between, geometry-proven)',
+      c20Align.subJustify === 'space-between' &&
+      Math.abs(c20Align.sub1.l - c20Align.vram.l) <= 1 && Math.abs(c20Align.sub2.r - c20Align.vram.r) <= 1 &&
+      c20Align.sub2.l > c20Align.sub1.r, JSON.stringify(c20Align));
+    suite.log('20.19 temperature+power row: temperature/icon on the LEFT edge, power/icon on the RIGHT edge',
+      c20Align.tpJustify === 'space-between' &&
+      Math.abs(c20Align.tp1.l - c20Align.tpBox.l) <= 1 && Math.abs(c20Align.tp2.r - c20Align.tpBox.r) <= 1 &&
+      c20Align.tp2.l > c20Align.tp1.r, JSON.stringify(c20Align));
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(400);
+    const c20Narrow = await page.evaluate(() => {
+      const overflow = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+      const vw = document.documentElement.clientWidth;
+      const boxes = Array.from(document.querySelectorAll('.res-gpu-card .res-tp-item, .res-gpu-card .res-vram-sub-item'))
+        .map(el => { const r = el.getBoundingClientRect(); return { l: r.left, r: r.right }; });
+      return { overflow, vw, n: boxes.length, allInside: boxes.every(b => b.l >= -1 && b.r <= vw + 1) };
+    });
+    suite.log('20.20 narrow 390px: the polished rows wrap without horizontal overflow and stay inside the viewport',
+      c20Narrow.overflow <= 0 && c20Narrow.allInside && c20Narrow.n === 4, JSON.stringify(c20Narrow));
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.waitForTimeout(200);
 
     // ═══ SECTION 14: sanity ═══
     const unexpectedConsole = suite.consoleErrors.filter(e =>

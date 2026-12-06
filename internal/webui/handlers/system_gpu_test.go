@@ -25,8 +25,12 @@ import (
 // GPU hardware or nvidia-smi.
 type fakeGpuProvider struct {
 	report platform.GpuReport
-	delay  time.Duration
-	calls  int32
+	// apps is the compute-apps association sample (R-3.1); it defaults to
+	// unavailable so the association source is hermetic without nvidia-smi.
+	apps    platform.GpuAppsReport
+	delay   time.Duration
+	calls   int32
+	appsCnt int32
 }
 
 func (f *fakeGpuProvider) Sample(ctx context.Context) platform.GpuReport {
@@ -38,6 +42,17 @@ func (f *fakeGpuProvider) Sample(ctx context.Context) platform.GpuReport {
 		}
 	}
 	return f.report
+}
+
+// SampleComputeApps makes fakeGpuProvider a GpuAppsSampler (R-3.1) so a test
+// that injects it via WithGpuProvider also drives the association source
+// deterministically, never a real nvidia-smi child.
+func (f *fakeGpuProvider) SampleComputeApps(ctx context.Context) platform.GpuAppsReport {
+	atomic.AddInt32(&f.appsCnt, 1)
+	if f.apps.State != "" {
+		return f.apps
+	}
+	return platform.GpuAppsReport{State: platform.GpuStateUnavailable, Rows: []platform.GpuComputeAppsRow{}, Error: "fake_no_compute_apps"}
 }
 
 func newGpuTestRouter(t *testing.T, p platform.GpuProvider, authEnabled bool) http.Handler {

@@ -243,6 +243,22 @@ func newFakeBinaryAdapter(t *testing.T, timeout time.Duration, s binarySpec) (*N
 	if err := os.WriteFile(exe, data, 0o755); err != nil {
 		t.Fatalf("write fakegpu copy: %v", err)
 	}
+	// Warm-up separation (2026-12-06 stabilization, TEST-FLAKE-DIAG-01): the
+	// same cold-first-execution mechanism as internal/platform's fakegpu
+	// helper — the FIRST run of a fresh exe copy pays the Windows
+	// process-creation cost and can exceed the test's deadline, so the
+	// provider reports measurement_timeout (or the killed child never writes
+	// runs.txt). One harmless warm-up run on the SAME exe path absorbs the
+	// cold start; its runs.txt line is removed so run-count assertions still
+	// see only the measured children. No assertion is weakened and no
+	// production code is touched.
+	writeBinarySpec(t, dir, binarySpec{})
+	warmCtx, warmCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer warmCancel()
+	_ = exec.CommandContext(warmCtx, exe).Run()
+	if err := os.Remove(filepath.Join(dir, "runs.txt")); err != nil && !os.IsNotExist(err) {
+		t.Fatalf("remove warm-up runs.txt: %v", err)
+	}
 	writeBinarySpec(t, dir, s)
 	path := exe
 	p := platform.NewNvidiaSmiProviderWithLookup(timeout, func() (string, error) {

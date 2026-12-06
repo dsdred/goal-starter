@@ -39,6 +39,11 @@ func (a *Aggregator) Report(ctx context.Context) ResourceReport {
 			// exactly one such provider, so no cross-provider merge exists.
 			report.System = pr.System
 		}
+		if pr.Association != nil {
+			// Only the R-3.1 association provider populates Association; there
+			// is exactly one such provider, so no cross-provider merge exists.
+			report.Association = pr.Association
+		}
 		report.Capabilities[pr.ProviderID] = pr.Capabilities
 		switch pr.State {
 		case StateOK:
@@ -56,7 +61,34 @@ func (a *Aggregator) Report(ctx context.Context) ResourceReport {
 	if report.State == StateOK || report.State == StatePartial {
 		report.SampledAt = time.Now().UTC().Format(time.RFC3339Nano)
 	}
+	resolveAssociationGpuNames(report)
 	return report
+}
+
+// resolveAssociationGpuNames fills each association edge's display Index/Name
+// from the enumerated devices (matched by stable DeviceID). The association
+// provider carries only the stable DeviceID; the current Index/Name are the
+// enumeration's job. An edge whose UUID is not among the enumerated devices
+// (e.g. a transient the two samples saw differently) keeps an empty Index/Name
+// — the association is still shown, keyed by its stable DeviceID, never dropped
+// and never attributed to a different GPU.
+func resolveAssociationGpuNames(report ResourceReport) {
+	assoc := report.Association
+	if assoc == nil {
+		return
+	}
+	byID := make(map[string]ResourceDevice, len(report.Devices))
+	for _, d := range report.Devices {
+		byID[d.DeviceID] = d
+	}
+	for i := range assoc.Rows {
+		for g := range assoc.Rows[i].Gpus {
+			if d, ok := byID[assoc.Rows[i].Gpus[g].DeviceID]; ok {
+				assoc.Rows[i].Gpus[g].GpuIndex = d.Index
+				assoc.Rows[i].Gpus[g].GpuName = d.Name
+			}
+		}
+	}
 }
 
 // deriveState applies the D-7 rules in their sealed order. Optional-metric

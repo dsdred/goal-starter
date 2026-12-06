@@ -89,10 +89,16 @@ func WithConfigPath(path string) RouteRegistryOption {
 
 // WithGpuProvider injects the GPU telemetry provider (ADR 025 D-10). Production
 // uses the default nvidia-smi provider; tests inject a fake to exercise every
-// state branch without GPU hardware.
+// state branch without GPU hardware. When the injected provider also exposes the
+// R-3.1 compute-apps face (GpuAppsSampler), it is wired onto the association
+// source too, so a test that swaps the GPU provider also drives the association
+// deterministically and never spawns a real nvidia-smi child.
 func WithGpuProvider(p platform.GpuProvider) RouteRegistryOption {
 	return func(r *RouteRegistry) {
 		r.systemHandler.gpu = p
+		if sampler, ok := p.(platform.GpuAppsSampler); ok {
+			r.systemHandler.gpuApps = sampler
+		}
 	}
 }
 
@@ -122,6 +128,15 @@ func WithProcessMemProvider(p platform.ProcessMemProvider) RouteRegistryOption {
 func WithInstanceAttributor(a resource.InstanceAttributor) RouteRegistryOption {
 	return func(r *RouteRegistry) {
 		r.systemHandler.attr = a
+	}
+}
+
+// WithAssocVerifier injects the process-identity verifier for the R-3.1 GPU
+// association. Production uses the recovery-layer composition; tests inject a
+// fake so the verified-edge logic is testable without a real live PID.
+func WithAssocVerifier(v platform.IdentityVerifier) RouteRegistryOption {
+	return func(r *RouteRegistry) {
+		r.systemHandler.assocVerifier = v
 	}
 }
 

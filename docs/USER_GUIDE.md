@@ -318,21 +318,29 @@ It observes; it never starts, stops, or schedules anything.
 - **CPU** — utilization percent and logical core count.
 - **RAM** — total, used, available, and usage percent. Used RAM is an estimate
   (total − available) and is labelled `estimated`.
-- **GPU** — one card per detected device, each showing vendor, model, driver,
-  memory class, and VRAM total / used / free with a usage percent. Multiple GPUs
-  from different vendors (NVIDIA, AMD, Intel, Apple) are shown side by side; there
-  are no NVIDIA-specific assumptions.
+- **GPU** — one card per detected device, each showing vendor, model, driver and
+  memory class, plus ONE compact video-memory block: a usage percent, the block
+  label, the reported total, a color-coded progress bar (same thresholds as the
+  other meters), and a `Used` / `Free` sub-row. Every figure is read from the
+  source's own telemetry — the free value is the source's reported reading and
+  is never computed as total − used. Multiple GPUs from different vendors
+  (NVIDIA, AMD, Intel, Apple) are shown side by side; there are no
+  NVIDIA-specific assumptions. The vendor chip already states the vendor, so a
+  device name that begins with that vendor is displayed without the duplicated
+  leading word (display layer only — the API keeps the full name).
   - **Utilization / Temperature / Power** (NVIDIA, optional) — when the source
-    reports them, a card also shows GPU utilization (a percent with a compact
-    fill), core temperature (°C), and power draw (watts; the source reports
-    milliwatts and the UI shows watts). Each metric is independent per card and
-    is never averaged across cards.
+    reports them, a card also shows GPU utilization (its own compact block: a
+    percent with a progress bar) and, on one shared horizontal row, core
+    temperature (°C) and power draw (watts; the source reports milliwatts and
+    the UI shows watts). Temperature and power each carry a small SVG icon with
+    a localized tooltip and accessible label. Each metric is independent per
+    card and is never averaged across cards.
     These are optional: a metric the source does not report is shown as `—` with a
     short reason — **Metric unavailable** (the source did not report it in this
     sample, which does not mean the hardware cannot measure it) or **Invalid
     measurement** (the source returned a value that could not be used safely) —
     never as a fabricated `0`. If none of the three is reported, the card shows no
-    extra rows.
+    extra block.
 - **GoAl processes** — one card per tracked live launch of GoAl (starting,
   running, stopping) and per identity-confirmed orphan, showing the model,
   runtime, PID and RAM usage (RSS). Pipeline launches also name their pipeline
@@ -348,6 +356,33 @@ It observes; it never starts, stops, or schedules anything.
   system RAM ones; and the page never controls the processes it shows
   (ADR 026 Amendment A-026-1; Windows and Linux — on other platforms the
   section stays empty).
+- **GPU ↔ GoAl process association** (R-3.1, NVIDIA) — when the `nvidia-smi`
+  compute-apps source reports which GoAl processes are running on which GPU, the
+  page shows the **observed** association in both directions: an **Observed GoAl
+  processes** block on each GPU card whose title carries the associated-process
+  count and whose process list (model name, pipeline component when present, PID)
+  is collapsed by default — click the title to expand it — and compact **GPU #0 /
+  GPU #1** chips on each GoAl process card whose full GPU identity is available in
+  the chip tooltip and a collapsed **Details** block. A single note at the top of
+  the Resources view states that the association is an observation, **not proof
+  of model placement**; it is not repeated inside individual cards. Each card's
+  disclosure state survives the automatic telemetry refreshes: an expanded list
+  stays expanded, a collapsed one stays collapsed, and every card keeps its own
+  state. The relationship is many-to-many: one
+  process can be listed on several GPUs and one GPU can list several processes.
+  The per-process VRAM is shown only where the source reports a value; where the
+  source returns `[N/A]` (the common Windows WDDM case) no VRAM row is repeated
+  per association — one muted "not reported by this source" note covers the
+  absence, the value `0` is never fabricated, and the association itself is still
+  shown. This is an **observed
+  fact, not an ownership or placement claim** — it does not say a model's layers
+  live on or are computed by an associated GPU, and it is not GPU utilization or
+  configured affinity. It is shown only for identity-verified GoAl processes,
+  never for unrelated system processes. When no GoAl process is observed on a
+  GPU, the page simply shows no association (a healthy empty, not an error);
+  when the compute-apps source itself is unavailable, a neutral "association
+  unavailable" note is shown and the rest of the page (GPU, RAM, CPU, processes)
+  is unaffected.
 
 Readings carry a provenance: `measured` (no tag), `estimated`, or `unavailable`
 (shown as `—`). A measured zero is a real value, not a missing one. The report
@@ -365,8 +400,10 @@ state is shown as a badge:
 **Refresh.** Data is fetched when you open the page, on the manual **Refresh**
 button, and automatically every 5 seconds **only while the Resources page is
 visible**. Leaving the page stops sampling, so a hidden view creates no load on
-the backend or GPU providers. Switching the interface language re-localizes the
-cached report without a new sample.
+the backend or GPU providers. Each refresh re-samples the association, so no
+stale association survives a refresh — a process that has exited or a GPU whose
+process left is no longer associated on the next sample. Switching the interface
+language re-localizes the cached report without a new sample.
 
 ### Authentication
 

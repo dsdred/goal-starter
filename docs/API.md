@@ -249,6 +249,28 @@ Response `200` (`state=ok`, one NVIDIA GPU + system RAM/CPU; Windows sources sho
       }
     }
   ],
+  "association": {
+    "status": "observed",
+    "rows": [
+      {
+        "instance_id": "inst-0007",
+        "model_id": "model-llama",
+        "runtime_id": "rt-llamacpp",
+        "pipeline_id": "pipe-rag",
+        "pipeline_entry_id": "pe-1",
+        "pid": 4242,
+        "process_name": "llama-server.exe",
+        "gpus": [
+          {
+            "device_id": "GPU-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "gpu_index": 0,
+            "gpu_name": "NVIDIA GeForce RTX 4090",
+            "memory": { "value": null, "unit": "bytes", "provenance": "unavailable", "source": "nvidia-smi used_gpu_memory", "reason": "nvidia_compute_apps_memory_unavailable" }
+          }
+        ]
+      }
+    ]
+  },
   "capabilities": {
     "nvidia-smi": {
       "vendor": "nvidia",
@@ -260,6 +282,10 @@ Response `200` (`state=ok`, one NVIDIA GPU + system RAM/CPU; Windows sources sho
         "gpu_temperature":   { "supported": true, "available": true, "sampled": true },
         "gpu_power":         { "supported": true, "available": true, "sampled": true }
       }
+    },
+    "gpu-association": {
+      "vendor": "nvidia",
+      "metrics": {}
     },
     "system": {
       "vendor": "system",
@@ -362,7 +388,8 @@ Top-level fields:
 | `devices` | array | **Empty array, never `null`** (CPU-only ⇒ `[]`). One entry per device. |
 | `system` | object\|null | Machine RAM/CPU observation (shape below). **`null` only when the system provider did not succeed** (unsupported OS, or its core measurement broke/absent). |
 | `processes` | array | **Empty array, never `null`**. One entry per tracked non-terminal launch (RES-05A, shape below). A successful sample with zero tracked launches is `[]` — an honest value, not "unknown". |
-| `capabilities` | object | Per provider, per metric: `supported` / `available` / `sampled` (see below). |
+| `association` | object\|null | **R-3.1 observed GPU↔process association** (shape below). **`null` only when no association-capable provider is wired**; otherwise always present and self-describing via `status`. An observed association is a **measured fact, never an ownership or placement claim** (D-9) — it does not say which model's layers live on or are computed by an associated GPU. |
+| `capabilities` | object | Per provider, per metric: `supported` / `available` / `sampled` (see below). The R-3.1 association provider reports under `capabilities["gpu-association"]` with an **empty `metrics` map** — it contributes the relational `association` block, not a scalar metric (D-5 extensibility is not exercised for a relation). |
 | `sampled_at` | string | RFC3339Nano sweep-completion time; present **only** with `state` `ok`/`partial`. |
 | `errors` | array | Bounded `{provider, state, reason}` entries for non-`ok` providers; `[]` when all `ok`. Never raw process text. |
 
@@ -436,6 +463,40 @@ Bounded per-entry `reason` vocabulary (`provenance=unavailable`): `pid_not_assig
 
 Per-OS RSS sources: Windows `K32GetProcessMemoryInfo.WorkingSetSize` (kernel32) through the same identity handle; Linux `/proc/<pid>/status VmRSS` × 1024 after verify → read → re-verify; macOS/other: not supported in this slice. **Residual risk (documented):** the Windows and Linux compositions are *high-confidence*, not absolute — a PID reuse can theoretically coincide on all of PID, image path, and start time (and Linux quantizes the start-time anchor to whole seconds); the API makes **no absolute foreign-attribution guarantee**. The attribution is **accounting, not ownership**: RSS is memory-kind data and is **never summed** with system RAM or GPU memory figures.
 
+**The `association` object** (R-3.1 — observed GPU↔process mapping; present whenever an association-capable provider is wired):
+
+| Field | Type | Note |
+|-------|------|------|
+| `status` | string | **`observed`** (≥1 verified association), **`none_observed`** (the association source sampled OK but reported no GoAl process holding a GPU — a healthy empty, **NOT an error**), or **`unavailable`** (no source / the source broke / a vendor without a compute-apps source). A healthy empty (`none_observed`) is **never conflated** with a source error (`unavailable`) (D-8). |
+| `rows` | array | **Empty array, never `null`** when `none_observed` / `unavailable`. One entry per verified GoAl instance → GPUs association. |
+| `reason` | string | Bounded; present only when `status=unavailable` (e.g. `nvidia_compute_apps_unavailable`), never raw process text. |
+
+`rows[]` entry — one **verified** GoAl instance → GPUs association (many-to-many: one process may list several GPUs, and one GPU may appear under several processes; no 1:1 collapse):
+
+| Field | Type | Note |
+|-------|------|------|
+| `instance_id` / `model_id` / `runtime_id` | string | Always present — the same IDs as the Instances / `processes[]` APIs; **duplicate instances of one model are distinct rows**, never merged. |
+| `pipeline_id` / `pipeline_entry_id` | string | Present only for pipeline-launched instances (`omitempty`). |
+| `pid` | int | The PID the compute-apps source reported **and** that passed the identity check. |
+| `process_name` | string | The source-reported executable name, a **display hint only** — identity was decided by the kill-tier composition (executable path + start-time present both sides, bounded tolerance), **never by a bare PID or a process name**. |
+| `gpus` | array | **Non-empty** (≥1 GPU). One edge per (instance, GPU). |
+
+`gpus[]` edge — one (GPU ↔ process) association:
+
+| Field | Type | Note |
+|-------|------|------|
+| `device_id` | string | The GPU's **stable vendor-namespaced identity** (NVIDIA UUID) — matches a `devices[].device_id`; survives reboot / re-indexing. |
+| `gpu_index` / `gpu_name` | int / string | Current enumeration position + product name, **resolved from `devices[]` by `device_id`** for display. An edge whose UUID is not among the enumerated devices (a transient the two samples saw differently) keeps an **empty** index/name — the association is still shown, keyed by its stable `device_id`, never dropped and never attributed to a different GPU. |
+| `memory` | `Reading` (`bytes`) | Per-(GPU,process) used VRAM **when the source reports it**. On Windows WDDM `nvidia-smi … used_gpu_memory` commonly returns `[N/A]` ⇒ `provenance=unavailable` + **`value: null`** + reason `nvidia_compute_apps_memory_unavailable` — **never a fabricated `0`**, and the association itself is preserved (the missing VRAM does not drop the edge). A **measured zero IS a value**. Per-process VRAM is never derived from a whole-device delta (D-9). |
+
+**Association semantic limits (recorded, ADR 025 D-9 / BACKLOG R-3.1):**
+
+- An observed association is a **measured fact, never an ownership or placement claim** — it does not say the instance's model layers live on or are computed by an associated GPU, and it is **not** conflated with configured GPU affinity or with per-device utilization.
+- The association source is a **separate provider**: its `unavailable` outcome is decoupled from the aggregate report state (it never pushes the report to `partial` / `measurement_failed`), so a compute-apps failure can **never break the main GPU telemetry** (R-3.1). An **absent** association does **not** prove absence of GPU use.
+- Process identity uses the same kill-tier composition as the RSS path; a PID reuse / exit / restart that races the sample drops the edge (never re-maps a stale process). **Unrelated OS processes are excluded** — only GoAl-launched, identity-verified instance processes appear.
+- **Vendor-neutral by model**: today the only compute-apps source is `nvidia-smi`; a vendor without one reports `unavailable` (the UI falls back to the per-device view). The join + identity logic is source-agnostic and would serve any future vendor's compute-apps source without an ADR change.
+- **Windows WDDM hosts — the PDH per-process GPU counter family is NOT a source** (physical diagnostic 2026-12-05, Owner host, 2× RTX 5060 Ti, full record in the ROADMAP dated layer): the PDH `GPU Process Memory` counters (the same family Task Manager's per-process GPU columns derive from) did not reflect actual per-process GPU consumption — every `llama-server` instance reported an identical 270 336 B for Dedicated / Local / Total Committed while adapter-level Dedicated Usage reached ≈ 23.81 GiB, and the host's own cross-check flagged per-process Dedicated Usage as unreliable on this driver/OS. Per-edge VRAM therefore comes **only** from the compute-apps source (`used_gpu_memory`; `[N/A]` ⇒ unavailable, never `0`), and **no Windows PDH provider is introduced into production** on the strength of these data.
+
 **Three-level capabilities** (per provider, per metric, determined within the current request from the same single sample):
 
 - `supported` — static design fact: can this provider type measure the metric in principle? Changes only when the provider implementation changes.
@@ -444,7 +505,7 @@ Per-OS RSS sources: Windows `K32GetProcessMemoryInfo.WorkingSetSize` (kernel32) 
 
 A **transient measurement failure never changes `supported` or `available`** — it only makes the metric not `sampled` and drives the report state. **Binary discovery is not a driver-health guarantee**: a found-but-failing source is `available=true`, `sampled=false`, state `measurement_failed`.
 
-**Current scope (RES-03A + RES-03B + RES-05A).** The NVIDIA GPU provider, the system RAM/CPU provider and the **process RSS attribution provider** (Windows/Linux; read-only, request-scoped) are wired. AMD / Intel / Apple GPU providers, per-process GPU VRAM and per-process CPU are **future / out-of-scope slices** (Amendment A-9). As on the legacy endpoint, every GPU value is a **whole-GPU total** with no per-component attribution (ADR 025 D-9 preserved). Monitoring stays separate from process management, model launch and scheduling (ADR 026 D-1): this endpoint never starts, stops or signals anything; the process provider reads OS counters through read-only handles/files and never manages `exec.Cmd`.
+**Current scope (RES-03A + RES-03B + RES-05A + R-3.1).** The NVIDIA GPU provider, the system RAM/CPU provider, the **process RSS attribution provider** (Windows/Linux; read-only, request-scoped) and the **R-3.1 GPU↔process association provider** (observed, many-to-many, `nvidia-smi` compute-apps source) are wired. AMD / Intel / Apple GPU providers and per-process CPU are **future / out-of-scope slices** (Amendment A-9). As on the legacy endpoint, every **device** value is a **whole-GPU total** with no per-component **ownership** (ADR 025 D-9 preserved); the R-3.1 association adds an **observed** process↔GPU edge (with a per-edge VRAM reading only where the source reports one), which is a measured fact — **not** per-instance VRAM ownership, and never conflated with affinity, utilization, or model placement. Monitoring stays separate from process management, model launch and scheduling (ADR 026 D-1): this endpoint never starts, stops or signals anything; the process and association providers read OS counters / the `nvidia-smi` source through read-only handles/files and never manage `exec.Cmd`.
 
 ## Instances (processes)
 

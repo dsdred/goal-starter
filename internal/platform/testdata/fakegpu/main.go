@@ -17,11 +17,15 @@ import (
 )
 
 type spec struct {
-	CSV      string `json:"csv"`
-	Stderr   string `json:"stderr"`
-	ExitCode int    `json:"exit_code"`
-	SleepMS  int    `json:"sleep_ms"`
-	Hang     bool   `json:"hang"`
+	CSV string `json:"csv"`
+	// ComputeAppsCSV is emitted when the query is --query-compute-apps (R-3.1);
+	// it is independent of CSV (the --query-gpu VRAM body), so a single fake can
+	// serve both the VRAM sample and the association sample deterministically.
+	ComputeAppsCSV string `json:"compute_apps_csv"`
+	Stderr         string `json:"stderr"`
+	ExitCode       int    `json:"exit_code"`
+	SleepMS        int    `json:"sleep_ms"`
+	Hang           bool   `json:"hang"`
 	// RejectExtended models an older nvidia-smi that rejects the R-1 extended
 	// fields (utilization.gpu/temperature.gpu/power.draw): when the query asks
 	// for them the fake exits non-zero with an "invalid field" error, while the
@@ -76,8 +80,24 @@ func main() {
 	if s.Stderr != "" {
 		fmt.Fprint(os.Stderr, s.Stderr)
 	}
-	if s.CSV != "" {
+
+	// Select the body by the requested query (R-3.1): --query-compute-apps
+	// serves ComputeAppsCSV, --query-gpu serves CSV.
+	if isComputeAppsQuery(os.Args[1:]) {
+		if s.ComputeAppsCSV != "" {
+			fmt.Print(s.ComputeAppsCSV)
+		}
+	} else if s.CSV != "" {
 		fmt.Print(s.CSV)
 	}
 	os.Exit(s.ExitCode)
+}
+
+func isComputeAppsQuery(args []string) bool {
+	for _, a := range args {
+		if strings.HasPrefix(a, "--query-compute-apps") {
+			return true
+		}
+	}
+	return false
 }

@@ -398,6 +398,187 @@ func TestResourcesProcessesLifecycleSideEffectFree(t *testing.T) {
 	}
 }
 
+// fakeAssocVerifier is a test-only IdentityVerifier (R-3.1) returning a fixed
+// verdict, so the handler-level verified-edge logic is testable without a real
+// live PID the recovery prober would otherwise have to inspect.
+type fakeAssocVerifier struct {
+	verified bool
+	reason   string
+	calls    int32
+}
+
+func (f *fakeAssocVerifier) VerifyTracked(_ context.Context, _ platform.TrackedProcess) (bool, string) {
+	atomic.AddInt32(&f.calls, 1)
+	return f.verified, f.reason
+}
+
+// R-3.1 handler-side wire: GET /api/v1/system/resources carries an additive
+// `association` object (observed status, one row per tracked instance with its
+// verified GPU edges) whose per-edge GPU Index/Name are resolved by the
+// aggregator from the enumerated devices, and the association source is the
+// injected compute-apps sampler — never a real nvidia-smi child.
+func TestResourcesAssociationWireShape(t *testing.T) {
+	gpu := &fakeGpuProvider{
+		report: platform.GpuReport{
+			State: platform.GpuStateOK,
+			GPUs: []platform.GpuDevice{
+				{UUID: "GPU-x", Index: 0, Name: "NVIDIA Test", Driver: "555.99", TotalBytes: 100, UsedBytes: 40, FreeBytes: 60},
+			},
+			SampledAt: "2026-11-22T00:00:00Z",
+		},
+		apps: platform.GpuAppsReport{
+			State:     platform.GpuStateOK,
+			Rows:      []platform.GpuComputeAppsRow{{GPUUUID: "GPU-x", PID: 111, ProcessName: "llama-server.exe", UsedMemory: ptr64(1234)}},
+			SampledAt: "2026-11-22T00:00:00Z",
+		},
+	}
+	sys := &fakeSystemProvider{report: okSystemReport()}
+	proc := &fakeProcessProvider{report: platform.ProcessMemReport{State: platform.ProcessMemStateOK, SourceAvailable: true, SampledAt: "2026-11-22T00:00:00Z"}}
+	attr := &fakeAttributor{snapshots: []resource.TrackedProcessSnapshot{
+		{InstanceID: "i1", ModelID: "m-i1", RuntimeID: "r-i1", PID: 111},
+	}}
+	verifier := &fakeAssocVerifier{verified: true}
+
+	repo, err := storage.NewJSONRepository(filepath.Join(t.TempDir(), "repo.json"))
+	if err != nil {
+		t.Fatalf("create repository: %v", err)
+	}
+	supervisor := process.NewSupervisor(repo)
+	passwords := security.NewPasswordStore()
+	if err := passwords.SetPassword("admin", "secret"); err != nil {
+		t.Fatalf("set password: %v", err)
+	}
+	assets := fstest.MapFS{
+		"templates/index.html": &fstest.MapFile{Data: []byte("<!doctype html><title>GoAl</title>")},
+		"static/app.js":        &fstest.MapFile{Data: []byte("'use strict';")},
+	}
+	router := NewRouteRegistry(
+		application.NewInstanceService(supervisor, repo),
+		application.NewRuntimeService(repo),
+		application.NewModelService(repo),
+		application.NewPipelineService(supervisor, repo),
+		supervisor,
+		repo,
+		security.NewCSRF(),
+		security.NewSessionStore(),
+		passwords,
+		WithAuthEnabled(false),
+		WithWebAssets(fs.FS(assets), fs.FS(assets)),
+		WithGpuProvider(gpu),
+		WithSystemProvider(sys),
+		WithProcessMemProvider(proc),
+		WithInstanceAttributor(attr),
+		WithAssocVerifier(verifier),
+	).Build()
+
+	resp := getResources(t, router, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status = %d; body=%s", resp.Code, resp.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if body["state"] != "ok" {
+		t.Fatalf("state = %v, want ok (an observed association is a normal sample)", body["state"])
+	}
+	assoc, ok := body["association"].(map[string]any)
+	if !ok {
+		t.Fatalf("association must be an object: %v", body["association"])
+	}
+	if assoc["status"] != "observed" {
+		t.Fatalf("association.status = %v, want observed", assoc["status"])
+	}
+	rows := assoc["rows"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("association.rows = %v, want one row", rows)
+	}
+	row := rows[0].(map[string]any)
+	if row["instance_id"] != "i1" || row["model_id"] != "m-i1" || row["runtime_id"] != "r-i1" || row["pid"] != float64(111) {
+		t.Fatalf("row identity = %v", row)
+	}
+	if row["process_name"] != "llama-server.exe" {
+		t.Fatalf("row process_name = %v", row["process_name"])
+	}
+	gpus := row["gpus"].([]any)
+	if len(gpus) != 1 {
+		t.Fatalf("row gpus = %v, want one edge", gpus)
+	}
+	g0 := gpus[0].(map[string]any)
+	if g0["device_id"] != "GPU-x" {
+		t.Fatalf("edge device_id = %v, want GPU-x", g0["device_id"])
+	}
+	// Aggregator resolves the display Index/Name from the enumerated device.
+	if g0["gpu_index"] != float64(0) || g0["gpu_name"] != "NVIDIA Test" {
+		t.Fatalf("edge resolved identity = %v, want index 0 / NVIDIA Test", g0)
+	}
+	mem := g0["memory"].(map[string]any)
+	if mem["value"] != float64(1234) || mem["provenance"] != "measured" || mem["unit"] != "bytes" {
+		t.Fatalf("edge memory = %v, want measured 1234 bytes", mem)
+	}
+	// A-6: the association source is a distinct capabilities provider block.
+	caps := body["capabilities"].(map[string]any)
+	if _, present := caps["gpu-association"]; !present {
+		t.Fatalf("capabilities.gpu-association missing: %v", caps)
+	}
+	// Exactly one compute-apps sample + one identity verification per request.
+	if atomic.LoadInt32(&gpu.appsCnt) != 1 || atomic.LoadInt32(&verifier.calls) != 1 {
+		t.Fatalf("calls apps=%d verifier=%d, want 1/1 per request", gpu.appsCnt, verifier.calls)
+	}
+	// No cache: a second request re-samples the association source again.
+	getResources(t, router, nil)
+	if atomic.LoadInt32(&gpu.appsCnt) != 2 || atomic.LoadInt32(&verifier.calls) != 2 {
+		t.Fatalf("second request calls apps=%d verifier=%d, want 2/2 (no cache)", gpu.appsCnt, verifier.calls)
+	}
+}
+
+// R-3.1: an association source failure is a bounded `unavailable` status and
+// never downgrades the report to partial/failed — a broken association source
+// must not break the main GPU telemetry (D-7, contract).
+func TestResourcesAssociationUnavailableDoesNotDowngrade(t *testing.T) {
+	gpu := &fakeGpuProvider{
+		report: platform.GpuReport{
+			State: platform.GpuStateOK,
+			GPUs: []platform.GpuDevice{
+				{UUID: "GPU-x", Index: 0, Name: "NVIDIA Test", Driver: "555.99", TotalBytes: 100, UsedBytes: 40, FreeBytes: 60},
+			},
+			SampledAt: "2026-11-22T00:00:00Z",
+		},
+		apps: platform.GpuAppsReport{State: platform.GpuStateFailed, Rows: []platform.GpuComputeAppsRow{}, Error: "nvidia_smi_exit_error"},
+	}
+	sys := &fakeSystemProvider{report: okSystemReport()}
+	proc := &fakeProcessProvider{report: platform.ProcessMemReport{State: platform.ProcessMemStateOK, SourceAvailable: true, SampledAt: "2026-11-22T00:00:00Z"}}
+	attr := &fakeAttributor{snapshots: []resource.TrackedProcessSnapshot{
+		{InstanceID: "i1", ModelID: "m-i1", RuntimeID: "r-i1", PID: 111},
+	}}
+	router := newProcessResourceTestRouter(t, gpu, sys, proc, attr, false)
+	resp := getResources(t, router, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status = %d; body=%s", resp.Code, resp.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if body["state"] != "ok" {
+		t.Fatalf("state = %v, want ok (an association failure is a bounded unavailable status, not a report failure)", body["state"])
+	}
+	assoc, ok := body["association"].(map[string]any)
+	if !ok {
+		t.Fatalf("association must be an object even when unavailable: %v", body["association"])
+	}
+	if assoc["status"] != "unavailable" {
+		t.Fatalf("association.status = %v, want unavailable", assoc["status"])
+	}
+	if rows, ok := assoc["rows"].([]any); !ok || len(rows) != 0 {
+		t.Fatalf("unavailable association rows = %v, want []", assoc["rows"])
+	}
+	// The main GPU telemetry is intact alongside the unavailable association.
+	if arr, ok := body["devices"].([]any); !ok || len(arr) != 1 {
+		t.Fatalf("devices = %v, want the GPU device still present", body["devices"])
+	}
+}
+
 // C-14 (legacy paths): the GPU legacy endpoint still never touches the
 // process provider (its D-12 path is unchanged).
 func TestLegacyGPUUntouchedByProcessProvider(t *testing.T) {

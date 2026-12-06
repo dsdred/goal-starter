@@ -432,9 +432,9 @@
   "resources.gpu.empty_hint": "This host has no discrete GPU, or no GPU provider is available. CPU and RAM monitoring still work.",
   "resources.gpu.driver": "Driver",
   "resources.gpu.memory_class": "Memory",
-  "resources.gpu.vram_total": "VRAM total",
-  "resources.gpu.vram_used": "VRAM used",
-  "resources.gpu.vram_free": "VRAM free",
+  "resources.gpu.vram": "Video memory",
+  "resources.gpu.used": "Used",
+  "resources.gpu.free": "Free",
   "resources.gpu.util": "GPU utilization",
   "resources.gpu.temperature": "GPU temperature",
   "resources.gpu.power": "GPU power",
@@ -467,5 +467,11 @@
   "resources.processes.runtime": "Runtime",
   "resources.processes.pid": "PID",
   "resources.processes.rss": "Process RAM",
-  "resources.processes.rss_note": "Resident process memory may include shared pages and memory-mapped model files."
+  "resources.processes.rss_note": "Resident process memory may include shared pages and memory-mapped model files.",
+  "resources.association.instances": "Observed GoAl processes",
+  "resources.association.vram": "VRAM",
+  "resources.association.details": "Details",
+  "resources.association.vram_unavailable": "Per-process GPU memory is not reported by this source.",
+  "resources.association.note": "Observed association only — not proof of model placement.",
+  "resources.association.unavailable": "Per-process GPU association is unavailable on this host."
 }

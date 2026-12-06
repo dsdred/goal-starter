@@ -170,12 +170,15 @@ type ProviderError struct {
 // System is non-nil only for the system provider's successful sample (RES-03B).
 // Processes is populated only by the process provider (RES-05A).
 type ProviderReport struct {
-	ProviderID   string
-	Vendor       Vendor
-	State        State
-	Devices      []ResourceDevice
-	System       *SystemResources
-	Processes    []ProcessReading
+	ProviderID string
+	Vendor     Vendor
+	State      State
+	Devices    []ResourceDevice
+	System     *SystemResources
+	Processes  []ProcessReading
+	// Association is non-nil only for the R-3.1 association provider; the
+	// aggregator surfaces it on the report (exactly one such provider).
+	Association  *Association
 	Capabilities ProviderCapabilities
 	Error        string
 	SampledAt    string
@@ -222,14 +225,69 @@ type ProcessReading struct {
 	Resources       map[ResourceType]Reading `json:"resources"`
 }
 
+// AssociationStatus distinguishes the three R-3.1 association outcomes
+// (D-9 / BACKLOG R-3.1): observed (≥1 verified association), none_observed
+// (the association source sampled OK but reported no GoAl process holding a
+// GPU — a healthy empty, NOT an error), and unavailable (no source / source
+// broke / vendor without a compute-apps source). A healthy empty is never
+// conflated with a source error (D-8).
+type AssociationStatus string
+
+const (
+	AssocObserved     AssociationStatus = "observed"
+	AssocNoneObserved AssociationStatus = "none_observed"
+	AssocUnavailable  AssociationStatus = "unavailable"
+)
+
+// GpuAssociation is one (GPU ↔ GoAl process) edge of a process row (R-3.1).
+// It carries the GPU's stable identity (DeviceID) plus its current Index/Name
+// for display, and the per-(GPU,process) VRAM reading when the source reports
+// it. Memory is nil-able: a [N/A] / unavailable value is an unavailable
+// Reading, never a fabricated zero (D-6).
+type GpuAssociation struct {
+	DeviceID string  `json:"device_id"`
+	GpuIndex int     `json:"gpu_index"`
+	GpuName  string  `json:"gpu_name"`
+	Memory   Reading `json:"memory"`
+}
+
+// ProcessGpuAssociation is one verified GoAl-instance → GPUs association
+// (R-3.1, many-to-many). It is an OBSERVED association, never an ownership or
+// placement claim (D-9): it does not say the instance's model layers live on
+// or are computed by an associated GPU. Gpus is a non-empty slice (≥1 GPU);
+// ProcessName is the source-reported executable name, a display hint only —
+// the identity was verified by the kill-tier composition, never by this name.
+type ProcessGpuAssociation struct {
+	InstanceID      string           `json:"instance_id"`
+	ModelID         string           `json:"model_id"`
+	RuntimeID       string           `json:"runtime_id"`
+	PipelineID      string           `json:"pipeline_id,omitempty"`
+	PipelineEntryID string           `json:"pipeline_entry_id,omitempty"`
+	PID             int              `json:"pid"`
+	ProcessName     string           `json:"process_name,omitempty"`
+	Gpus            []GpuAssociation `json:"gpus"`
+}
+
+// Association is the R-3.1 top-level block on ResourceReport: the observed
+// GPU↔process mapping. It is nil (JSON null) only when no association-capable
+// provider is wired at all; otherwise it is always present and self-describing
+// via Status. Rows is empty (never null) when no association was observed.
+type Association struct {
+	Status AssociationStatus       `json:"status"`
+	Rows   []ProcessGpuAssociation `json:"rows"`
+	Reason string                  `json:"reason,omitempty"`
+}
+
 // ResourceReport is the universal API body (D-11). Devices and Processes are
 // empty arrays never null; System is null unless the system provider succeeded
-// (RES-03B); SampledAt is present only when state ok/partial (D-7).
+// (RES-03B); Association is null only when no association provider is wired
+// (R-3.1); SampledAt is present only when state ok/partial (D-7).
 type ResourceReport struct {
 	State        State                           `json:"state"`
 	Devices      []ResourceDevice                `json:"devices"`
 	System       *SystemResources                `json:"system"`
 	Processes    []ProcessReading                `json:"processes"`
+	Association  *Association                    `json:"association"`
 	Capabilities map[string]ProviderCapabilities `json:"capabilities"`
 	SampledAt    string                          `json:"sampled_at,omitempty"`
 	Errors       []ProviderError                 `json:"errors"`

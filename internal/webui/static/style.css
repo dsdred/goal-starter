@@ -978,6 +978,52 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
 .res-ext { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--border); }
 .res-ext-item { display: flex; flex-direction: column; gap: 2px; }
 .res-ext .res-meter { width: 100%; }
+/* Owner 2026-12-06 (R-3.1 compact GPU card): vertical compaction scoped to the
+   GPU cards only — the shared .res-card rhythm stays untouched for the system
+   and process cards, and NO font-size is reduced anywhere. */
+.res-gpu-card { padding: 12px 16px; gap: 6px; }
+.res-gpu-card .res-ext { margin-top: 2px; padding-top: 6px; }
+.res-gpu-card .res-assoc { margin-top: 2px; padding-top: 6px; }
+/* Unified video-memory block: percent headline + label + right-aligned total,
+   the meter, then the used/free sub-row. The percent reuses .res-metric (same
+   size and narrow-screen behavior), the values reuse .res-row-val. */
+.res-vram { display: flex; flex-direction: column; gap: 3px; }
+.res-vram-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.res-vram-label { font-size: 0.8rem; font-weight: 600; color: var(--text-muted); }
+.res-vram-total { margin-left: auto; }
+/* Owner 2026-12-06 (R-3.1 final polish): the sub-row spans the full card width —
+   used on the left edge, free on the right edge; wrapping stays overflow-free. */
+.res-vram-sub { display: flex; gap: 16px; flex-wrap: wrap; justify-content: space-between; }
+.res-vram-sub-item { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8rem; color: var(--text-muted); }
+/* Temperature + power share one horizontal icon row: inline SVG icons with the
+   localized metric label as tooltip and aria-label (never emoji, never a native
+   title attribute); keyboard focus shows the tooltip like any other trigger. */
+/* Owner 2026-12-06 (R-3.1 final polish): temperature/icon on the left edge,
+   power/icon on the right edge; on narrow screens the row wraps instead of
+   overflowing horizontally. */
+.res-tp { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; justify-content: space-between; }
+.res-tp-item { display: inline-flex; align-items: center; gap: 6px; }
+.res-metric-icon { display: inline-flex; align-items: center; justify-content: center; color: var(--text-muted); cursor: help; }
+.res-metric-icon svg { width: 16px; height: 16px; fill: currentColor; }
+.res-metric-icon:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
+/* R-3.1: observed GPU<->process association block inside GPU / process cards.
+   An association is an observation, not an ownership claim; the block renders
+   only when the source observed a real edge for that card. The list is a
+   <details> collapsed by default (Owner Acceptance feedback 2026-12-06 B);
+   the semantics note renders once per view (.res-view-note), never per card. */
+.res-assoc { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--border); }
+.res-assoc-title { font-size: 0.72rem; font-weight: 600; color: var(--text-muted); display: flex; align-items: center; gap: 6px; }
+.res-assoc-list > summary { cursor: pointer; user-select: none; list-style: none; }
+.res-assoc-list > summary::-webkit-details-marker { display: none; }
+.res-assoc-list > summary::before { content: '▸'; font-size: 0.7rem; }
+.res-assoc-list[open] > summary::before { content: '▾'; }
+.res-assoc-item { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; font-size: 0.78rem; }
+.res-assoc-name { font-weight: 600; color: var(--text-primary); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.res-assoc-meta { font-family: var(--font-mono); font-size: 0.72rem; color: var(--text-secondary); margin-left: auto; }
+.res-assoc-note { font-size: 0.66rem; color: var(--text-muted); }
+.res-view-note { margin: 0 0 6px; }
+.res-assoc-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.res-gpu-chip { display: inline-block; padding: 1px 8px; border-radius: var(--radius-sm); background: var(--accent-subtle); color: var(--accent); font-size: 0.72rem; font-weight: 600; white-space: nowrap; }
 .res-metric-reason { display: inline-block; padding: 1px 5px; border-radius: var(--radius-sm); font-size: 0.62rem; font-family: var(--font); cursor: help; }
 .res-metric-reason-unavailable { background: rgba(154, 154, 180, 0.12); color: var(--text-muted); }
 .res-metric-reason-invalid { background: rgba(243, 156, 18, 0.15); color: var(--warning); }

@@ -111,6 +111,10 @@ type NvidiaSmiProvider struct {
 
 	mu       sync.Mutex
 	inflight *gpuCall
+	// appsInflight is the independent single-flight for the compute-apps
+	// association sample (R-3.1), sharing the mutex but separate from the
+	// VRAM sample's inflight so the two nvidia-smi children never contend.
+	appsInflight *appsCall
 }
 
 // gpuCall is one shared in-flight sample. report is written before done is

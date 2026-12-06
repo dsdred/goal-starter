@@ -461,7 +461,9 @@ var ICONS = {
     del: '<svg viewBox="0 0 24 24"><path d="M6 19c0 1.1.9 2 2 2h8a2 2 0 002-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg>',
     kill: '<svg viewBox="0 0 24 24"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>',
     drag: '<svg viewBox="0 0 24 24"><path d="M11 18c0 1.1-.9 2-2 2s-2-.9-2-2 .9-2 2-2 2 .9 2 2zm-2-8c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0-6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm6 4c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 6c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 6c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2z"/></svg>',
-    info: '<svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg>'
+    info: '<svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg>',
+    temp: '<svg viewBox="0 0 24 24"><path d="M14 14.76V3.5a2.5 2.5 0 00-5 0v11.26a4.5 4.5 0 105 0z"/></svg>',
+    power: '<svg viewBox="0 0 24 24"><path d="M7 2v11h3v9l7-12h-4l4-8z"/></svg>'
 };
 
 // parseArgs splits a launch-args string into argv tokens (ADR 013 D7). Shared by
@@ -3277,6 +3279,22 @@ function resVendorLabel(v) {
     return (v === 'nvidia' || v === 'amd' || v === 'intel' || v === 'apple' || v === 'system') ? t('resources.vendor.' + v) : v;
 }
 
+// Owner 2026-12-06 (R-3.1 final polish): the vendor chip already states the
+// vendor, so a device name whose FIRST word repeats it shows the remainder only.
+// Display-layer only — the API keeps the full name. Vendor-neutral: any vendor
+// token is matched the same way (case-insensitive, whole-word prefix); a name
+// that does not start with its own vendor, or is exactly the vendor, renders
+// verbatim (never an empty name).
+function resDevName(d) {
+    const name = d.name || '';
+    const v = (d.vendor || '').toLowerCase();
+    if (!v || !name.toLowerCase().startsWith(v)) return name;
+    const rest = name.slice(v.length);
+    if (!/^\s/.test(rest)) return name;
+    const trimmed = rest.replace(/^\s+/, '');
+    return trimmed === '' ? name : trimmed;
+}
+
 function resMemClassLabel(c) {
     return (c === 'dedicated' || c === 'shared' || c === 'unified') ? t('resources.memory_class.' + c) : c;
 }
@@ -3345,10 +3363,14 @@ function resGpuTag(reading) {
 }
 
 // The three R-1 optional GPU metrics (utilization / temperature / power), rendered
-// vendor-neutrally as their own rows inside the GPU card (no averaging, no
-// cross-device rollup). Measured zero IS a value; unavailable is "—"; power is
-// stored in milliwatts and displayed in watts (display-only conversion). When none
-// of the three keys is present the block renders nothing (missing keys tolerated).
+// vendor-neutrally inside the GPU card (no averaging, no cross-device rollup).
+// Utilization keeps its own percent + meter row; temperature and power share ONE
+// compact horizontal icon row (Owner 2026-12-06 compact GPU card): each icon is
+// an inline SVG carrying the localized metric label as tooltip and aria-label —
+// never an emoji, never a native title attribute. Measured zero IS a value;
+// unavailable is "—"; power is stored in milliwatts and displayed in watts
+// (display-only conversion). When none of the three keys is present the block
+// renders nothing (missing keys tolerated).
 function resGpuExt(res) {
     const util = res.gpu_util, temp = res.gpu_temperature, power = res.gpu_power;
     if ((util === undefined || util === null) &&
@@ -3363,40 +3385,194 @@ function resGpuExt(res) {
     h += '<div class="res-ext-item"><div class="res-row"><span>' + t('resources.gpu.util') + '</span>' +
         '<span class="res-row-val">' + (u === null ? '—' : Math.round(u) + '%') + resGpuTag(util) + '</span></div>' +
         resMeter(u === null ? null : Math.max(0, Math.min(100, u))) + '</div>';
-    // Temperature: stored as milli-celsius, displayed as celsius (no meter, no
-    // arbitrary threshold).
-    h += '<div class="res-row"><span>' + t('resources.gpu.temperature') + '</span>' +
-        '<span class="res-row-val">' + (tp === null ? '—' : resTempCelsiusText(tp) + ' ' + t('resources.unit.deg_c')) + resGpuTag(temp) + '</span></div>';
-    // Power: stored as integer milliwatts, displayed in watts (display-only).
-    h += '<div class="res-row"><span>' + t('resources.gpu.power') + '</span>' +
-        '<span class="res-row-val">' + (pw === null ? '—' : resDecimal(pw / 1000, 1) + ' ' + t('resources.unit.watt')) + resGpuTag(power) + '</span></div>';
+    // Temperature (milli-celsius → celsius) and power (milliwatts → watts,
+    // display-only) on one horizontal row.
+    h += '<div class="res-tp">' +
+        '<span class="res-tp-item"><span class="res-metric-icon" role="img" tabindex="0" data-tooltip="' + esc(t('resources.gpu.temperature')) + '" aria-label="' + esc(t('resources.gpu.temperature')) + '">' + ICONS.temp + '</span>' +
+        '<span class="res-row-val">' + (tp === null ? '—' : resTempCelsiusText(tp) + ' ' + t('resources.unit.deg_c')) + resGpuTag(temp) + '</span></span>' +
+        '<span class="res-tp-item"><span class="res-metric-icon" role="img" tabindex="0" data-tooltip="' + esc(t('resources.gpu.power')) + '" aria-label="' + esc(t('resources.gpu.power')) + '">' + ICONS.power + '</span>' +
+        '<span class="res-row-val">' + (pw === null ? '—' : resDecimal(pw / 1000, 1) + ' ' + t('resources.unit.watt')) + resGpuTag(power) + '</span></span>' +
+        '</div>';
     h += '</div>';
     return h;
 }
 
-function resGpuCard(d) {
+// R-3.1: observed GPU <-> GoAl process association. This is an OBSERVED
+// association, never an ownership or placement claim: it shows which GoAl
+// instance process the GPU source reports holding a GPU context, and which GPUs
+// each process reports. A per-edge VRAM value renders ONLY when the source
+// reported one (a measured 0 is a value); an unavailable reading is an absence —
+// never a repeated '—' row, never 0 — covered by ONE muted explanation per
+// block. The shared placement semantics note lives once at view level
+// (renderResources), never repeated per card.
+
+// resAssocGpuChip renders one GPU edge's compact visible label on a process
+// card: "GPU #<index>" for a resolved device, a stable id suffix for an
+// unknown-UUID edge (never dropped nor attributed to another GPU).
+function resAssocGpuChip(g) {
+    if (typeof g.gpu_index === 'number' && g.gpu_index >= 0) return 'GPU #' + g.gpu_index;
+    const id = g.device_id || '';
+    return 'GPU ' + (id.length > 13 ? '…' + id.slice(-8) : (id || '—'));
+}
+
+// resAssocGpuLabel renders one GPU edge's identity: "#<index> <name>" when the
+// aggregator resolved the device, else a stable suffix of the device id (an
+// edge whose UUID was not among the enumerated devices is never dropped nor
+// attributed to another GPU).
+function resAssocGpuLabel(g) {
+    if (g.gpu_name) return '#' + g.gpu_index + ' ' + g.gpu_name;
+    const id = g.device_id || '';
+    return 'GPU ' + (id.length > 13 ? '…' + id.slice(-8) : (id || '—'));
+}
+
+// resAssocComponent distinguishes pipeline entries / plain instances on a GPU
+// card, so duplicate instances of one model stay distinct.
+function resAssocComponent(row) {
+    if (!row.pipeline_id) return '';
+    return '<span class="res-vendor res-vendor-system">' + esc(compactInstanceId(row.pipeline_entry_id || row.pipeline_id, true)) + '</span>';
+}
+
+// Disclosure-state persistence (Owner Acceptance 2026-12-06 round 3):
+// renderResources rebuilds the container HTML on every 5 s poll and on every
+// language switch, so freshly built <details> nodes are natively collapsed.
+// The per-block open state lives in this in-memory map, keyed by STABLE
+// identity — a GPU card by its device id (never the volatile index), a
+// process card by its instance id plus the launch's pid (the pid is a fact
+// of the launch record, so a restart yields a fresh key and starts collapsed;
+// a reordering of cards can never move a state onto another card). The state
+// is captured from the live DOM before every replacement, pruned to the
+// blocks a render actually shows, and never persisted (no localStorage, no
+// server state, no shared global "all blocks" flag).
+const resAssocOpen = new Map();
+
+function resAssocOpenAttr(key) {
+    return ' data-res-key="' + esc(key) + '"' + (resAssocOpen.get(key) ? ' open' : '');
+}
+
+function resAssocCaptureOpen(el) {
+    el.querySelectorAll('details.res-assoc-list[data-res-key]').forEach(function (d) {
+        resAssocOpen.set(d.getAttribute('data-res-key'), d.open);
+    });
+}
+
+function resAssocPruneOpen(el) {
+    const live = new Set();
+    el.querySelectorAll('details.res-assoc-list[data-res-key]').forEach(function (d) {
+        live.add(d.getAttribute('data-res-key'));
+    });
+    resAssocOpen.forEach(function (_, k) { if (!live.has(k)) resAssocOpen.delete(k); });
+}
+
+// resGpuAssoc lists the GoAl instances the source observed on this GPU (UI
+// requirement A). Renders nothing unless the association is observed and this
+// device has ≥1 associated instance. The list is collapsed by default: the
+// title carries the count, the items live in a <details>.
+function resGpuAssoc(deviceId, assoc) {
+    if (!assoc || assoc.status !== 'observed') return '';
+    const items = [];
+    (assoc.rows || []).forEach(function (row) {
+        (row.gpus || []).forEach(function (g) {
+            if (g.device_id === deviceId) items.push({ row: row, g: g });
+        });
+    });
+    if (!items.length) return '';
+    let anyVram = false;
+    items.forEach(function (it) { if (resNum(it.g.memory) !== null) anyVram = true; });
+    let h = '<div class="res-assoc"><details class="res-assoc-list"' + resAssocOpenAttr('gpu:' + deviceId) + '>' +
+        '<summary class="res-assoc-title"><span>' + t('resources.association.instances') + '</span>' +
+        '<span class="res-count">' + items.length + '</span></summary>';
+    items.forEach(function (it) {
+        const v = resNum(it.g.memory);
+        h += '<div class="res-assoc-item"><span class="res-assoc-name">' + esc(getModelName(it.row.model_id)) +
+            '</span>' + resAssocComponent(it.row) +
+            '<span class="res-assoc-meta">' + t('resources.processes.pid') + ' ' + esc(String(it.row.pid)) +
+            (v === null ? '' : ' · ' + t('resources.association.vram') + ' ' + esc(fmtBytes(v))) + '</span></div>';
+    });
+    if (!anyVram) h += '<div class="res-assoc-note">' + t('resources.association.vram_unavailable') + '</div>';
+    return h + '</details></div>';
+}
+
+// resProcAssoc lists the GPUs the source observed this process on (UI
+// requirement B): compact "GPU #0" chips always visible (full identity in the
+// chip tooltip and the collapsed details), VRAM values only where the source
+// reported one, ONE muted explanation when no edge carries a value.
+function resProcAssoc(p, assoc) {
+    if (!assoc || assoc.status !== 'observed' || !p || !p.instance_id) return '';
+    let row = null;
+    (assoc.rows || []).forEach(function (r) { if (r.instance_id === p.instance_id) row = r; });
+    if (!row || !row.gpus || !row.gpus.length) return '';
+    let anyVram = false;
+    row.gpus.forEach(function (g) { if (resNum(g.memory) !== null) anyVram = true; });
+    let h = '<div class="res-assoc"><div class="res-assoc-chips">';
+    row.gpus.forEach(function (g) {
+        const v = resNum(g.memory);
+        h += '<span class="res-gpu-chip" title="' + esc(resAssocGpuLabel(g)) + '">' + esc(resAssocGpuChip(g)) +
+            (v === null ? '' : ' · ' + esc(fmtBytes(v))) + '</span>';
+    });
+    // The key carries the launch identity (instance id + pid): a restarted
+    // process is a new key and starts collapsed instead of inheriting the
+    // previous launch's disclosure state.
+    h += '</div><details class="res-assoc-list"' + resAssocOpenAttr('proc:' + p.instance_id + ':' + p.pid) + '><summary class="res-assoc-title"><span>' +
+        t('resources.association.details') + '</span></summary>';
+    row.gpus.forEach(function (g) {
+        const v = resNum(g.memory);
+        h += '<div class="res-assoc-item"><span class="res-assoc-name">' + esc(resAssocGpuLabel(g)) + '</span>' +
+            (v === null ? '' : '<span class="res-assoc-meta">' + t('resources.association.vram') + ' ' +
+                esc(fmtBytes(v)) + '</span>') +
+            '</div>';
+    });
+    if (!anyVram) h += '<div class="res-assoc-note">' + t('resources.association.vram_unavailable') + '</div>';
+    return h + '</details></div>';
+}
+
+// Owner 2026-12-06 (R-3.1 compact GPU card): ONE unified video-memory block
+// replaces the percent headline plus the three separate VRAM rows. Every
+// displayed value is read from the source's own vram_* readings — the free
+// figure is NEVER computed here (total − used would be a fabricated measurement
+// when the source reports its own free value). The percent, the provenance tag
+// and the meter keep their exact previous semantics, including the resRow
+// head-reading tag rule: the headline carries the vram_used provenance tag, and
+// a sibling value repeats no tag when its provenance matches the headline's.
+function resVramBlock(res, vp) {
+    const head = res.vram_used;
+    const tagFor = function (reading) {
+        const sameHead = head !== undefined && head !== null &&
+            reading !== undefined && reading !== null &&
+            reading.provenance === head.provenance;
+        return sameHead ? '' : resProvTag(reading);
+    };
+    let h = '<div class="res-vram">';
+    h += '<div class="res-vram-head">' +
+        '<span class="res-metric">' + resPctText(vp) + resProvTag(head) + '</span>' +
+        '<span class="res-vram-label">' + t('resources.gpu.vram') + '</span>' +
+        '<span class="res-row-val res-vram-total">' + fmtBytes(resNum(res.vram_total)) + tagFor(res.vram_total) + '</span></div>';
+    h += resMeter(vp);
+    h += '<div class="res-vram-sub">' +
+        '<span class="res-vram-sub-item"><span>' + t('resources.gpu.used') + ':</span><span class="res-row-val">' + fmtBytes(resNum(res.vram_used)) + '</span></span>' +
+        '<span class="res-vram-sub-item"><span>' + t('resources.gpu.free') + ':</span><span class="res-row-val">' + fmtBytes(resNum(res.vram_free)) + tagFor(res.vram_free) + '</span></span></div>';
+    return h + '</div>';
+}
+
+function resGpuCard(d, assoc) {
     const res = d.resources || {};
     const vp = resPercent(res.vram_used, res.vram_total);
     const vendor = d.vendor || '', mc = d.memory_class || '';
-    let h = '<div class="res-card"><div class="res-card-head">' +
+    let h = '<div class="res-card res-gpu-card"><div class="res-card-head">' +
         '<span class="res-vendor res-vendor-' + esc(vendor) + '">' + esc(resVendorLabel(vendor)) + '</span>' +
-        '<span class="res-dev-name">' + esc(d.name || '') + '</span>' +
+        '<span class="res-dev-name">' + esc(resDevName(d)) + '</span>' +
         '<span class="res-dev-index">#' + esc(String(d.index)) + '</span></div>';
     h += '<div class="res-dev-meta">';
     if (d.driver) h += '<span>' + t('resources.gpu.driver') + ': ' + esc(d.driver) + '</span>';
     if (mc) h += '<span>' + t('resources.gpu.memory_class') + ': ' + esc(resMemClassLabel(mc)) + '</span>';
     h += '</div>';
-    h += '<div class="res-metric">' + resPctText(vp) + resProvTag(res.vram_used) + '</div>' + resMeter(vp);
-    h += '<div class="res-rows">' +
-        resRow('resources.gpu.vram_total', res.vram_total, 'bytes', res.vram_used) +
-        resRow('resources.gpu.vram_used', res.vram_used, 'bytes', res.vram_used) +
-        resRow('resources.gpu.vram_free', res.vram_free, 'bytes', res.vram_used) + '</div>';
+    h += resVramBlock(res, vp);
     h += resGpuExt(res);
+    h += resGpuAssoc(d.device_id, assoc);
     h += '</div>';
     return h;
 }
 
-function resGpu(devices) {
+function resGpu(devices, assoc) {
     let h = '<div class="res-section-title">' + t('resources.gpu.title');
     if (devices.length) h += ' <span class="res-count">' + devices.length + '</span>';
     h += '</div>';
@@ -3404,7 +3580,10 @@ function resGpu(devices) {
         return h + '<div class="empty-state"><p>' + t('resources.gpu.empty') + '</p><small class="hint-text">' + t('resources.gpu.empty_hint') + '</small></div>';
     }
     h += '<div class="res-grid">';
-    devices.forEach(function (d) { h += resGpuCard(d); });
+    devices.forEach(function (d) { h += resGpuCard(d, assoc); });
+    if (assoc && assoc.status === 'unavailable') {
+        h += '<div class="res-banner res-banner-muted">' + t('resources.association.unavailable') + '</div>';
+    }
     return h + '</div>';
 }
 
@@ -3415,7 +3594,7 @@ function resGpu(devices) {
 // terminal records drop out; RSS is accounting, not GPU VRAM). Names resolve
 // through the existing listing caches (same fallbacks as the Instances view);
 // no extra fetch or timer runs here.
-function resProcessCard(p) {
+function resProcessCard(p, assoc) {
     const res = p.resources || {};
     const rss = res.process_rss || {};
     const pipe = p.pipeline_id ? pipelinesData.find(function (x) { return x.id === p.pipeline_id; }) : null;
@@ -3434,11 +3613,13 @@ function resProcessCard(p) {
     h += '<div class="res-row"><span>' + t('resources.processes.pid') + '</span><span class="res-row-val">' + esc(p.pid ? String(p.pid) : '—') + '</span></div>';
     h += '<div class="res-row res-proc-rss"><span>' + t('resources.processes.rss') + '</span><span class="res-row-val">' + esc(rssText) + resProvTag(rss) +
         (rss.reason ? '<span class="res-proc-reason">' + esc(rss.reason) + '</span>' : '') + '</span></div>';
-    h += '</div></div>';
+    h += '</div>';
+    h += resProcAssoc(p, assoc);
+    h += '</div>';
     return h;
 }
 
-function resProcesses(procs) {
+function resProcesses(procs, assoc) {
     // RSS explanation (UI-FEEDBACK-01): the canonical info button beside the
     // process RAM section label; the note lives in the shared tooltip only —
     // there is no standalone visible paragraph.
@@ -3450,13 +3631,17 @@ function resProcesses(procs) {
         return h + '<div class="empty-state"><p>' + t('resources.processes.empty') + '</p><small class="hint-text">' + t('resources.processes.empty_hint') + '</small></div>';
     }
     h += '<div class="res-grid">';
-    procs.forEach(function (p) { h += resProcessCard(p); });
+    procs.forEach(function (p) { h += resProcessCard(p, assoc); });
     return h + '</div>';
 }
 
 function renderResources() {
     const el = document.getElementById('resources-content');
     if (!el) return;
+    // Capture the live disclosure state BEFORE any innerHTML replacement
+    // below rebuilds the <details> nodes (round-3 defect: every rebuild
+    // silently collapsed them).
+    resAssocCaptureOpen(el);
     if (!resourcesData) {
         el.innerHTML = '<div class="empty-state"><p>' + t('resources.loading') + '</p></div>';
         return;
@@ -3473,10 +3658,18 @@ function renderResources() {
     } else if (r.state === 'partial') {
         html += '<div class="res-banner res-banner-partial">' + t('resources.partial.banner') + '</div>' + resErrors(r.errors);
     }
+    // The association semantics note appears ONCE for the whole view (UI
+    // requirement B-4), never repeated inside individual cards.
+    if (r.association && r.association.status === 'observed') {
+        html += '<div class="res-assoc-note res-view-note">' + t('resources.association.note') + '</div>';
+    }
     html += r.system ? resSystem(r.system) : '<div class="res-banner res-banner-muted">' + t('resources.system.unavailable') + '</div>';
-    html += resGpu(r.devices || []);
-    html += resProcesses(r.processes || []);
+    html += resGpu(r.devices || [], r.association);
+    html += resProcesses(r.processes || [], r.association);
     el.innerHTML = html;
+    // Prune to the identities this render shows: a vanished block drops its
+    // key, so a later newcomer (e.g. a relaunched process) starts collapsed.
+    resAssocPruneOpen(el);
 }
 
 async function loadResources() {
