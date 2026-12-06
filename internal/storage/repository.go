@@ -24,6 +24,7 @@ type ModelEntry = domain.ModelEntry
 type PipelineEntry = domain.PipelineEntry
 type PipelineModel = domain.PipelineModel
 type CommandEntry = domain.CommandEntry
+type InstructionEntry = domain.InstructionEntry
 
 // InstanceStore is a minimal interface for instance operations needed by supervisor.
 type InstanceStore interface {
@@ -76,6 +77,12 @@ type Repository interface {
 	UpdateCommand(e *CommandEntry) error
 	DeleteCommand(id string) error
 	ListCommands() ([]*CommandEntry, error)
+
+	CreateInstruction(e *InstructionEntry) error
+	GetInstruction(id string) (*InstructionEntry, error)
+	UpdateInstruction(e *InstructionEntry) error
+	DeleteInstruction(id string) error
+	ListInstructions() ([]*InstructionEntry, error)
 
 	CreateLaunchInstance(e *LaunchInstanceEntry) error
 	GetLaunchInstance(id string) (*LaunchInstanceEntry, error)
@@ -133,6 +140,7 @@ type JSONRepository struct {
 	instances      []*LaunchInstanceEntry
 	pipelines      []*PipelineEntry
 	commands       []*CommandEntry
+	instructions   []*InstructionEntry
 	idGenerator    func() string
 	writeFunc      func(path string, data []byte, perm os.FileMode) error
 	importLockHook func()
@@ -153,12 +161,16 @@ func NewJSONRepository(filePath string) (Repository, error) {
 	if err := r.load(); err != nil {
 		if os.IsNotExist(err) {
 			// A brand-new file never reaches the load() normalization (which only
-			// runs once a file exists), so the freshly-minted commands collection
-			// would otherwise stay nil and serialize as null on the first save.
-			// Normalize just this collection so the first save emits [] (ADR 028
-			// D-4 / C-9). Other collections keep their pre-existing behavior.
+			// runs once a file exists), so the freshly-minted commands and
+			// instructions collections would otherwise stay nil and serialize as
+			// null on the first save. Normalize just these collections so the
+			// first save emits [] (ADR 028 D-4 / C-9; ADR 029 I-1). Other
+			// collections keep their pre-existing behavior.
 			if r.commands == nil {
 				r.commands = make([]*CommandEntry, 0)
+			}
+			if r.instructions == nil {
+				r.instructions = make([]*InstructionEntry, 0)
 			}
 			return r, r.save()
 		}
@@ -274,10 +286,13 @@ func (r *JSONRepository) load() error {
 			return fmt.Errorf("migrate v6 to v7: %w", err)
 		}
 	} else {
-		// v7, v8 and v9 share the same shape; each is purely additive (the
-		// pipelines key is absent in v7 files and the commands key is absent in
-		// v7/v8 files, and each simply loads as an empty list; ADR 010 D1.2,
-		// ADR 028 D-4).
+		// v7 through v10 share the same shape; each step is purely additive
+		// (the pipelines key is absent in v7 files, the commands key is absent
+		// in v7/v8 files, and the instructions key is absent in v7/v8/v9 files,
+		// and each simply loads as an empty list; ADR 010 D1.2, ADR 028 D-4,
+		// ADR 029 I-1). A v9 file is NOT rewritten by the load: the migration
+		// to v10 materializes on the first mutation, exactly like the v9
+		// commands migration.
 		var unified struct {
 			SchemaVersion int                    `json:"schema_version"`
 			Runtimes      []*RuntimeEntry        `json:"runtimes"`
@@ -285,6 +300,7 @@ func (r *JSONRepository) load() error {
 			Instances     []*LaunchInstanceEntry `json:"instances"`
 			Pipelines     []*PipelineEntry       `json:"pipelines"`
 			Commands      []*CommandEntry        `json:"commands"`
+			Instructions  []*InstructionEntry    `json:"instructions"`
 		}
 		if err := json.Unmarshal(data, &unified); err != nil {
 			return fmt.Errorf("unmarshal unified schema: %w", err)
@@ -294,6 +310,7 @@ func (r *JSONRepository) load() error {
 		r.instances = unified.Instances
 		r.pipelines = unified.Pipelines
 		r.commands = unified.Commands
+		r.instructions = unified.Instructions
 	}
 
 	if r.runtimes == nil {
@@ -309,11 +326,14 @@ func (r *JSONRepository) load() error {
 		r.pipelines = make([]*PipelineEntry, 0)
 	}
 	// The v5/v6 migration paths (migrateV5 / migrateV6ToV7) and the unified
-	// path on a v7/v8 file leave r.commands nil (the commands key is simply
-	// absent); normalize to an empty list so every load path yields a valid,
-	// non-nil command collection (ADR 028 D-4 / C-9).
+	// path on a v7/v8/v9 file leave r.commands / r.instructions nil (the keys
+	// are simply absent); normalize to empty lists so every load path yields
+	// valid, non-nil collections (ADR 028 D-4 / C-9; ADR 029 I-1).
 	if r.commands == nil {
 		r.commands = make([]*CommandEntry, 0)
+	}
+	if r.instructions == nil {
+		r.instructions = make([]*InstructionEntry, 0)
 	}
 	r.backfillPipelineEntryIDs()
 
@@ -559,12 +579,13 @@ func (r *JSONRepository) saveLocked() error {
 
 func (r *JSONRepository) writeUnified(path string) error {
 	data, err := json.MarshalIndent(map[string]interface{}{
-		"schema_version": 9,
+		"schema_version": 10,
 		"runtimes":       r.runtimes,
 		"models":         r.models,
 		"instances":      r.instances,
 		"pipelines":      r.pipelines,
 		"commands":       r.commands,
+		"instructions":   r.instructions,
 	}, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal JSON: %w", err)
@@ -582,7 +603,7 @@ func (r *JSONRepository) save() error {
 	return r.saveLocked()
 }
 
-func (r *JSONRepository) SchemaVersion() int { return 9 }
+func (r *JSONRepository) SchemaVersion() int { return 10 }
 
 func (r *JSONRepository) Upgrade() error { return r.save() }
 
@@ -1211,6 +1232,100 @@ func (r *JSONRepository) ListCommands() ([]*CommandEntry, error) {
 	for i, e := range r.commands {
 		cp := *e
 		out[i] = &cp
+	}
+	return out, nil
+}
+
+// ─── Instruction CRUD ───
+//
+// Instruction Definitions (ADR 029 D-3/D-5). The contract mirrors the command
+// CRUD above — a single durable write per mutation with rollback of the
+// in-memory state on write failure, and no semantic validation here (the
+// structural validation contract and name uniqueness are the application-
+// layer InstructionService's job, ADR 029 D-15/F) — with one difference:
+// InstructionEntry carries slices, RawMessages and a layout map, so every
+// crossing of the repository boundary uses the deep Clone() (a shallow
+// `cp := *e` would let a caller mutate stored state through a shared backing
+// array; ADR 029 I-1 aliasing requirement).
+
+func (r *JSONRepository) CreateInstruction(e *InstructionEntry) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e.ID == "" {
+		e.ID = r.idGenerator()
+	}
+	now := time.Now()
+	e.CreatedAt = now
+	e.UpdatedAt = now
+	for _, x := range r.instructions {
+		if x.ID == e.ID {
+			return fmt.Errorf("instruction already exists: %s", e.ID)
+		}
+	}
+	cp := e.Clone()
+	previous := r.instructions
+	r.instructions = append(r.instructions, cp)
+	if err := r.saveLocked(); err != nil {
+		r.instructions = previous
+		return err
+	}
+	return nil
+}
+
+func (r *JSONRepository) GetInstruction(id string) (*InstructionEntry, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, e := range r.instructions {
+		if e.ID == id {
+			return e.Clone(), nil
+		}
+	}
+	return nil, fmt.Errorf("instruction not found: %s", id)
+}
+
+func (r *JSONRepository) UpdateInstruction(e *InstructionEntry) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i, x := range r.instructions {
+		if x.ID == e.ID {
+			e.UpdatedAt = time.Now()
+			cp := e.Clone()
+			previous := r.instructions[i]
+			r.instructions[i] = cp
+			if err := r.saveLocked(); err != nil {
+				r.instructions[i] = previous
+				return err
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("instruction not found: %s", e.ID)
+}
+
+func (r *JSONRepository) DeleteInstruction(id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i, e := range r.instructions {
+		if e.ID == id {
+			previous := make([]*InstructionEntry, len(r.instructions))
+			copy(previous, r.instructions)
+			r.instructions = append(r.instructions[:i], r.instructions[i+1:]...)
+			if err := r.saveLocked(); err != nil {
+				r.instructions = previous
+				return err
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("instruction not found: %s", id)
+}
+
+func (r *JSONRepository) ListInstructions() ([]*InstructionEntry, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]*InstructionEntry, len(r.instructions))
+	for i, e := range r.instructions {
+		out[i] = e.Clone()
 	}
 	return out, nil
 }

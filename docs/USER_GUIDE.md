@@ -847,7 +847,7 @@ Click **Delete** to remove a saved command. This removes only the command record
 
 ### Storage and portability
 
-Saved commands are stored in the repository file (`goal_repo.json`, schema v9) by stable ID with
+Saved commands are stored in the repository file (`goal_repo.json`, schema v10) by stable ID with
 timestamps. They are **not** part of the portable Configuration bundle: a portable export/import
 does not carry saved commands and does not remove the ones a machine already has. To move saved
 commands to another machine, use a full repository backup, not the portable bundle.

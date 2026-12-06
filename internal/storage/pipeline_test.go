@@ -117,17 +117,17 @@ func TestPipeline_MigrationV7toV8(t *testing.T) {
 		t.Fatalf("v7 file must load with an empty pipeline list, got %d", len(pipelines))
 	}
 
-	if repo.SchemaVersion() != 9 {
-		t.Fatalf("SchemaVersion = %d, want 9", repo.SchemaVersion())
+	if repo.SchemaVersion() != 10 {
+		t.Fatalf("SchemaVersion = %d, want 10", repo.SchemaVersion())
 	}
 
-	// Save upgrades the file to v9 with an explicit empty pipelines list.
+	// Save upgrades the file to v10 with an explicit empty pipelines list.
 	if err := repo.Upgrade(); err != nil {
 		t.Fatalf("Upgrade: %v", err)
 	}
 	file := readRepoFile(t, path)
-	if file["schema_version"] != float64(9) {
-		t.Fatalf("saved schema_version = %v, want 9", file["schema_version"])
+	if file["schema_version"] != float64(10) {
+		t.Fatalf("saved schema_version = %v, want 10", file["schema_version"])
 	}
 	pipelinesRaw, ok := file["pipelines"]
 	if !ok {
@@ -519,8 +519,8 @@ func TestPipeline_EntryIDBackfillStability(t *testing.T) {
 	if !reflect.DeepEqual(p2.Models, p.Models) {
 		t.Fatalf("backfilled ids must be stable across persist/reload: %+v vs %+v", p2.Models, p.Models)
 	}
-	if repo2.SchemaVersion() != 9 {
-		t.Fatalf("schema_version = %d, want 9 (no bump)", repo2.SchemaVersion())
+	if repo2.SchemaVersion() != 10 {
+		t.Fatalf("schema_version = %d, want 10 (no bump)", repo2.SchemaVersion())
 	}
 
 	// Reorder: swap entries 0 and 1. The ids follow the entries, not positions.

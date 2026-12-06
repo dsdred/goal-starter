@@ -88,6 +88,19 @@ const (
 	EventCommandCreate = "command.create"
 	EventCommandUpdate = "command.update"
 	EventCommandDelete = "command.delete"
+
+	// Instruction Definition CRUD + Execution Engine events (ADR 029 D-5,
+	// additive taxonomy): success-only, identifier-only, fail-open, same JSONL
+	// store. Delegated lifecycle actions keep producing their EXISTING
+	// instance.*/pipeline.*/command events — an Instruction is not a separate
+	// lifecycle actor. instruction.run / instruction.run.cancel are emitted by
+	// the Execution Engine (ADR 029 I-2) at admission and at a user cancellation.
+	EventInstructionCreate    = "instruction.create"
+	EventInstructionUpdate    = "instruction.update"
+	EventInstructionLayout    = "instruction.layout"
+	EventInstructionDelete    = "instruction.delete"
+	EventInstructionRun       = "instruction.run"
+	EventInstructionRunCancel = "instruction.run.cancel"
 )
 
 // AuditEvent is a single structured security audit record.

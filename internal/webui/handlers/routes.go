@@ -1,15 +1,18 @@
 package handlers
 
 import (
+	"context"
 	"io/fs"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dsdred/goal/internal/application"
 	"github.com/dsdred/goal/internal/config"
+	"github.com/dsdred/goal/internal/instructions"
 	"github.com/dsdred/goal/internal/platform"
 	"github.com/dsdred/goal/internal/process"
 	"github.com/dsdred/goal/internal/resource"
@@ -46,6 +49,61 @@ type RouteRegistry struct {
 	staticFS           fs.FS
 	audit              *audit.AuditLogger
 	portableHandler    *PortableHandler
+
+	// Instructions stack (ADR 029 I-3): ONE registry, ONE service and ONE
+	// engine per application, constructed here — never per request.
+	instructionSvc     *application.InstructionService
+	instructionsEngine *instructions.Engine
+	blockRegistry      *instructions.Registry
+	instructionHandler *InstructionsHandler
+	cmdDelegate        *commandDelegateProxy
+}
+
+// commandDelegateProxy is the wiring-time indirection over the engine's
+// COMMAND delegate (D-9): production keeps the real CommandService bridge set
+// at construction; WithInstructionCommands swaps the target before the first
+// request is served (the test seam for the gated-handler fixture). The engine
+// holds the proxy, never a per-request state.
+type commandDelegateProxy struct {
+	mu sync.RWMutex
+	d  instructions.CommandDelegate
+}
+
+func newCommandDelegateProxy(d instructions.CommandDelegate) *commandDelegateProxy {
+	return &commandDelegateProxy{d: d}
+}
+
+func (p *commandDelegateProxy) set(d instructions.CommandDelegate) {
+	p.mu.Lock()
+	p.d = d
+	p.mu.Unlock()
+}
+
+func (p *commandDelegateProxy) get() instructions.CommandDelegate {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.d
+}
+
+func (p *commandDelegateProxy) Dispatch(ctx context.Context, req instructions.CommandDispatchRequest) (instructions.CommandDispatchOutcome, error) {
+	return p.get().Dispatch(ctx, req)
+}
+
+func (p *commandDelegateProxy) ExecuteSavedCommand(ctx context.Context, commandID string) (instructions.CommandDispatchOutcome, error) {
+	return p.get().ExecuteSavedCommand(ctx, commandID)
+}
+
+// engineResourceReader adapts the published resources projection to the
+// engine's ResourceReader seam (ADR 029 D-10): per call it builds the SAME
+// NVIDIA + system adapters GET /api/v1/system/resources builds, reading the
+// handler's provider fields lazily so option injection (WithGpuProvider /
+// WithSystemProvider) is honored. The process/association providers are
+// deliberately NOT included: the instruction projection excludes them.
+type engineResourceReader struct{ h *SystemHandler }
+
+func (a engineResourceReader) Report(ctx context.Context) (resource.ResourceReport, error) {
+	agg := resource.NewAggregator(resource.NewNvidiaAdapter(a.h.gpu), resource.NewSystemAdapter(a.h.sys))
+	return agg.Report(ctx), nil
 }
 
 type RouteRegistryOption func(*RouteRegistry)
@@ -174,6 +232,12 @@ func WithAuditLogger(logger *audit.AuditLogger) RouteRegistryOption {
 		// The delegated execute path reuses commandHandler's lifecycle audit.
 		r.commandSvc.WithAudit(commandAuditBridge{logger: logger})
 		r.commandCRUDHandler.WithSessionStore(r.sessionStore)
+		// The Instructions stack reuses the SAME bridge (ADR 029 I-3): the
+		// service emits the identifier-only instruction.* definition events,
+		// the engine the run admission/cancellation events — actor + IP are
+		// resolved per request into the context the sinks read.
+		r.instructionSvc.WithAudit(commandAuditBridge{logger: logger})
+		r.instructionsEngine.WithAudit(commandAuditBridge{logger: logger})
 		r.auditHandler = NewAuditHandler(logger)
 	}
 }
@@ -213,11 +277,66 @@ func NewRouteRegistry(
 		modelSvc.WithPipelineIntegrity(pipelineSvc.ListPipelinesReferencingModel)
 	}
 	r.systemHandler.passStore = passwordStore
+
+	// Instructions stack (ADR 029 I-3, owner task §3): one Block Registry,
+	// one InstructionService and ONE Engine per application. MVPRegistry and
+	// NewEngine fail only on a wiring fault (duplicate type, missing
+	// Store/Registry) that is impossible with the static MVP set — fail fast
+	// at startup. The instance reader is nil when the caller passes no
+	// instance service (existing test routers): the QUERY blocks then fail
+	// with their bounded `instances_unavailable` reason instead of panicking.
+	blockRegistry, regErr := instructions.MVPRegistry()
+	if regErr != nil {
+		panic("instructions: block registry wiring: " + regErr.Error())
+	}
+	var instanceReader instructions.InstanceReader
+	if instanceSvc != nil {
+		instanceReader = instanceSvc
+	}
+	r.cmdDelegate = newCommandDelegateProxy(application.NewCommandDelegate(commandSvc))
+	r.instructionSvc = application.NewInstructionService(repo).WithBlockRegistry(blockRegistry)
+	engine, engErr := instructions.NewEngine(instructions.EngineDeps{
+		Store:     repo,
+		Commands:  r.cmdDelegate,
+		Instances: instanceReader,
+		Pipelines: repo,
+		Resources: engineResourceReader{h: r.systemHandler},
+		Registry:  blockRegistry,
+	})
+	if engErr != nil {
+		panic("instructions: engine wiring: " + engErr.Error())
+	}
+	r.instructionsEngine = engine
+	r.blockRegistry = blockRegistry
+	r.instructionHandler = NewInstructionsHandler(r.instructionSvc, engine, blockRegistry).WithSessionStore(sessionStore)
+
 	for _, opt := range opts {
 		opt(r)
 	}
 	r.authHandler.WithAuthEnabled(r.authEnabled)
 	return r
+}
+
+// WithInstructionCommands swaps the COMMAND delegate target of the single
+// Instructions engine. Production never calls it — the real CommandService
+// bridge is set at construction. It is the test seam for the gated-handler
+// fixture (the I-0 scenario D admission-slot lifecycle) and must be installed
+// before the first request is served.
+func WithInstructionCommands(d instructions.CommandDelegate) RouteRegistryOption {
+	return func(r *RouteRegistry) {
+		r.cmdDelegate.set(d)
+	}
+}
+
+// ShutdownInstructions bounds the engine's exit window at application
+// shutdown (bounded I-2 review C): every active run is marked cancelled and
+// its context cancelled, then Shutdown waits only until ctx's deadline for
+// the run goroutines to settle. It never claims a delegated operation was
+// recalled (ADR 029 clarification C).
+func (r *RouteRegistry) ShutdownInstructions(ctx context.Context) {
+	if r.instructionsEngine != nil {
+		r.instructionsEngine.Shutdown(ctx)
+	}
 }
 
 func (r *RouteRegistry) WithLoggingMiddleware(m func(http.Handler) http.Handler) *RouteRegistry {
@@ -289,6 +408,30 @@ func (r *RouteRegistry) Build() http.Handler {
 	mux.HandleFunc("PUT /api/v1/commands/{id}", r.requireAuthCSRF(r.commandCRUDHandler.Update))
 	mux.HandleFunc("DELETE /api/v1/commands/{id}", r.requireAuthCSRF(r.commandCRUDHandler.Delete))
 	mux.HandleFunc("POST /api/v1/commands/{id}/execute", r.requireAuthCSRF(r.commandCRUDHandler.ExecuteSaved))
+
+	// Instructions (ADR 029 I-3): Definition CRUD + layout, run admission/
+	// status/cancel, compact agent discovery and the Block Registry API.
+	// Reads are requireAuth; mutations + run start/cancel are requireAuthCSRF.
+	// Literal segments (discovery, recent) take precedence over the {id}/
+	// {name} wildcards (Go 1.22 pattern matching, the /commands/execute and
+	// /runtimes/health precedents).
+	mux.HandleFunc("GET /api/v1/instructions", r.requireAuth(r.instructionHandler.List))
+	mux.HandleFunc("POST /api/v1/instructions", r.requireAuthCSRF(r.instructionHandler.Create))
+	mux.HandleFunc("GET /api/v1/instructions/discovery", r.requireAuth(r.instructionHandler.DiscoveryList))
+	mux.HandleFunc("GET /api/v1/instructions/discovery/{name}", r.requireAuth(r.instructionHandler.DiscoveryDescribe))
+	mux.HandleFunc("GET /api/v1/instructions/{id}", r.requireAuth(r.instructionHandler.Get))
+	mux.HandleFunc("PUT /api/v1/instructions/{id}", r.requireAuthCSRF(r.instructionHandler.Update))
+	mux.HandleFunc("DELETE /api/v1/instructions/{id}", r.requireAuthCSRF(r.instructionHandler.Delete))
+	mux.HandleFunc("PUT /api/v1/instructions/{id}/layout", r.requireAuthCSRF(r.instructionHandler.UpdateLayout))
+	mux.HandleFunc("POST /api/v1/instructions/{id}/runs", r.requireAuthCSRF(r.instructionHandler.StartRun))
+
+	mux.HandleFunc("GET /api/v1/runs", r.requireAuth(r.instructionHandler.ListActiveRuns))
+	mux.HandleFunc("GET /api/v1/runs/recent", r.requireAuth(r.instructionHandler.ListRecentRuns))
+	mux.HandleFunc("GET /api/v1/runs/{id}", r.requireAuth(r.instructionHandler.GetRun))
+	mux.HandleFunc("POST /api/v1/runs/{id}/cancel", r.requireAuthCSRF(r.instructionHandler.CancelRun))
+
+	mux.HandleFunc("GET /api/v1/blocks", r.requireAuth(r.instructionHandler.ListBlockTypes))
+	mux.HandleFunc("GET /api/v1/blocks/{type_id}", r.requireAuth(r.instructionHandler.GetBlockType))
 
 	// Runtimes CRUD.
 	mux.HandleFunc("GET /api/v1/runtimes", r.requireAuth(r.runtimeHandler.List))

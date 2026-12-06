@@ -503,6 +503,11 @@ func (l *managedListener) serveLoop() error {
 	return l.server.Serve(l.ln)
 }
 
+// instructionShutdownDeadline bounds the Instructions engine's exit window at
+// application shutdown (bounded I-2 review C). It is separate from the
+// listener deadline: by the time it runs the listeners are already down.
+const instructionShutdownDeadline = 5 * time.Second
+
 // Run starts the configured listeners and blocks until the context is cancelled
 // or the listener capability is lost. Callers keep the existing contract: a
 // non-nil error is a startup, serve or shutdown failure.
@@ -515,7 +520,18 @@ func (a *App) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return set.serve(ctx)
+	serveErr := set.serve(ctx)
+	// The Instructions engine gets its exit window HERE — after the listeners
+	// are down and BEFORE the caller proceeds to the supervisor shutdown
+	// (the existing main.go order is untouched). Active runs are marked
+	// cancelled and their contexts cancelled; the drain waits only until the
+	// deadline. A delegated operation that already dispatched is NOT recalled
+	// (ADR 029 clarification C): Shutdown makes no completion guarantee for
+	// it, and it emits no audit event (lifecycle, not a user cancellation).
+	instructionCtx, cancel := context.WithTimeout(context.Background(), instructionShutdownDeadline)
+	a.reg.ShutdownInstructions(instructionCtx)
+	cancel()
+	return serveErr
 }
 
 // Shutdown gracefully shuts down the HTTP server.

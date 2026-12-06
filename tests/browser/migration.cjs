@@ -86,16 +86,17 @@ async function main() {
   }
   console.log('Server started with v5 data. Checking migration...\n');
 
-  const suite = H.newSuite('MIGRATION (v5 -> v9)');
+  const suite = H.newSuite('MIGRATION (v5 -> v10)');
   const browser = await H.launchBrowser();
   let ok = false;
   try {
     const repo = JSON.parse(fs.readFileSync(path.join(ws.dataDir, 'goal_repo.json'), 'utf8'));
-    suite.log('M1. Repository migrated to schema v9', repo.schema_version === 9, 'version=' + repo.schema_version);
-    suite.log('M2. No profiles key in v9', !('profiles' in repo));
+    suite.log('M1. Repository migrated to schema v10', repo.schema_version === 10, 'version=' + repo.schema_version);
+    suite.log('M2. No profiles key in v10', !('profiles' in repo));
     suite.log('M3. Has models key', Array.isArray(repo.models), 'count=' + (repo.models || []).length);
     suite.log('M3b. v7 -> v8 additive: empty pipelines key present', Array.isArray(repo.pipelines) && repo.pipelines.length === 0, 'pipelines=' + JSON.stringify(repo.pipelines));
     suite.log('M3c. v8 -> v9 additive: empty commands key present', Array.isArray(repo.commands) && repo.commands.length === 0, 'commands=' + JSON.stringify(repo.commands));
+    suite.log('M3d. v9 -> v10 additive: empty instructions key present', Array.isArray(repo.instructions) && repo.instructions.length === 0, 'instructions=' + JSON.stringify(repo.instructions));
 
     if (repo.models && repo.models.length === 1) {
       const m = repo.models[0];

@@ -811,7 +811,7 @@ The `404 not_found` reclassification is the **one** deliberate place this surfac
 
 ## Saved Commands (ADR 028, Stage 2)
 
-A **saved command** is a named, persisted definition of one control action — one of the six `model` / `pipeline` × `start` / `stop` / `restart` combinations — that can be listed, edited, executed, and deleted through a dedicated CRUD surface. It is the Stage 2 of the ADR 024 command surface: where the [Commands (Stage 1)](#commands-adr-024-stage-1) endpoint names an action inline in the request, a saved command stores the `{name, target_type, action, target_id}` definition in the repository (schema v9) and dispatches it through the **same** transport-independent core, so an executed saved command is byte-identical to the equivalent direct command and reuses the same lifecycle protections and audit. The closed vocabulary is exactly `{ model.start, model.stop, model.restart, pipeline.start, pipeline.stop, pipeline.restart }` — `instance.*` commands remain available through the Stage 1 endpoint but are **not** savable (a saved `instance.*` definition is rejected `400` before dispatch).
+A **saved command** is a named, persisted definition of one control action — one of the six `model` / `pipeline` × `start` / `stop` / `restart` combinations — that can be listed, edited, executed, and deleted through a dedicated CRUD surface. It is the Stage 2 of the ADR 024 command surface: where the [Commands (Stage 1)](#commands-adr-024-stage-1) endpoint names an action inline in the request, a saved command stores the `{name, target_type, action, target_id}` definition in the repository (schema v10) and dispatches it through the **same** transport-independent core, so an executed saved command is byte-identical to the equivalent direct command and reuses the same lifecycle protections and audit. The closed vocabulary is exactly `{ model.start, model.stop, model.restart, pipeline.start, pipeline.stop, pipeline.restart }` — `instance.*` commands remain available through the Stage 1 endpoint but are **not** savable (a saved `instance.*` definition is rejected `400` before dispatch).
 
 | Method | Path | Auth | CSRF | Description |
 |--------|------|------|------|-------------|
@@ -862,6 +862,90 @@ The existing direct endpoint `POST /api/v1/commands/execute` (Stage 1) is **unch
 **Execute is accepted, not completed (D-10).** `POST /api/v1/commands/{id}/execute` dispatches the action and returns the delegated action's own acceptance body and status — it does **not** wait for, or assert, the target's lifecycle reaching a terminal state. The response and error contract are exactly the delegated Stage 1 action's (see the [Stage 1 result table](#commands-adr-024-stage-1)): e.g. `model.start` returns the started instance-entry body, a `pending` target returns `409 launch_in_flight`, a `pipeline.*` action returns the pipeline aggregate body, and so on.
 
 **Audit (D-11).** The CRUD surface emits exactly one success-only, identifier-only event per mutation: `command.create` (on create), `command.update` (on update — detail carries the changed field names), and `command.delete` (on delete). There is **no** `command.execute` event: executing a saved command reuses the delegated Stage 1 action's audit (`model.*` emits none; `pipeline.*` emits the same ADR 007 lifecycle event a direct pipeline command emits, request-bound to the same actor/IP), so a saved execute is audited exactly like its direct counterpart. The attribution is resolved from the request's authenticated actor + TCP source IP and is operation-scoped on the context (no per-request state in the shared service).
+
+## Instructions & Runs (ADR 029, backend I-3)
+
+An **Instruction** is a declarative, versioned block-graph Definition (schema v10 `instructions` collection) executed server-side by the single ADR 029 Engine on demand. This slice delivers the **backend only**: no UI, no Visual Editor, no MCP endpoint, no scoped tokens. Lifecycle side effects happen **only** through the existing Commands surface (`CommandService` delegation — accepted ≠ completed; there is no second lifecycle path).
+
+| Method | Path | Auth | CSRF | Description |
+|--------|------|------|------|-------------|
+| `GET` | `/api/v1/instructions` | Yes | — | List all Definitions (`InstructionResponse`, empty store → `[]`). |
+| `POST` | `/api/v1/instructions` | Yes | Yes | Create → `201 InstructionResponse` + `instruction.create` audit. `409` on a duplicate `name`, `400` on any definition/registry violation. |
+| `GET` | `/api/v1/instructions/{id}` | Yes | — | One Definition (the administrative fetch — the full graph). `404 not_found`. |
+| `PUT` | `/api/v1/instructions/{id}` | Yes | Yes | Full semantic replacement → `200` (re-read from the store) + `instruction.update` audit (changed field **names**). Revision +1 on a semantic change. `404 not_found`. Layout is **never** part of this body. |
+| `DELETE` | `/api/v1/instructions/{id}` | Yes | Yes | → `200 {"status":"deleted"}` + `instruction.delete` audit. Hard delete, no cascade; recorded runs keep their snapshot. |
+| `PUT` | `/api/v1/instructions/{id}/layout` | Yes | Yes | Body `{"layout":{…}}`; `{"layout":null}` (or absent) **clears** it. Layout-only changes **never** bump the revision + `instruction.layout` audit. Invalid bounds (zoom > 16, non-finite/huge coordinates, > 512 entries) → `400`. |
+| `POST` | `/api/v1/instructions/{id}/runs` | Yes | Yes | Admit and start one run (body optional: absent / `{}` / `{"args":{…}}`). `200 {"run_id","instruction_id","state":"running"}` — the **admission receipt**: accepted ≠ completed. |
+| `GET` | `/api/v1/runs` | Yes | — | All **active** (not yet settled) runs, sorted by run id. |
+| `GET` | `/api/v1/runs/recent` | Yes | — | The bounded completed-run **history**, newest first. |
+| `GET` | `/api/v1/runs/{id}` | Yes | — | One run record — live or archived. Unknown/expired → `404` with `run_not_found`. |
+| `POST` | `/api/v1/runs/{id}/cancel` | Yes | Yes | Request cancellation → `200 {"run_id","state"}` + `instruction.run.cancel` audit. Idempotent; unknown → `404 run_not_found`. |
+| `GET` | `/api/v1/blocks` | Yes | — | The closed Block Registry vocabulary (8 MVP types), `type_id`-ascending. |
+| `GET` | `/api/v1/blocks/{type_id}` | Yes | — | One block type contract. Unknown → `404`. |
+| `GET` | `/api/v1/instructions/discovery` | Yes | — | Compact agent-facing discovery (see below). Optional `?q=` case-sensitive substring filter on name/title. |
+| `GET` | `/api/v1/instructions/discovery/{name}` | Yes | — | Compact describe by machine name. A hidden (`agent_visible:false`) Definition answers **identically** to a missing one (`404 instruction not found: <name>`). |
+
+**Definition write body** (`POST` / `PUT`), `application/json`:
+
+```json
+{
+  "name": "stop-comfy", "title": "Stop ComfyUI", "description": "…",
+  "inputs":  [{"name": "threshold", "type": "number", "required": true, "default": 10}],
+  "output":  [{"name": "value", "type": "boolean"}],
+  "blocks":  [
+    {"id": "cond", "type": "goalm.logic.condition",
+     "config": {"op": "ge", "left": "{{inputs.threshold}}", "right": 10}},
+    {"id": "out1", "type": "goalm.output",
+     "config": {"fields": [{"name": "value", "source": "{{blocks.cond.output.value}}"}]}}
+  ],
+  "edges":   [{"from": "cond", "from_port": "true", "to": "out1"}],
+  "execution": {"timeout_seconds": 30, "max_steps": 128},
+  "agent_visible": false
+}
+```
+
+- `name` — machine handle, `^[a-z0-9][a-z0-9_-]{2,63}$`, unique case-sensitively (`409` on collision).
+- `blocks[].config` — a JSON object validated per type by the Block Registry; exactly the ratified key set, `{{inputs.<name>}}` / `{{blocks.<id>.output.<field>}}` / `{{vars.<name>}}` references only (no expression language, no eval, no shell).
+- `edges[].from_port` — mandatory `true`/`false` on edges leaving a condition block, forbidden elsewhere.
+- `execution` — `timeout_seconds` 1–3600 (default 30), `max_steps` 1–256 (default 128); `0` means unset and is normalized on store.
+- Definition transport bound: the request body is capped at 512 KiB (`413` beyond); the ratified serialized-Definition bound (256 KiB) is enforced by the service (`400 definition_too_large`).
+
+**Run record** (`GET /api/v1/runs/{id}`, live or archived):
+
+```json
+{
+  "run_id": "run_…_…", "instruction_id": "ent_…", "instruction_name": "stop-comfy",
+  "revision": 1, "state": "succeeded",
+  "inputs": {"threshold": 25},
+  "steps": [{"block_id": "cond", "type": "goalm.logic.condition", "state": "succeeded",
+             "started_at": "…", "finished_at": "…", "output": {"value": true}}],
+  "result": {"value": true},
+  "started_at": "…", "finished_at": "…"
+}
+```
+
+- `state` ∈ `running | succeeded | failed | cancelled | timeout` — terminal decisions are first-wins and never rewritten.
+- `steps[].state` ∈ `succeeded | failed | skipped` — a skipped block is a recorded non-execution (no fictitious output); every block executes at most once per run.
+- `error` — the bounded failure reason token of a failed/timed-out/cancelled run (`run_cancelled`, `run_timeout`, `step_output_too_large: …`, `output_contract_unmet: …`, …).
+- `result` — the structured output of the `goalm.output` block, checked against the declared output contract; absent when no output block ran and no contract is declared.
+
+**Execution semantics (bounded).**
+
+- **Admission**: at most one active run per instruction (`409 run_in_flight`) and at most 8 active runs globally (`409 run_limit_reached`). Admission failures are bounded `*APIError` codes: `403 permission_denied`, `404 not_found`, `400 bad_request` (definition/input violations — details sorted by input name), `409 conflict`.
+- **Snapshot**: a run executes the admission-time Definition snapshot; later edits never affect it. The snapshot is **not** an infrastructure snapshot either — a delegated target may change mid-run and the delegate's own semantics decide the outcome (a saved Command is resolved **live** at block invocation).
+- **Cancellation**: cooperative and immediate in state, bounded in effect. `cancel` marks the run `cancelled` at once, but a COMMAND block that already dispatched **cannot be recalled** — no completion guarantee is made for a delegated lifecycle action. The admission slot is released only when the run goroutine has actually exited (never while a delegated call still drains).
+- **Timeout**: `execution.timeout_seconds` marks the run `timeout` at the deadline; the slot likewise waits for the goroutine.
+- **History**: completed runs are kept **in memory only** (bounded: 50 runs / 24 h; active runs never evicted). There is no durable execution history and no new schema collection; after a restart the recent list is empty again.
+- **Bounds**: step output 16 KiB, cumulative variables 64 KiB, structured result 64 KiB — each violation fails the run with its bounded token. Run args: ≤ 4096-char strings, ≤ 16 KiB per value; the run request body is capped at 1 MiB (`413`).
+- Run request bodies: absent/`{}`/`{"args":{…}}`; unknown input keys, missing required inputs and type violations are `400 bad_request` with the bounded `details` list.
+
+**Compact discovery (agent-facing).** `GET /api/v1/instructions/discovery[/{name}]` returns **only** `agent_visible:true` Definitions and **only** the compact representation: `id`, `name`, `title`, `description`, `inputs[]` (`name`/`type`/`required`), `outputs[]` (`field`/`type`), `agent_visible`. The full graph (blocks, edges, execution, layout) is **never** transmitted by ordinary discovery — it requires the administrative `GET /api/v1/instructions/{id}`. `agent_visible` gates discovery only; it is **not** a permission and never grants execution rights.
+
+**Block Registry API.** `GET /api/v1/blocks` serializes the registry's own declarative metadata per type: `type_id`, `category`, `display` (i18n keys), `config_fields` (`name`, `type`, `required`, `binding_allowed`, `allowed_values`, `pattern`, `description_key`), `config_exactly_one_of`, `output_fields`, `ports`, `permissions`. An empty `config_fields` array means the type accepts only an empty config. The response is a pure metadata mapping — executable handlers, validation closures and any implementation internals are **never** disclosed, and no schema is duplicated in the handlers. The closed MVP vocabulary is exactly: `goalm.input`, `goalm.command.run_saved`, `goalm.command.dispatch`, `goalm.query.instances`, `goalm.query.resources`, `goalm.logic.condition`, `goalm.logic.set_variable`, `goalm.output`.
+
+**Audit.** Definition mutations emit exactly one success-only, identifier-only event each: `instruction.create` (`id`, `name`), `instruction.update` (changed field names + `revision`), `instruction.layout` (`id`), `instruction.delete` (`id`). Runs emit `instruction.run` (`run_id`, `instruction_id`, `revision`) at admission and `instruction.run.cancel` (`run_id`, `instruction_id`) on cancellation. Inputs, results, steps and secrets are **never** recorded; delegated lifecycle actions are audited by the existing Commands surface only (no duplicated events). Engine shutdown emits **no** audit event.
+
+**Downgrade limitation (schema v10).** The `instructions` collection is additive: a v9 file is not rewritten until the first instruction mutation. A repository already carrying definitions, however, is **not downgrade-safe**: a pre-v10 binary silently ignores the unknown `instructions` key and drops the collection on its next save. Back up `goal_repo.json` before running an older build on a v10 repository.
 
 ## Pipelines
 

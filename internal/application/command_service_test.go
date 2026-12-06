@@ -459,13 +459,13 @@ func TestCommandService_RepositoryIntegration(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 
-	// A fresh repository over the same file sees the command (durable, v9).
+	// A fresh repository over the same file sees the command (durable, v10).
 	repo2, err := storage.NewJSONRepository(filepath.Join(dir, "goal_repo.json"))
 	if err != nil {
 		t.Fatalf("reload: %v", err)
 	}
-	if repo2.SchemaVersion() != 9 {
-		t.Fatalf("SchemaVersion = %d, want 9", repo2.SchemaVersion())
+	if repo2.SchemaVersion() != 10 {
+		t.Fatalf("SchemaVersion = %d, want 10", repo2.SchemaVersion())
 	}
 	if list, _ := repo2.ListCommands(); len(list) != 1 || list[0].ID != cmd.ID {
 		t.Fatalf("command did not persist across reload: %+v", list)

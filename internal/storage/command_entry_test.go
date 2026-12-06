@@ -470,14 +470,14 @@ func TestCommandEntry_HistoricalLoadPaths(t *testing.T) {
 				t.Fatalf("%s: models not preserved = %d, want %d", tc.name, len(got), tc.wantMods)
 			}
 
-			// A command mutation rewrites the store at schema v9 with a commands array.
+			// A command mutation rewrites the store at schema v10 with a commands array.
 			repo.CreateCommand(&domain.CommandEntry{Name: "c", TargetType: "model", Action: "start", TargetID: "m1"})
 			var m map[string]interface{}
 			if err := json.Unmarshal(mustRead(t, path), &m); err != nil {
 				t.Fatalf("unmarshal: %v", err)
 			}
-			if m["schema_version"] != float64(9) {
-				t.Fatalf("%s -> write schema_version = %v, want 9", tc.name, m["schema_version"])
+			if m["schema_version"] != float64(10) {
+				t.Fatalf("%s -> write schema_version = %v, want 10", tc.name, m["schema_version"])
 			}
 			if got := readRepoCommands(t, path); len(got) != 1 {
 				t.Fatalf("%s -> commands array = %d, want 1", tc.name, len(got))
