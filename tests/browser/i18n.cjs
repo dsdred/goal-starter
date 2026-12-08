@@ -73,10 +73,12 @@ async function main() {
       const groups = document.querySelectorAll('.sidebar-nav');
       return [...groups].map(g => [...g.querySelectorAll('.nav-item')].map(b => b.dataset.view));
     });
-    const expectedMain = ['models', 'adv-runtimes', 'pipelines', 'commands'];
+    const expectedMain = ['models', 'adv-runtimes', 'pipelines', 'commands', 'instructions'];
     const expectedAdv = ['logs', 'history', 'adv-instances', 'resources', 'adv-settings'];
-    suite.log('1.4 RU nav: main group order is models→runtimes→pipelines→commands (ADR 028 I-5)',
+    suite.log('1.4 RU nav: main group order is models→runtimes→pipelines→commands→instructions (ADR 028 I-5 + ADR 029 I-4)',
       JSON.stringify(navGroups[0]) === JSON.stringify(expectedMain), `got=${JSON.stringify(navGroups[0])}`);
+    suite.log('1.4b RU nav: instructions item is "Инструкции" (ADR 029 I-4)',
+      (await navText('instructions')) === 'Инструкции', `text=${JSON.stringify(await navText('instructions'))}`);
     suite.log('1.5 RU nav: additional group order is logs→history→instances→resources→settings',
       JSON.stringify(navGroups[1]) === JSON.stringify(expectedAdv), `got=${JSON.stringify(navGroups[1])}`);
     const advLabel = (await page.locator('.sidebar-label[data-i18n="nav.advanced"]').textContent() || '').trim();
@@ -125,6 +127,7 @@ async function main() {
     suite.log('4.3 EN correct credentials: login succeeds (app shell visible)', shellVisible);
     suite.log('4.4 EN nav: runtimes item is "Runtimes"', (await navText('adv-runtimes')) === 'Runtimes', `text=${JSON.stringify(await navText('adv-runtimes'))}`);
     suite.log('4.5 EN nav: instances item is "Instances"', (await navText('adv-instances')) === 'Instances', `text=${JSON.stringify(await navText('adv-instances'))}`);
+    suite.log('4.5b EN nav: instructions item is "Instructions" (ADR 029 I-4)', (await navText('instructions')) === 'Instructions', `text=${JSON.stringify(await navText('instructions'))}`);
     const enAdvLabel = (await page.locator('.sidebar-label[data-i18n="nav.advanced"]').textContent() || '').trim();
     suite.log('4.6 EN nav: group label is "ADVANCED"', enAdvLabel === 'ADVANCED', `text=${JSON.stringify(enAdvLabel)}`);
     await H.screenshot(page, ws, '05-logged-in-en');
@@ -265,6 +268,52 @@ async function main() {
     suite.log('10.5 enabled: auth state unchanged (server still auth_enabled=true, value not flipped to disabled)',
       (await metricsAuthEnabled(page)) === true && (await setAuthText()) === 'Enabled',
       `auth_enabled=${JSON.stringify(await metricsAuthEnabled(page))} text=${JSON.stringify(await setAuthText())}`);
+
+    // ═══ SECTION 11: section headers match their nav items (Owner 2026-12-08) ═══
+    // The Runtimes defect: RU menu «Рантаймы» vs header "Runtime". Every
+    // section header must equal its nav label in both languages; switching
+    // happens without a reload and the choice must survive F5.
+    const headerPairs = [
+      ['models', 'models'], ['adv-runtimes', 'adv-runtimes'], ['pipelines', 'pipelines'],
+      ['commands', 'commands'], ['instructions', 'instructions'], ['logs', 'logs'],
+      ['history', 'history'], ['adv-instances', 'adv-instances'], ['resources', 'resources'],
+      ['adv-settings', 'adv-settings'],
+    ];
+    const headerScan = () => page.evaluate((pairs) => {
+      const out = {};
+      for (const [nav, view] of pairs) {
+        const navEl = document.querySelector(`.nav-item[data-view="${nav}"] span`);
+        const h1 = document.querySelector(`#view-${view} h1`);
+        out[nav] = { nav: navEl ? navEl.textContent.trim() : null, header: h1 ? h1.textContent.trim() : null };
+      }
+      return out;
+    }, headerPairs);
+    await page.evaluate(() => window.setLanguage('ru'));
+    await page.waitForTimeout(400);
+    const ruHeaders = await headerScan();
+    suite.log('11.1 RU: every section header equals its nav label (models…settings)',
+      headerPairs.every(([nav]) => ruHeaders[nav] && ruHeaders[nav].nav !== null && ruHeaders[nav].header === ruHeaders[nav].nav),
+      JSON.stringify(ruHeaders));
+    suite.log('11.2 RU runtimes: menu «Рантаймы» and section header «Рантаймы» agree',
+      ruHeaders['adv-runtimes'] && ruHeaders['adv-runtimes'].header === 'Рантаймы',
+      JSON.stringify(ruHeaders['adv-runtimes']));
+    await page.evaluate(() => window.setLanguage('en'));
+    await page.waitForTimeout(400);
+    const enHeaders = await headerScan();
+    suite.log('11.3 EN: every section header equals its nav label; runtimes header is "Runtimes"',
+      headerPairs.every(([nav]) => enHeaders[nav] && enHeaders[nav].nav !== null && enHeaders[nav].header === enHeaders[nav].nav) &&
+      enHeaders['adv-runtimes'] && enHeaders['adv-runtimes'].header === 'Runtimes',
+      JSON.stringify(enHeaders));
+    await page.evaluate(() => window.setLanguage('ru'));
+    await page.waitForTimeout(300);
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForTimeout(600);
+    const afterF5 = await page.evaluate(() => ({
+      lang: document.getElementById('set-lang').value,
+      runtimesHeader: (document.querySelector('#view-adv-runtimes h1') || {}).textContent.trim(),
+    }));
+    suite.log('11.4 language choice survives F5 (RU after reload)',
+      afterF5.lang === 'ru' && afterF5.runtimesHeader === 'Рантаймы', JSON.stringify(afterF5));
 
     // --- 10b: Authentication DISABLED (isolated second fixture server) ---
     const PORT2 = 19476;

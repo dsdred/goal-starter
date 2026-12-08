@@ -15,13 +15,14 @@ GoAl is a lightweight cross-platform manager for local AI runtimes and models. O
 7. [Models](#models)
 8. [Pipelines](#pipelines)
 9. [Saved Commands](#saved-commands)
-10. [Runtimes](#runtimes)
-11. [Logs](#logs)
-12. [Runtime Health](#runtime-health)
-13. [Security](#security)
-14. [Install as Service (Linux systemd)](#install-as-service-linux-systemd)
-15. [Install as Service (Windows)](#install-as-service-windows)
-16. [FAQ](#faq)
+10. [Instructions](#instructions)
+11. [Runtimes](#runtimes)
+12. [Logs](#logs)
+13. [Runtime Health](#runtime-health)
+14. [Security](#security)
+15. [Install as Service (Linux systemd)](#install-as-service-linux-systemd)
+16. [Install as Service (Windows)](#install-as-service-windows)
+17. [FAQ](#faq)
 
 ---
 
@@ -798,7 +799,7 @@ narrow screens it reflows into cards automatically.
 
 ### Creating a command
 
-1. Click **New command**.
+1. Click **Add**.
 2. Enter a **Name** (a display label you choose — it is not tied to the target's name).
 3. Pick the **Target type** — Model or Pipeline.
 4. Pick the **Target** from the list of existing models or pipelines.
@@ -851,6 +852,170 @@ Saved commands are stored in the repository file (`goal_repo.json`, schema v10) 
 timestamps. They are **not** part of the portable Configuration bundle: a portable export/import
 does not carry saved commands and does not remove the ones a machine already has. To move saved
 commands to another machine, use a full repository backup, not the portable bundle.
+
+---
+
+## Instructions
+
+An **instruction** is a declarative, versioned **block graph** (a *Definition*) that GoAl executes
+server-side on demand. An instruction can query the current instance and resource state, evaluate a
+condition, set a variable, and dispatch a **saved command** — so a repeatable scenario ("check the
+GPUs, then stop the model if it is busy") is stored once and run in one click.
+
+Execution is performed by the single ADR 029 engine inside the GoAl process. There is no separate
+runner, and an instruction never executes an arbitrary command line: lifecycle side effects happen
+**only** through the saved commands you have already created (see [Saved Commands](#saved-commands)).
+
+Open the **Instructions** page in the main sidebar, right after **Commands**. On wide screens it is
+a table; on narrow screens it reflows into compact cards automatically.
+
+> **The visual graph editor is not part of this release.** The management, run and result workflow
+> described here is complete, but the block editor itself (canvas, drag-and-drop, connections) is
+> the next stage, **I-5**. Creating an instruction therefore stores a **minimal safe template** —
+> `input → output`, with no side effects — which you can run immediately.
+
+### The list
+
+Each row starts with the **agent-visibility badge** («Visible» / «Hidden»), then the state of the
+instruction's **active run** — `—` while the instruction never ran, never an invented state — and
+then ONE instruction column carrying the **title** (primary), the **machine name** and the
+**description** (secondary lines), followed by the **block count**; the actions stay on the right.
+The **revision** is a technical property: it is not shown in the list or on compact cards, but in
+the edit form (read-only field), the run modal, the result record and the run history. The search
+box filters the loaded list by title, machine name or description; it is a client-side filter and
+sends no request per keystroke.
+
+The list reports five distinct states instead of faking one: **loading** (the first fetch is in
+flight), **empty** (no instructions yet), **populated**, **search empty** (nothing matched your
+query), and an explicit **load error** when the API cannot be reached — a failure never
+masquerades as an empty list, and a loading pass never masquerades as blank space. Refreshing the
+list (the **Refresh** icon button in the header, or re-opening the page) rebuilds only the rows,
+so text you typed into the search box survives. No per-row polling is started.
+
+Beside the section title a small **info button** toggles the localized section note through the
+application's single hint mechanism: hover, keyboard focus, click or tap show it; Escape or an
+outside click dismisses it; the floating note never shifts the page content. On compact cards a
+truncated description is a button: the same hint exposes the **full** text (mouse, keyboard and
+touch), without opening the editor, and a card without a description shows no hint at all.
+
+### Creating an instruction
+
+1. Click **Add**.
+2. Enter a **Machine name**: 3–64 characters — lowercase letters, digits, hyphen and underscore —
+   starting with a lowercase letter or digit. It must be **unique**, and the comparison is
+   **case-sensitive**.
+3. Enter a **Title** and an optional **Description**. These are the human-facing labels; the
+   machine name is the identifier and is never the main title in the list.
+4. Optionally tick **Visible to AI agents**. This affects **agent visibility only** — it grants
+   and withholds no execution right in either direction.
+5. Set **Timeout, seconds** (1–3600, default 30) and **Max steps** (1–256, default 128).
+6. Click **Create**.
+
+The **revision** is assigned by the server: a new instruction is revision 1, and it increases by one
+only when a saved change is *semantic*. You never type a revision, and the interface never
+increments one itself — it always shows what the server returned.
+
+A duplicate machine name, or a definition the server rejects, produces a localized error naming the
+actual cause, and nothing is partially written.
+
+### Editing an instruction
+
+Click **Edit** on a row. The form owns only the metadata above; the instruction's **inputs,
+outputs, blocks, edges and execution settings are preserved as they are**. Saving a metadata edit
+never rewrites the graph with an empty array and never drops an existing binding. Cancelling the
+form (**Cancel** or **Escape**) writes nothing at all.
+
+Saving is a **full semantic replacement**, so the revision increases only when the submitted
+definition actually differs from the stored one.
+
+### Copying an instruction
+
+Click **Copy** to duplicate an instruction. The form opens pre-filled with the machine name
+`<name>-copy`, the title **"Copy of {title}"** (RU: *"{title} (копия)"*), the same description and
+execution settings, and the **entire graph copied verbatim** — block IDs, edges and bindings stay
+consistent. **Agent visibility is reset to off** on a copy.
+
+Nothing is written until you confirm: cancelling the copy form leaves the store untouched. The
+saved copy receives a **new ID**, a **unique machine name** (rename it if `-copy` is taken) and
+**revision 1**. Run history and timestamps are **not** copied — a copy starts with no runs. There
+is no separate copy endpoint: a copy is an ordinary create.
+
+### Deleting an instruction
+
+Click **Delete** to open GoAl's styled confirmation dialog, which names the instruction. No
+browser-native `confirm()` is involved. Deleting removes **only the instruction**: related saved
+commands, models and pipelines are **not** touched, and there is **no cascade**. Runs already
+recorded keep their snapshot. Cancelling writes nothing; after a successful delete the list
+refreshes, and on an error the row stays with a localized message.
+
+### Running an instruction
+
+Click **Run** on a row. The run form is built from a **freshly fetched Definition**, so it always
+reflects the current input contract rather than a cached list snapshot. The modal names the
+instruction and shows its machine name and the revision being run.
+
+- Every input is marked **required** or **optional**, receives the control matching its declared
+  type (`string`, `number`, `boolean`, `json`), and shows its default when it has one.
+- An optional input is sent only once you tick **Provide a value**; until then the server applies
+  its own default. This keeps the difference between *absent*, *empty string*, *`false`*, *`0`* and
+  *null* intact.
+- A **required** input left without a value is refused by the server (`missing_input`) **even when
+  it has a default** — the existence of a default never makes a required input optional.
+- Values you do provide override the defaults, including `false` and `0`, which are never lost.
+- A `json` input is checked in the browser before it is sent, so malformed JSON is reported
+  immediately and **no run is admitted**. This is a convenience only: the server re-validates every
+  input, and the client-side check never replaces it.
+
+Clicking **Run** submits once. The button is protected against double submission, and reloading the
+page never re-runs an instruction.
+
+Two refusals can come back from the server, each reported with its actual cause:
+
+- **`run_in_flight`** — the instruction already has an active run. The state of the **existing** run
+  is shown instead of starting a second one. **No automatic retry is performed.**
+- **`run_limit_reached`** — the global cap of **8 concurrent runs** across all instructions is
+  reached. This is a clear error, not a queue.
+
+### Run status and cancellation
+
+The receipt returned when a run is admitted only says the run was **accepted**. The state you are
+shown always comes from the run record, never from the act of sending — **accepted ≠ completed**.
+
+A run is exactly one of five states: **running**, **succeeded**, **failed**, **cancelled**,
+**timeout**. The interface invents no other state and never simulates percentage progress. While a
+run is active its status is polled at a bounded cadence with no overlapping requests; polling stops
+at a terminal state, when you close the modal, and when you navigate away, so no timer survives the
+screen. Returning to the page restores state from the backend, not from memory.
+
+Click **Cancel run** to request cancellation. Cancellation is **cooperative**: the request is sent,
+and the modal then shows the state the record actually reaches. A command already dispatched to a
+model or pipeline **cannot be recalled** — GoAl promises no rollback and performs none.
+
+### Run results
+
+Open a result from the run itself, or click **Runs** on a row to see that instruction's active and
+recent runs. A result shows the instruction's title and machine name, the **revision**, the **run
+ID**, the actual terminal state, the start and finish times, the duration when both are known, the
+structured result, the bounded error when the run failed, and the **per-block** outcomes.
+
+A block is reported as **succeeded**, **failed** or **skipped**; *skipped* means its predecessors did
+not activate it, so it produced no output and no fictitious result. A block is never shown as
+running inside a finished run, and a missing result is reported as *no result* rather than as an
+error unless the backend says the run failed. Result text is rendered as **escaped text**:
+user-supplied titles and descriptions can never inject HTML or run script, long lines wrap, and the
+layout stays bounded. The result can be copied to the clipboard.
+
+The history is **bounded and volatile**: up to **50 completed runs** and **24 hours**, held **in
+memory only** and cleared when GoAl restarts. Active runs are never evicted. Do not treat run
+history as a durable record.
+
+### Storage and portability
+
+Instructions are stored in the repository file (`goal_repo.json`, schema v10) by stable ID with
+their revision and timestamps. They are **not** part of the portable Configuration bundle: a
+portable export/import carries runtimes, models and pipelines only, and neither adds nor removes
+instructions on the target machine. To move instructions to another machine, use a full repository
+backup.
 
 ---
 

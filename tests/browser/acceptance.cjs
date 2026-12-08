@@ -166,7 +166,7 @@ async function main() {
       });
       return { count: items.length, items: results };
     });
-    suite.log('C.1 Sidebar: 9 nav items found (ADR 028 I-5 commands item)', sidebarGeom.count === 9, `count=${sidebarGeom.count}`);
+    suite.log('C.1 Sidebar: 10 nav items found (incl. I-4 instructions item)', sidebarGeom.count === 10, `count=${sidebarGeom.count}`);
     sidebarGeom.items.forEach((it, i) => {
       suite.log(`C.${i + 2} Sidebar "${it.label}": stroke-based icon (fill=none, stroke=currentColor, 24x24, sw=1.6)`,
         it.ok, it.ok ? `size=${it.w}x${it.h}` : it.issues.join(','));

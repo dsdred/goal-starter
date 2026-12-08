@@ -82,7 +82,7 @@ async function main() {
     });
     suite.log('A.1 Commands nav button present + active in the main nav group', navInfo.navPresent && navInfo.navActive, JSON.stringify(navInfo));
     suite.log('A.2 Commands view active on navigate', navInfo.viewActive, `title=${JSON.stringify(navInfo.title)}`);
-    suite.log('A.3 "New command" button present', navInfo.newBtnPresent);
+    suite.log('A.3 "Add" button present', navInfo.newBtnPresent);
     suite.log('A.4 Empty state visible (no commands yet)', navInfo.emptyVisible);
     suite.log('A.5 D-13 permanent banner removed from the Commands view (notice relocated to the portable export UI)',
       navInfo.noticeText === null, `notice=${JSON.stringify(navInfo.noticeText)}`);
@@ -643,6 +643,131 @@ async function main() {
     suite.log('I.1 Portable export carries no commands key (bundle format unchanged)',
       bundle.commands === undefined && Array.isArray(bundle.runtimes) && Array.isArray(bundle.models) && Array.isArray(bundle.pipelines),
       `keys=${JSON.stringify(Object.keys(bundle))}`);
+
+    // ═══ Q. UI consistency (I-4 Owner 2026-12-08) ═══
+    // Q.1 status left of the name in the table, actions right;
+    // Q.2 compact: badge before the title, actions right;
+    // Q.3 truncation-conditional canonical hint (long name yes, short no);
+    // Q.4 the create button is the same shared component as the Models reference.
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await page.evaluate(() => window.navigate('commands'));
+    await page.waitForTimeout(500);
+    const qTable = await page.evaluate(() => {
+      const row = document.querySelector('#commands-body tr');
+      if (!row) return null;
+      const badge = row.querySelector('.cmd-status .status-badge');
+      const name = row.querySelector('.cmd-name');
+      const actions = row.querySelector('.actions-cell');
+      return {
+        badgeLeftOfName: !!badge && badge.getBoundingClientRect().left < name.getBoundingClientRect().left,
+        actionsRight: actions.getBoundingClientRect().left > name.getBoundingClientRect().right,
+      };
+    });
+    await page.setViewportSize({ width: 375, height: 800 });
+    await page.waitForTimeout(500);
+    const qCompact = await page.evaluate(() => {
+      const row = document.querySelector('#commands-compact .compact-row');
+      if (!row) return null;
+      const badge = row.querySelector('.compact-l1 .status-badge');
+      const title = row.querySelector('.compact-l1 .compact-title');
+      const actions = row.querySelector('.compact-actions');
+      return {
+        badgeBeforeTitle: !!badge && !!title && badge.getBoundingClientRect().left < title.getBoundingClientRect().left,
+        actionsRight: actions.getBoundingClientRect().left > title.getBoundingClientRect().right,
+      };
+    });
+    // The truncation check runs at COMPACT width: in TABLE mode the shared
+    // max-content contract never squeezes a column, so a fitting name shows no
+    // hint by contract. With the long name present the adaptive sweep must
+    // stay overflow-free, keep exactly one representation and keep the action
+    // column inside the table bounds.
+    await page.setViewportSize({ width: 375, height: 800 });
+    await page.waitForTimeout(400);
+    const longCmd = await api('POST', '/api/v1/commands', {
+      name: 'ui-consistency-long-command-name-with-a-very-long-suffix',
+      target_type: 'model', action: 'stop', target_id: m1Id,
+    });
+    const longCmdId = longCmd.data && longCmd.data.id;
+    await page.evaluate(() => window.loadCommands());
+    await page.waitForTimeout(600);
+    const qSweep = {};
+    for (const w of [500, 768, 1024, 1920]) {
+      await page.setViewportSize({ width: w, height: 900 });
+      await page.waitForTimeout(400);
+      qSweep[w] = await page.evaluate(() => {
+        const doc = document.documentElement;
+        const wrap = document.getElementById('commands-table-wrap');
+        const compact = document.getElementById('commands-compact');
+        const tableFit = wrap.classList.contains('fit-table');
+        const cards = compact.classList.contains('visible');
+        let actionsInside = null;
+        if (tableFit) {
+          const wr = wrap.getBoundingClientRect();
+          actionsInside = Array.from(wrap.querySelectorAll('tbody tr .actions-cell'))
+            .every((td) => td.getBoundingClientRect().right <= wr.right + 1);
+        }
+        return { overflow: doc.scrollWidth - doc.clientWidth, tableFit, cards, actionsInside };
+      });
+    }
+    // Hint contract in COMPACT mode at 500 px: the long title is clipped
+    // there (a fitting title shows no hint, a clipped one does). At 768 the
+    // long title already fits, so the contrast would be unobservable.
+    await page.setViewportSize({ width: 500, height: 900 });
+    await page.waitForTimeout(400);
+    const qTrunc = await page.evaluate(() => {
+      const rows = Array.from(document.querySelectorAll('#commands-compact .compact-row'));
+      const map = rows.map((r) => {
+        const t = r.querySelector('.compact-title');
+        return t ? {
+          name: t.textContent.slice(0, 24),
+          clipped: t.scrollWidth > t.clientWidth + 1,
+          hint: t.getAttribute('data-tooltip') !== null,
+          nativeTitle: t.hasAttribute('title'),
+        } : null;
+      }).filter(Boolean);
+      const long = map.find((m) => m.name.includes('ui-consistency-long')) || null;
+      return {
+        map,
+        long,
+        allConsistent: map.length > 0 && map.every((m) => m.clipped === m.hint && !m.nativeTitle),
+        hasFittingWithoutHint: map.some((m) => !m.clipped && !m.hint),
+      };
+    });
+    await page.locator('#commands-compact .compact-row .compact-title[data-tooltip]').first().hover();
+    const qHover = await page.waitForFunction(() => document.getElementById('goaltip').classList.contains('visible'),
+      null, { timeout: 3000, polling: 100 }).then(() => true, () => false);
+    await page.keyboard.press('Escape');
+    const qEsc = await page.evaluate(() => !document.getElementById('goaltip').classList.contains('visible'));
+    if (longCmdId) await api('DELETE', `/api/v1/commands/${longCmdId}`).catch(() => {});
+    await page.evaluate(() => window.loadCommands());
+    await page.waitForTimeout(400);
+    const qBtnProbe = (sel) => page.evaluate((s) => {
+      const btn = document.querySelector(s + ' .view-header .btn-primary');
+      if (!btn) return null;
+      const cs = getComputedStyle(btn);
+      const r = btn.getBoundingClientRect();
+      return { h: Math.round(r.height * 10) / 10, font: cs.fontSize, pad: cs.padding, radius: cs.borderRadius, bg: cs.backgroundColor, text: btn.textContent.trim() };
+    }, sel);
+    await page.evaluate(() => window.navigate('models'));
+    await page.waitForTimeout(400);
+    const qModels = await qBtnProbe('#view-models');
+    await page.evaluate(() => window.navigate('commands'));
+    await page.waitForTimeout(400);
+    const qCmds = await qBtnProbe('#view-commands');
+    suite.log('Q.1 Commands table: status left of the name, actions right',
+      !!qTable && qTable.badgeLeftOfName && qTable.actionsRight, JSON.stringify(qTable));
+    suite.log('Q.2 Commands compact: status badge before the title, actions right',
+      !!qCompact && qCompact.badgeBeforeTitle && qCompact.actionsRight, JSON.stringify(qCompact));
+    suite.log('Q.3 Clipped compact name exposes the full text via the canonical hint; a fitting name shows none; long name keeps the adaptive contract',
+      !!qTrunc.long && qTrunc.long.clipped && qTrunc.long.hint && qTrunc.allConsistent && qTrunc.hasFittingWithoutHint &&
+      qHover && qEsc &&
+      [500, 768, 1024, 1920].every((w) => qSweep[w] && qSweep[w].overflow <= 1 &&
+        (qSweep[w].tableFit !== qSweep[w].cards) && (qSweep[w].actionsInside !== false)),
+      JSON.stringify({ qTrunc, qSweep, qHover, qEsc }));
+    suite.log('Q.4 "Add" button: same shared component as Models (geometry, font, padding, radius, color, identical localized label)',
+      !!qModels && !!qCmds && qModels.h === qCmds.h && qModels.font === qCmds.font && qModels.pad === qCmds.pad &&
+      qModels.radius === qCmds.radius && qModels.bg === qCmds.bg && qModels.text === qCmds.text && qModels.text.length > 0,
+      JSON.stringify({ qModels, qCmds }));
 
     // ═══ J. i18n hard rule + console / server health ═══
     const missing = await page.evaluate(() => Object.keys(window.i18nMissing || {}));

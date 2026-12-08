@@ -188,17 +188,23 @@ async function main() {
       if (el) el.click();
       return !!el;
     });
+    // Owner clarification 2026-12-08 (I-4 final visual pass): opening a modal
+    // closes background tooltips INCLUDING the hint latched by the click that
+    // opened it, and deferred background activations are cancelled. The
+    // click-toggle itself keeps working for ordinary non-modal triggers
+    // (proven by 4.6/4.7 below).
     await domClickCopy();
     await page.waitForTimeout(200);
-    const toggled = (await focusProbe()).tip;
+    const onModalOpen = (await focusProbe()).tip;
     await page.evaluate(() => window.closeWizard());
     await page.waitForTimeout(300);
     await domClickCopy();
     await page.waitForTimeout(200);
-    const toggledOff = (await focusProbe()).tip;
+    const secondOnModalOpen = (await focusProbe()).tip;
     await page.evaluate(() => window.closeWizard());
     await page.waitForTimeout(300);
-    suite.log('1.10 click toggles the tooltip on and off', toggled && !toggledOff, `on=${toggled} off=${!toggledOff}`);
+    suite.log('1.10 opening a modal closes the trigger tooltip (no background hint survives the overlay)',
+      !onModalOpen && !secondOnModalOpen, `first=${onModalOpen} second=${secondOnModalOpen}`);
     await H.screenshot(page, ws, '01-info-button-tooltip');
 
     // ═══ SECTION 2: toast live regions ═══

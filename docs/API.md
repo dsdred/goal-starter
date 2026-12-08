@@ -865,7 +865,7 @@ The existing direct endpoint `POST /api/v1/commands/execute` (Stage 1) is **unch
 
 ## Instructions & Runs (ADR 029, backend I-3)
 
-An **Instruction** is a declarative, versioned block-graph Definition (schema v10 `instructions` collection) executed server-side by the single ADR 029 Engine on demand. This slice delivers the **backend only**: no UI, no Visual Editor, no MCP endpoint, no scoped tokens. Lifecycle side effects happen **only** through the existing Commands surface (`CommandService` delegation — accepted ≠ completed; there is no second lifecycle path).
+An **Instruction** is a declarative, versioned block-graph Definition (schema v10 `instructions` collection) executed server-side by the single ADR 029 Engine on demand. The **I-3** slice that introduced this API delivered the **backend only**; the management / run / result **UI** landed afterwards in **I-4** (see the [User Guide](USER_GUIDE.md#instructions)) and leaves the contract below **unchanged** — no endpoint, field or semantic was added or altered for it. Still absent: the **Visual Editor** (I-5), any MCP endpoint and any scoped token. Lifecycle side effects happen **only** through the existing Commands surface (`CommandService` delegation — accepted ≠ completed; there is no second lifecycle path).
 
 | Method | Path | Auth | CSRF | Description |
 |--------|------|------|------|-------------|

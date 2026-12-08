@@ -20,6 +20,9 @@
     --radius: 10px;
     --radius-sm: 6px;
     --sidebar-w: 240px;
+    --scrollbar-thumb: #34375c;
+    --scrollbar-thumb-hover: #454a7a;
+    --scrollbar-track: transparent;
     --log-stdout: #4ade80;
     --log-stderr: #f87171;
     --log-system: #60a5fa;
@@ -45,6 +48,8 @@
     --info: #2980b9;
     --orphan: #8e44ad;
     --border: #dcdfe6;
+    --scrollbar-thumb: #c7cbd6;
+    --scrollbar-thumb-hover: #a8aec0;
     --shadow: 0 4px 24px rgba(0, 0, 0, 0.08);
     --log-stdout: #1a7a3a;
     --log-stderr: #c0392b;
@@ -66,6 +71,30 @@ body {
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
 code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-input); padding: 2px 5px; border-radius: 4px; }
+
+/* Themed scrollbar (I-4): ONE definition shared by every scroll host in the
+   app — sidebar, modals, result panels, tables, text fields, logs. No
+   per-container implementations; the --scrollbar-* theme variables (dark and
+   light) carry the colors. Both engines are styled: the standard properties
+   for Firefox and the WebKit pseudo-elements for Chromium. The Owner's final
+   visual pass: 4–5 px bars in both axes, no increment/decrement arrows,
+   rounded thumb, transparent track, higher hover contrast. The scrollbar
+   itself is never removed, so mouse-wheel and keyboard scrolling stay
+   intact. */
+/* Firefox (no ::-webkit-scrollbar support) gets the standard properties
+   through the guard; in Chromium the standard properties must NEVER apply —
+   scrollbar-color is inherited, and once it is set Chromium drops the
+   pseudo-element dimensions (measured: a 15 px default bar instead of 5). */
+@supports not selector(::-webkit-scrollbar) {
+    html { scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track); }
+    .sidebar-body { scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track); }
+}
+::-webkit-scrollbar { width: 5px; height: 5px; }
+::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+::-webkit-scrollbar-track { background: var(--scrollbar-track); }
+::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-thumb-hover); }
+::-webkit-scrollbar-corner { background: transparent; }
 
 /* Buttons */
 .btn {
@@ -132,6 +161,18 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
 .modal-close { background: none; border: none; color: var(--text-muted); font-size: 1.5rem; cursor: pointer; line-height: 1; }
 .modal-close:hover { color: var(--text-primary); }
 .modal-actions { display: flex; gap: 8px; margin-top: 1.5rem; justify-content: flex-end; }
+/* Shared modal shell (I-4 Owner 2.7): when the dialog is height-bounded the
+   header and the action bar stay visible and only the .modal-body region
+   scrolls, so the buttons remain reachable at small window heights. The
+   pattern is reused by every modal that opts in via .has-scroll-body;
+   legacy modals keep their existing whole-box scroll behavior. */
+.modal-box.has-scroll-body { display: flex; flex-direction: column; overflow: hidden; }
+.modal-box.has-scroll-body > .modal-header { flex: 0 0 auto; }
+.modal-box.has-scroll-body > form { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+.modal-box.has-scroll-body > .modal-body,
+.modal-box.has-scroll-body > form > .modal-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.modal-box.has-scroll-body > .modal-actions,
+.modal-box.has-scroll-body > form > .modal-actions { flex: 0 0 auto; margin-top: 1rem; }
 .confirm-text { color: var(--text-secondary); margin: 1rem 0; }
 
 /* Toast */
@@ -166,7 +207,7 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
 
 /* Logo */
 .logo { display: flex; align-items: center; gap: 10px; margin-bottom: 0.5rem; }
-.sidebar-logo { display: flex; align-items: center; gap: 8px; padding: 1rem 1.2rem; }
+.sidebar-logo { display: flex; align-items: center; gap: 8px; padding: 1rem 1.2rem; flex: 0 0 auto; }
 /* Owner-approved brand mark: theme-aware logo variant swap, aspect ratio preserved */
 .brand-logo { display: none; height: 34px; width: auto; flex-shrink: 0; }
 .brand-logo-dark { display: block; }
@@ -185,7 +226,13 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
 .sidebar {
     width: var(--sidebar-w); background: var(--bg-secondary); border-right: 1px solid var(--border);
     display: flex; flex-direction: column; position: fixed; top: 0; left: 0; bottom: 0;
-    overflow-y: auto; z-index: 100;
+    overflow: hidden; z-index: 100;
+}
+/* I-4: the column itself never scrolls. `overflow: hidden` here is not a way of
+   hiding menu items — .sidebar-body below still scrolls, so every item stays
+   reachable at any window height while the logo and the footer stay pinned. */
+.sidebar-body {
+    flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden;
 }
 .sidebar-nav { padding: 0.5rem 0.6rem; }
 .nav-item {
@@ -200,7 +247,7 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
 .nav-icon { width: 18px; height: 18px; flex-shrink: 0; }
 .sidebar-divider { height: 1px; background: var(--border); margin: 0.5rem 1rem; }
 .sidebar-label { font-size: 0.7rem; font-weight: 600; color: var(--text-muted); letter-spacing: 0.08em; padding: 0.4rem 1.2rem; }
-.sidebar-footer { margin-top: auto; padding: 0.8rem 1rem; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
+.sidebar-footer { flex: 0 0 auto; padding: 0.8rem 1rem; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
 .sidebar-footer-controls { display: flex; gap: 6px; }
 .mini-select {
     padding: 4px 6px; border: 1px solid var(--border); border-radius: 4px;
@@ -225,6 +272,13 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
 .view.active { display: block; }
 .view-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 1.5rem; }
 .view-header h1 { font-size: 1.5rem; font-weight: 600; }
+/* View-header actions (I-4 Owner 2.3): the action group hugs the right edge
+   as one unit (refresh icon + primary button), so the title can never push
+   an action into the middle of the header. */
+.view-header-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.view-header-actions .icon-btn { width: 36px; height: 36px; color: var(--text-muted); }
+.view-header-actions .icon-btn:hover { background: var(--bg-input); color: var(--text-primary); }
+.view-header-actions .icon-btn svg { width: 20px; height: 20px; }
 
 /* Filter bar */
 .filter-bar {
@@ -696,7 +750,12 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
     visibility: hidden; pointer-events: none;
 }
 .table-fit.fit-table { position: static; visibility: visible; height: auto; }
-#runtimes-compact.visible, #instances-compact.visible, #history-compact.visible, #commands-compact.visible { display: flex; }
+/* One rule for every list view. The I-4 defect: the visible-display rule was
+   an id list that omitted #instructions-compact, so at narrow widths the
+   table hid itself (no .fit-table) while the cards stayed display:none —
+   the Instructions list disappeared entirely. The shared class contract
+   replaces the id list. */
+.compact-list.visible { display: flex; }
 
 /* Empty state */
 .empty-state { text-align: center; padding: 2rem 1rem; color: var(--text-muted); }
@@ -1032,3 +1091,104 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
     .res-metric { font-size: 1.4rem; }
     .res-sampled { margin-left: 0; }
 }
+
+/* ─── Instructions (ADR 029 I-4) ─────────────────────────────────────────────
+   Run-state badges reuse the shared .status-badge; the new variants map the
+   execution-record states that had no class yet. The agent badge marks
+   discoverability ONLY and is never styled as an execution state. */
+.status-badge.succeeded { background: rgba(46, 204, 113, 0.15); color: var(--success); }
+.status-badge.cancelled { background: rgba(154, 154, 180, 0.12); color: var(--text-muted); }
+.status-badge.timeout { background: rgba(243, 156, 18, 0.15); color: var(--warning); }
+.status-badge.agent-on { background: var(--accent-subtle); color: var(--accent); }
+.status-badge.agent-off { background: rgba(154, 154, 180, 0.12); color: var(--text-muted); }
+
+/* Title/description stack inside the instruction table cell; it reuses the
+   .cmd-name column so the TABLE-iff-fits measurement contract is unchanged. */
+.ins-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ins-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ins-desc { color: var(--text-muted); font-size: 0.78rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Required/optional markers and the provide toggle of the run-input form. */
+.ins-input-group label { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* Each hint under an input control is its own line: consecutive inline
+   <small> hints ran together with no gap ("По умолчанию: 0Required number…"). */
+.ins-input-group small.hint-text { display: block; margin-top: 2px; }
+
+/* Compact-card description (I-4 UI consistency): a truncated description stays
+   visually compact but becomes a truncation-conditional hint trigger riding the
+   SINGLE canonical #goaltip system (mouse, keyboard focus, tap); a description
+   that fits or is empty shows no hint and no interactive affordance. */
+.compact-l3.ins-desc-full {
+    display: block; width: 100%; font-family: inherit;
+    font-size: 0.72rem; line-height: 1.4; margin-top: 1px; opacity: 0.8;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* Truncation-conditional hint triggers (Commands + Instructions, all four
+   surfaces): cursor and focus ring only while the text is actually clipped;
+   the typography of each surface stays its own. */
+.trunc-candidate[data-tooltip] { cursor: pointer; }
+.trunc-candidate:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 3px; }
+.cmd-name .trunc-candidate { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.ins-req { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.03em; color: var(--warning); }
+.ins-req.ins-opt { color: var(--text-muted); }
+.ins-provide { margin: 2px 0 6px; }
+
+/* Run-result modal: meta rows, step list and JSON surfaces. The <pre> wraps
+   long lines (no horizontal scrolling) and is height-bounded. */
+.ins-result-meta { display: flex; flex-direction: column; gap: 6px; margin-bottom: 0.75rem; }
+.ins-meta-row { display: flex; gap: 10px; align-items: baseline; }
+.ins-meta-label { color: var(--text-muted); font-size: 0.8rem; min-width: 130px; flex-shrink: 0; }
+.ins-meta-value { min-width: 0; overflow-wrap: anywhere; }
+.ins-run-id { font-family: var(--font-mono); font-size: 0.8rem; overflow-wrap: anywhere; }
+.ins-section-h { font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); margin: 0.9rem 0 0.4rem; }
+.ins-steps { display: flex; flex-direction: column; gap: 4px; }
+.ins-step { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 4px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.ins-step-id { font-weight: 600; font-size: 0.82rem; overflow-wrap: anywhere; }
+.ins-step-type { color: var(--text-muted); font-size: 0.75rem; }
+.ins-step-error { color: var(--danger); font-size: 0.78rem; overflow-wrap: anywhere; }
+.ins-json { background: rgba(154, 154, 180, 0.07); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px; font-size: 0.78rem; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow-y: auto; }
+.ins-error { color: var(--danger); }
+
+/* Runs list (active + recent) inside the runs modal: every row is a button
+   opening the run result; text never overflows the row. */
+.ins-runs { display: flex; flex-direction: column; gap: 4px; }
+.ins-run-row { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; background: none; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 6px 10px; color: inherit; cursor: pointer; font-family: inherit; font-size: 0.85rem; }
+.ins-run-row:hover { border-color: var(--accent); }
+.ins-run-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+.ins-run-rev { color: var(--text-muted); font-size: 0.75rem; flex-shrink: 0; }
+.ins-run-time { color: var(--text-muted); font-size: 0.75rem; flex-shrink: 0; }
+
+/* Instructions table geometry (I-4 Owner 2.4): the title (+description) is
+   the primary visual element and gets the widest column; the machine name is
+   a secondary identifier (muted, mono, narrower); Blocks/Revision/Agent/Run
+   stay compact nowrap; actions are right-aligned by the shared .actions-cell
+   contract. Compact mode at narrow widths is the shared .compact-list rule. */
+/* Owner-approved instructions table (2026-12-08): the merged instruction
+   column (title / machine name / description) takes the maximum available
+   width; the machine name stays a visible secondary line so the programmatic
+   identifier remains readable. */
+#instructions-table-wrap td.ins-col { width: 100%; min-width: 260px; }
+.ins-machine { font-family: var(--font-mono); font-size: 0.75rem; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Instructions form fields (I-4 Owner 2.8): the description textarea uses the
+   ordinary interface font (the shared .form-group textarea rule forces mono),
+   and a .form-group label carrying .filter-switch must restate inline-flex —
+   the block-label rule outranks .filter-switch by specificity, which had
+   collapsed the gap between the switch and its caption. Semantics of
+   agent_visible are untouched; only presentation changes. */
+#instruction-form textarea[name="description"] { font-family: var(--font); font-size: 0.9rem; }
+.form-group label.filter-switch { display: inline-flex; align-items: center; gap: 10px; }
+/* The switch label is now inline-flex, so its sibling hint would flow onto the
+   same line with no gap; keep the hint on its own line under the switch. */
+.form-group label.filter-switch + small.hint-text { display: block; margin-top: 2px; }
+
+/* Section help trigger (I-4 final visual pass): a neutral 16–18 px circle-i
+   button beside the section title. It rides the SINGLE canonical tooltip
+   system (#goaltip via data-tooltip): hover/focus shows the localized note,
+   click/tap toggles it, Escape and outside-click dismiss, and the floating
+   tip never shifts page content. No second popover system exists. */
+.view-header-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ins-help-btn { width: 18px; height: 18px; flex-shrink: 0; }
+.ins-help-btn svg { width: 16px; height: 16px; }

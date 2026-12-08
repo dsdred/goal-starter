@@ -239,6 +239,10 @@
                 <img class="brand-logo brand-logo-dark" src="/static/brand/goal-logo-dark.svg" alt="GoAl">
                 <img class="brand-logo brand-logo-light" src="/static/brand/goal-logo-light.svg" alt="GoAl">
             </div>
+            <!-- I-4: the navigation region is the sidebar's only scroll host. The
+                 logo above and the theme/language footer below sit outside it, so
+                 they stay pinned while only the menu scrolls. -->
+            <div class="sidebar-body">
             <nav class="sidebar-nav">
                 <button class="nav-item active" data-view="models" onclick="navigate('models')">
                     <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
@@ -255,6 +259,10 @@
                 <button class="nav-item" data-view="commands" onclick="navigate('commands')">
                     <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l6-5-6-5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
                     <span data-i18n="nav.commands">Команды</span>
+                </button>
+                <button class="nav-item" data-view="instructions" onclick="navigate('instructions')">
+                    <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+                    <span data-i18n="nav.instructions">Инструкции</span>
                 </button>
             </nav>
             <div class="sidebar-divider"></div>
@@ -281,6 +289,7 @@
                     <span data-i18n="nav.settings">Настройки</span>
                 </button>
             </nav>
+            </div>
             <div class="sidebar-footer">
                 <div class="sidebar-footer-controls">
                     <select id="set-theme" class="mini-select" onchange="setTheme(this.value)" title="">
@@ -379,7 +388,7 @@
             <!-- View: Instance History -->
             <section class="view" id="view-history">
                 <div class="view-header">
-                    <h1 data-i18n="history.title">История экземпляров</h1>
+                    <h1 data-i18n="history.title">История запусков</h1>
                 </div>
                 <div class="filter-bar">
                     <select id="hf-state" onchange="renderHistory()">
@@ -416,7 +425,7 @@
             <!-- View: Advanced - Runtimes -->
             <section class="view" id="view-adv-runtimes">
                 <div class="view-header">
-                    <h1 data-i18n="runtimes.title">Runtime</h1>
+                    <h1 data-i18n="runtimes.title">Рантаймы</h1>
                     <button class="btn btn-primary" onclick="showCreateRuntimeModal()" data-i18n="runtimes.add">Добавить</button>
                 </div>
                 <div class="empty-state" id="runtimes-empty" style="display:none;">
@@ -477,7 +486,7 @@
             <section class="view" id="view-commands">
                 <div class="view-header">
                     <h1 data-i18n="commands.title">Команды</h1>
-                    <button class="btn btn-primary btn-sm" onclick="openCommandModal()" data-i18n="commands.new">Новая команда</button>
+                    <button class="btn btn-primary" onclick="openCommandModal()" data-i18n="commands.new">Добавить</button>
                 </div>
                 <div class="empty-state" id="commands-empty" style="display:none;">
                     <p data-i18n="commands.empty">Сохранённых команд нет.</p>
@@ -486,13 +495,60 @@
                 <div class="table-fit" id="commands-table-wrap">
                     <table class="data-table">
                         <thead><tr>
+                            <th data-i18n="commands.col.status">Статус</th>
                             <th data-i18n="commands.col.name">Имя</th>
                             <th data-i18n="commands.col.target">Цель</th>
                             <th data-i18n="commands.col.action">Действие</th>
-                            <th data-i18n="commands.col.status">Статус</th>
                             <th></th>
                         </tr></thead>
                         <tbody id="commands-body"></tbody>
+                    </table>
+                </div>
+            </section>
+
+            <!-- View: Instructions (ADR 029 I-4) -->
+            <section class="view" id="view-instructions">
+                <div class="view-header">
+                    <div class="view-header-title">
+                        <h1 data-i18n="instructions.title">Инструкции</h1>
+                        <button type="button" class="icon-btn ctx-info ins-help-btn" data-i18n-tooltip="instructions.help_note" data-i18n-aria="instructions.help_note" aria-label="Инструкция — исполняемый сценарий из блоков: её можно создать, отредактировать метаданные, запустить с входными параметрами, посмотреть результат и состояние каждого блока, отменить запуск или открыть историю запусков."><svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg></button>
+                    </div>
+                    <div class="view-header-actions">
+                        <button type="button" class="icon-btn" onclick="loadInstructions()" data-i18n-tooltip="instructions.refresh" data-i18n-aria="instructions.refresh" aria-label="Обновить"><svg viewBox="0 0 24 24"><path d="M17.65 6.35A7.96 7.96 0 0012 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0112 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg></button>
+                        <button class="btn btn-primary" onclick="openInstructionModal()" data-i18n="instructions.new">Добавить</button>
+                    </div>
+                </div>
+                <div class="filter-bar">
+                    <input type="text" id="if-search" data-i18n-placeholder="instructions.filter_placeholder" oninput="renderInstructions()">
+                </div>
+                <div class="empty-state" id="instructions-loading" style="display:none;">
+                    <p data-i18n="instructions.loading">Загрузка инструкций…</p>
+                </div>
+                <div class="empty-state" id="instructions-error" style="display:none;">
+                    <p data-i18n="instructions.load_error">Не удалось загрузить инструкции</p>
+                    <p class="empty-state-desc" data-i18n="instructions.load_error_hint">Проверьте соединение с GoAl и повторите</p>
+                    <button class="btn btn-ghost btn-sm" onclick="loadInstructions()" data-i18n="instructions.refresh">Обновить</button>
+                </div>
+                <div class="empty-state" id="instructions-empty" style="display:none;">
+                    <p data-i18n="instructions.empty">Инструкций пока нет</p>
+                    <p class="empty-state-desc" data-i18n="instructions.empty_desc">Создайте инструкцию, чтобы связать проверки и команды в повторяемый сценарий.</p>
+                    <button class="btn btn-primary" onclick="openInstructionModal()" data-i18n="instructions.create_first">Создать инструкцию</button>
+                </div>
+                <div class="empty-state" id="instructions-search-empty" style="display:none;">
+                    <p data-i18n="instructions.search_empty">Ничего не найдено</p>
+                    <p class="empty-state-desc" data-i18n="instructions.search_empty_hint">Измените запрос или очистите поиск</p>
+                </div>
+                <div id="instructions-compact" class="compact-list"></div>
+                <div class="table-fit" id="instructions-table-wrap">
+                    <table class="data-table">
+                        <thead><tr>
+                            <th data-i18n="instructions.col.agent">Агент</th>
+                            <th data-i18n="instructions.col.run">Запуск</th>
+                            <th data-i18n="instructions.col.instruction">Инструкция</th>
+                            <th data-i18n="instructions.col.blocks">Блоки</th>
+                            <th></th>
+                        </tr></thead>
+                        <tbody id="instructions-body"></tbody>
                     </table>
                 </div>
             </section>
@@ -635,6 +691,64 @@
                 </select></div>
                 <div class="modal-actions"><button type="submit" class="btn btn-primary" id="command-submit-btn" data-i18n="commands.btn.create">Создать</button><button type="button" class="btn btn-ghost" onclick="closeModal('command-modal')" data-i18n="common.cancel">Отмена</button></div>
             </form>
+        </div>
+    </div>
+
+    <!-- Instruction Modal (create + edit, ADR 029 I-4). The shared
+         .has-scroll-body modal shell keeps the header and the action bar
+         visible at small window heights; only .modal-body scrolls. -->
+    <div id="instruction-modal" class="modal-overlay" style="display:none;">
+        <div class="modal-box has-scroll-body">
+            <div class="modal-header"><h2 id="instruction-modal-title" data-i18n="instructions.create.title">Новая инструкция</h2><button class="modal-close" onclick="closeModal('instruction-modal')">&times;</button></div>
+            <form id="instruction-form" onsubmit="return handleInstructionSubmit(event)">
+                <input type="hidden" name="id">
+                <div class="modal-body">
+                <div class="form-group"><label data-i18n="instructions.field.name">Машинное имя *</label><input type="text" name="name" required autocomplete="off" spellcheck="false"><small class="hint-text" data-i18n="instructions.field.name_hint">3–64 символа: строчные буквы, цифры, дефис, подчёркивание; первая — строчная буква или цифра. Уникально, регистрозависимо.</small></div>
+                <div class="form-group"><label data-i18n="instructions.field.title">Название *</label><input type="text" name="title" required maxlength="128"></div>
+                <div class="form-group"><label data-i18n="instructions.field.description">Описание</label><textarea name="description" rows="3" maxlength="2048"></textarea></div>
+                <div class="form-group"><label class="filter-switch"><span class="toggle-switch"><input type="checkbox" name="agent_visible" id="instruction-agent-visible"><span class="toggle-slider"></span></span><span data-i18n="instructions.field.agent_visible">Видна ИИ-агентам</span></label><small class="hint-text" data-i18n="instructions.field.agent_visible_hint">Видимость инструкции не предоставляет право её выполнения.</small></div>
+                <div class="form-group"><label data-i18n="instructions.field.timeout">Тайм-аут, секунд</label><input type="number" name="timeout_seconds" min="1" max="3600" value="30"></div>
+                <div class="form-group"><label data-i18n="instructions.field.max_steps">Максимум шагов</label><input type="number" name="max_steps" min="1" max="256" value="128"></div>
+                <div class="form-group" id="instruction-revision-group" style="display:none;"><label data-i18n="instructions.field.revision">Ревизия</label><input type="text" id="instruction-revision-value" readonly autocomplete="off"></div>
+                <div class="hint-text" id="instruction-create-hint" style="margin-bottom:1rem;" data-i18n="instructions.create.hint">Создаётся минимальный безопасный шаблон: вход → выход без побочных эффектов. Визуальный редактор появится в следующем этапе.</div>
+                </div>
+                <div class="modal-actions"><button type="submit" class="btn btn-primary" id="instruction-submit-btn" data-i18n="instructions.btn.create">Создать</button><button type="button" class="btn btn-ghost" onclick="closeModal('instruction-modal')" data-i18n="common.cancel">Отмена</button></div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Instruction Run Modal (inputs form) -->
+    <div id="instruction-run-modal" class="modal-overlay" style="display:none;">
+        <div class="modal-box has-scroll-body">
+            <div class="modal-header"><h2 id="instruction-run-title">Инструкции</h2><button class="modal-close" onclick="closeModal('instruction-run-modal')">&times;</button></div>
+            <form id="instruction-run-form" onsubmit="return submitInstructionRun(event)">
+                <div class="modal-body">
+                <div class="hint-text" id="instruction-run-meta" style="margin-bottom:0.75rem;"></div>
+                <div id="instruction-run-fields"></div>
+                </div>
+                <div class="modal-actions"><button type="submit" class="btn btn-primary" id="instruction-run-submit-btn" data-i18n="instructions.run.start">Запустить</button><button type="button" class="btn btn-ghost" onclick="closeModal('instruction-run-modal')" data-i18n="common.cancel">Отмена</button></div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Instruction Run Result Modal -->
+    <div id="instruction-result-modal" class="modal-overlay" style="display:none;">
+        <div class="modal-box modal-wide has-scroll-body">
+            <div class="modal-header"><h2 id="instruction-result-title" data-i18n="instructions.result.title">Результат запуска</h2><button class="modal-close" onclick="closeInstructionResult()">&times;</button></div>
+            <div id="instruction-result-body" class="modal-body"></div>
+            <div class="modal-actions" id="instruction-result-actions"></div>
+        </div>
+    </div>
+
+    <!-- Instruction Runs Modal (active + recent) -->
+    <div id="instruction-runs-modal" class="modal-overlay" style="display:none;">
+        <div class="modal-box modal-wide has-scroll-body">
+            <div class="modal-header"><h2 id="instruction-runs-title" data-i18n="instructions.runs.title">Запуски инструкций</h2><button class="modal-close" onclick="closeModal('instruction-runs-modal')">&times;</button></div>
+            <div class="modal-body">
+            <p class="hint-text" style="margin-bottom:0.75rem;" data-i18n="instructions.runs.history_note">История ограничена: до 50 завершённых запусков и 24 часа, хранится в памяти и очищается при перезапуске GoAl.</p>
+            <div id="instruction-runs-body"></div>
+            </div>
+            <div class="modal-actions"><button type="button" class="btn btn-ghost" onclick="loadRunsModal()" data-i18n="instructions.refresh">Обновить</button><button type="button" class="btn btn-ghost" onclick="closeModal('instruction-runs-modal')" data-i18n="instructions.runs.close">Закрыть</button></div>
         </div>
     </div>
 

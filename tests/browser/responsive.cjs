@@ -352,6 +352,104 @@ async function main() {
     suite.log('@768: sidebar collapsed to drawer, content full-width, topbar shown',
       sb768.sidebarOffscreen && sb768.contentLeft === 0 && sb768.topbarVisible, JSON.stringify(sb768));
 
+    // ═══ I-4 Owner UI regression: the sidebar scrolling shell ═══
+    // The sidebar column must never scroll as a whole. The navigation region is
+    // the only scroll host, the theme/language footer stays pinned inside the
+    // viewport, the scrollbar is thin and theme-aware, and every menu item stays
+    // reachable at a short window height. This fails on the pre-fix shell, where
+    // `.sidebar { overflow-y: auto }` made the entire column the scroll host and
+    // pushed the footer out of view as soon as the content stopped fitting.
+    // Scrollbar CONTRACT pin (I-4 final visual pass): headless Chromium draws
+    // overlay scrollbars with zero layout width, so the geometric 5 px width is
+    // verified in the headed probe and in the Owner's browser; here the single
+    // global rule itself is pinned — 5 px both axes, no arrows, rounded thumb,
+    // theme colors, and the Firefox standard-property guard.
+    const sbCss = await page.evaluate(() => fetch('/static/style.css').then((r) => r.text()));
+    const sbContract =
+      /::-webkit-scrollbar \{ width: 5px; height: 5px; \}/.test(sbCss) &&
+      /::-webkit-scrollbar-button \{ display: none/.test(sbCss) &&
+      /::-webkit-scrollbar-thumb \{[^}]*border-radius: 3px/.test(sbCss) &&
+      /scrollbar-color: var\(--scrollbar-thumb\) var\(--scrollbar-track\)/.test(sbCss) &&
+      /@supports not selector\(::-webkit-scrollbar\)/.test(sbCss);
+    const sidebarShell = () => page.evaluate(() => {
+      const sb = document.getElementById('sidebar');
+      const body = sb.querySelector('.sidebar-body');
+      const host = body || sb;
+      const hostCS = getComputedStyle(host);
+      const hostRect = host.getBoundingClientRect();
+      const items = [...sb.querySelectorAll('.nav-item')];
+      const insideHost = (el) => {
+        const r = el.getBoundingClientRect();
+        return r.bottom <= hostRect.bottom + 1 && r.top >= hostRect.top - 1;
+      };
+      const inViewport = (el) => {
+        if (!el) return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.bottom <= window.innerHeight + 0.5 && r.top >= -0.5;
+      };
+      // Per-item reachability: bring each item to the host's near edge and
+      // require it to land inside the host box. Hiding the scrollbar instead of
+      // scrolling would fail this.
+      const unreachable = [];
+      for (const el of items) {
+        el.scrollIntoView({ block: 'nearest' });
+        if (!insideHost(el)) unreachable.push(el.dataset.view);
+      }
+      host.scrollTop = 0;
+      const foot = sb.querySelector('.sidebar-footer');
+      return {
+        hostIsSidebar: host === sb,
+        sidebarOverflow: sb.scrollHeight - sb.clientHeight,
+        hostOverflow: host.scrollHeight - host.clientHeight,
+        hostScrollbarWidth: hostCS.scrollbarWidth,
+        hostScrollbarPx: host ? host.offsetWidth - host.clientWidth : -1,
+        hostScrollbarColor: hostCS.scrollbarColor,
+        hostHorizontalOverflow: host.scrollWidth - host.clientWidth,
+        sidebarHorizontalOverflow: sb.scrollWidth - sb.clientWidth,
+        footerInside: inViewport(foot),
+        themeVisible: inViewport(document.getElementById('set-theme')),
+        langVisible: inViewport(document.getElementById('set-lang')),
+        navCount: items.length,
+        unreachable,
+      };
+    });
+
+    const shellOK = (g) => g.sidebarOverflow <= 0 && g.footerInside && g.themeVisible && g.langVisible &&
+      g.hostHorizontalOverflow <= 0 && g.sidebarHorizontalOverflow <= 0 && g.unreachable.length === 0 &&
+      sbContract;
+
+    for (const [w, h, tag] of [[1280, 900, 'tall'], [1280, 720, 'medium'], [1280, 560, 'short'], [1025, 620, 'narrow-desktop']]) {
+      await page.setViewportSize({ width: w, height: h });
+      await page.waitForTimeout(250);
+      const g = await sidebarShell();
+      suite.log(`sidebar @${w}x${h} (${tag}): the column itself never scrolls`, g.sidebarOverflow <= 0, JSON.stringify({ sidebarOverflow: g.sidebarOverflow, hostIsSidebar: g.hostIsSidebar }));
+      suite.log(`sidebar @${w}x${h} (${tag}): theme/language footer is pinned inside the viewport`, g.footerInside && g.themeVisible && g.langVisible, JSON.stringify({ footerInside: g.footerInside, themeVisible: g.themeVisible, langVisible: g.langVisible }));
+      suite.log(`sidebar @${w}x${h} (${tag}): every menu item is reachable`, g.unreachable.length === 0 && g.navCount === 10, JSON.stringify({ unreachable: g.unreachable, navCount: g.navCount }));
+      suite.log(`sidebar @${w}x${h} (${tag}): no horizontal overflow`, g.hostHorizontalOverflow <= 0 && g.sidebarHorizontalOverflow <= 0, JSON.stringify({ host: g.hostHorizontalOverflow, sidebar: g.sidebarHorizontalOverflow }));
+      if (g.hostOverflow > 0) {
+        suite.log(`sidebar @${w}x${h} (${tag}): the scrollbar is the single 5 px themed rule (overlay width in headless; headed probe carries the geometry)`, sbContract, JSON.stringify({ width: g.hostScrollbarWidth, color: g.hostScrollbarColor }));
+      } else {
+        suite.log(`sidebar @${w}x${h} (${tag}): no scrollbar is shown when the content fits`, g.hostOverflow <= 0, JSON.stringify({ hostOverflow: g.hostOverflow }));
+      }
+      suite.log(`sidebar @${w}x${h} (${tag}): full shell contract`, shellOK(g), JSON.stringify(g));
+    }
+
+    // Theme x language matrix at the short height where the pre-fix shell lost
+    // the footer. System resolves through applyTheme() to dark or light, so all
+    // three modes are covered by the two data-theme values.
+    await page.setViewportSize({ width: 1280, height: 560 });
+    await page.waitForTimeout(250);
+    for (const theme of ['dark', 'light', 'system']) {
+      for (const lang of ['ru', 'en']) {
+        await page.evaluate(([t, l]) => { window.setTheme(t); window.setLanguage(l); }, [theme, lang]);
+        await page.waitForTimeout(250);
+        const g = await sidebarShell();
+        suite.log(`sidebar @1280x560 theme=${theme} lang=${lang}: shell contract holds`, shellOK(g), JSON.stringify(g));
+      }
+    }
+    await page.evaluate(() => { window.setLanguage('ru'); });
+    await page.waitForTimeout(200);
+
     // Owner UI regression: the Settings sidebar icon is a clean, symmetric
     // outline gear with the shared nav-icon optical size and stroke convention.
     const settingsIconInfo = () => page.evaluate(() => {

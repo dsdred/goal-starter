@@ -14,6 +14,18 @@ Before completing a task, run:
 - `go vet ./...`
 - Windows and Linux builds where platform code changed
 
+## Development test host policy
+
+The current development computer is used only for developing and testing GoAl; permanent GoAl and model operation runs on a different computer, which is never touched by this policy.
+
+On the development host, stopping the following requires no additional Owner approval: GoAl instances, acceptance stands created by earlier test sessions, leftover test processes, local inference runtimes that disturb test cleanliness, and occupying test ports. Verify process identity (executable path, creation time) before every stop; prefer graceful termination and escalate to force-kill only for confirmed local processes.
+
+Never touch: other computers, remote runtimes, system processes, the IDE, the current development agent, user data, configurations, source code, logs, or acceptance artifacts.
+
+Before every full test run: check for residual GoAl instances, acceptance processes, fake runtimes, local inference runtimes, occupied test ports, and foreign load; clean the environment when needed. After testing: verify test processes and their children exited, test ports are released, and no unneeded acceptance stands remain. Exception: a stand explicitly requested by the Owner for manual acceptance is preserved until that acceptance completes.
+
+This policy is documentation only: no automatic cleanup in GoAl, no cleanup subsystem, no production-code change.
+
 ## Hard constraints
 
 - Never launch runtimes through `sh -c`, `cmd /c`, PowerShell interpolation, or another shell.
@@ -44,6 +56,10 @@ The repository is the project's long-term memory. Chat is workspace, not memory.
 - An accepted project direction must live in the canonical `ROADMAP.md` / `BACKLOG.md`, never only in chat history.
 - Implemented behavior must be reflected in the relevant documentation.
 - When repository and chat disagree, the repository wins.
+
+## UI consistency standard
+
+New sections inherit the existing GoAl UI components and layout patterns; the references are «Мои модели» (My Models), «Рантаймы» (Runtimes) and «Пайплайны» (Pipelines). Shared rules: status badge left; name after the status; supplementary information below; actions right; the create button is «Добавить» / «Add»; unified section headers; unified button sizes, fonts, paddings and radii; one scrollbar style; one modal style; one tooltip system; consistent adaptive (table/compact) behaviour; RU/EN and the existing themes; existing CSS components are reused, never re-implemented per section. Do not create a separate design for each section. Specialized interfaces — including the future visual editor — may own subject-specific components, but they inherit the common application design. No separate ADR or design system is created for this rule.
 
 ## Documentation is part of the task
 

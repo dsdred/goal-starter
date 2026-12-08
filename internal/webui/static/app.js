@@ -22,6 +22,21 @@ let historyData = [];
 let pipelinesData = [];
 let commandsData = [];
 let commandRunInFlight = {};
+let instructionsData = [];
+let instructionsActiveRuns = [];
+let instructionsInFlight = false;
+let instructionsLoaded = false;
+let instructionsLoadError = false;
+let instructionCopySource = null;
+let instructionRunContext = null;
+let instructionResultRunId = null;
+let instructionResultData = null;
+let instructionResultInFlight = false;
+let instructionRunPollTimer = null;
+let instructionRunPollId = null;
+let instructionRunsModalInFlight = false;
+let instructionRunsActive = [];
+let instructionRunsRecent = [];
 
 let wizStep = 1;
 let wizEditId = null;
@@ -61,6 +76,11 @@ function applyI18n() {
     });
     document.querySelectorAll('[data-i18n-tooltip]').forEach(function (el) {
         el.setAttribute('data-tooltip', t(el.dataset.i18nTooltip));
+    });
+    // Static markup cannot re-render its aria-label on a language switch the
+    // way JS-generated rows do, so an explicitly marked element localizes it.
+    document.querySelectorAll('[data-i18n-aria]').forEach(function (el) {
+        el.setAttribute('aria-label', t(el.dataset.i18nAria));
     });
     document.title = t('app.title');
 }
@@ -115,6 +135,27 @@ async function setLanguage(lang) {
         document.getElementById('command-modal-title').textContent = isCommandEdit ? t('commands.edit.title') : t('commands.create.title');
         document.getElementById('command-submit-btn').textContent = isCommandEdit ? t('commands.btn.save') : t('commands.btn.create');
     }
+    // The instruction create/edit modal follows the same convention: the title
+    // and submit button are JS-set; unsaved draft field values stay untouched.
+    const instructionModal = document.getElementById('instruction-modal');
+    if (instructionModal && instructionModal.style.display === 'flex') {
+        const instructionForm = document.getElementById('instruction-form');
+        const isInstructionEdit = instructionForm.querySelector('[name=id]').value ? true : false;
+        document.getElementById('instruction-modal-title').textContent = isInstructionEdit ? t('instructions.edit.title') : t('instructions.create.title');
+        document.getElementById('instruction-submit-btn').textContent = isInstructionEdit ? t('common.save') : t('instructions.btn.create');
+    }
+    // The run/result/runs modals are fully JS-rendered: re-render them from the
+    // stored context so a language switch updates their text in place.
+    if (instructionRunContext && document.getElementById('instruction-run-modal').style.display === 'flex') {
+        renderInstructionRunFields(instructionRunContext);
+        document.getElementById('instruction-run-title').textContent = t('instructions.run.title', { name: instructionRunContext.def.title });
+    }
+    if (document.getElementById('instruction-result-modal').style.display === 'flex') {
+        renderInstructionResult(instructionResultData);
+    }
+    if (document.getElementById('instruction-runs-modal').style.display === 'flex') {
+        renderInstructionRuns();
+    }
 }
 
 // ─── Theme ──────────────────────────────────────────────────────────────────
@@ -146,6 +187,7 @@ async function init() {
     await loadI18n(currentLang);
     startHealthMonitor();
     bindTooltipSystem();
+    bindTooltipModalGuard();
     bindFitObservers();
     document.getElementById('wizard-form').addEventListener('submit', handleWizardSubmit);
     document.getElementById('wiz-autostart').addEventListener('change', function () {
@@ -543,6 +585,7 @@ function renderAll() {
     renderHistory();
     renderResources();
     renderCommands();
+    renderInstructions();
     updateLogInstanceSelect();
     // Table labels change width with language/data: re-evaluate the shared
     // TABLE-iff-fits contract after the whole render pass.
@@ -1413,6 +1456,19 @@ function navigate(view) {
     }
     if (view === 'adv-settings') loadSettings();
     if (view === 'commands') loadCommands();
+    // Instruction run-status polling is page-scoped like the resource sampling:
+    // entering refetches the list (and resumes the poll when the result modal
+    // is still open); leaving frees the timer so a hidden view creates no
+    // backend load and no re-run happens on page refresh (state is restored
+    // from the backend on the next open).
+    if (view === 'instructions') {
+        loadInstructions();
+        if (instructionResultRunId && document.getElementById('instruction-result-modal').style.display === 'flex') {
+            startInstructionRunPolling(instructionResultRunId);
+        }
+    } else {
+        stopInstructionRunPolling();
+    }
 }
 
 // ─── Wizard (create / edit model) ───────────────────────────────────────────
@@ -2412,6 +2468,12 @@ function tipControlKey(el) {
 // pointerup and cleared by every pointerdown, so a mouse click — and Enter or
 // Space, which have no pointer at all — reach toggleHint unarmed and do nothing.
 let tipTouchActivation = false;
+// Last pointer position, used only by the mouseout re-render rebinding above.
+let tipLastPointer = { x: -1, y: -1 };
+document.addEventListener('pointermove', function (e) {
+    tipLastPointer = { x: e.clientX, y: e.clientY };
+}, true);
+
 
 function tipShow(target) {
     const tipEl = document.getElementById('goaltip');
@@ -2465,6 +2527,14 @@ function tipTargetFromEvent(e) {
     return el && el.closest ? el.closest('[data-tooltip]') : null;
 }
 
+function anyModalOverlayOpen() {
+    const els = document.querySelectorAll('.modal-overlay');
+    for (let i = 0; i < els.length; i++) {
+        if (els[i].style.display === 'flex') return true;
+    }
+    return false;
+}
+
 // A row re-render (renderModels / renderResources / ...) replaces the latched
 // control's node. When hover or focus reaches the fresh node of the same
 // logical control, rebind the visible hint to it instead of re-showing —
@@ -2493,7 +2563,21 @@ function bindTooltipSystem() {
         // therefore outlives a hover-leave; a second touch activation hides it.
         if (!tipActiveEl || tipHintLatched) return;
         const related = tipTargetFromEvent({ target: e.relatedTarget });
-        if (related !== tipActiveEl) tipHide();
+        if (related !== tipActiveEl) {
+            // Re-render survival (I-4 UI consistency, Owner: no regression
+            // during polling and list updates): when the hidden trigger was
+            // REPLACED by a list re-render (disconnected node) and the pointer
+            // never moved, the fresh trigger under the last known pointer
+            // position rebinds the hint through the same tipShow path. A real
+            // pointer leave (connected trigger, nothing usable under the
+            // cursor) still hides the hint.
+            if (tipActiveEl.isConnected === false && tipLastPointer.x >= 0) {
+                const under = document.elementFromPoint(tipLastPointer.x, tipLastPointer.y);
+                const fresh = under && under.closest ? under.closest('[data-tooltip]') : null;
+                if (fresh && fresh !== tipActiveEl) { tipShow(fresh); return; }
+            }
+            tipHide();
+        }
     });
     // Touch is the only modality that toggles (C-4 (a)): pointerup arms the
     // activation for a touch pointer, pointerdown and keydown disarm it, so a
@@ -2518,6 +2602,14 @@ function bindTooltipSystem() {
             tipShow(tEl);
             tipHintLatched = true;
             tipLatchKey = tipControlKey(tEl);
+            // A SYNCHRONOUS modal open (the target-phase handler already
+            // flipped the overlay) would otherwise leave the opening click's
+            // own hint above the overlay: microtask checkpoints run between
+            // listener callbacks, so the modal guard hides BEFORE this
+            // bubble-phase latch re-shows. Dismiss immediately in that case
+            // (Owner 2026-12-08: opening a modal closes background tooltips,
+            // including the one latched by the click that opened it).
+            if (anyModalOverlayOpen()) tipHide();
             return;
         }
         // Outside click dismisses a latched (click/tap-activated) tooltip.
@@ -2550,6 +2642,33 @@ function bindTooltipSystem() {
     window.addEventListener('resize', function () { tipHide(); });
 }
 
+// Modal-open guard (I-4 Owner 2.6 + final visual pass): NO tooltip of a
+// background element may stay visible above an open modal overlay — including
+// the hint latched by the very click that opened it. The Owner clarified the
+// UI-FEEDBACK-01 1.10 contract on 2026-12-08: opening a modal closes
+// background tooltips; deferred (pending) background activations are
+// cancelled; the click-toggle keeps working for ordinary non-modal triggers.
+// This is ONE guard inside the single canonical tooltip system — not a second
+// manager: the moment any .modal-overlay becomes visible, the shared tipHide()
+// runs, clearing hover, focus and latched state together, so a pending
+// activation cannot outlive the overlay either. A z-index change alone is not
+// the fix: the tooltip is dismissed, not merely buried. The hover/focus/
+// Escape and re-render contracts otherwise stay untouched; tooltips inside
+// the overlay keep working because the guard fires only on the overlay's own
+// visibility transition, not on interactions within it.
+function bindTooltipModalGuard() {
+    if (typeof MutationObserver !== 'function') return;
+    const mo = new MutationObserver(function (muts) {
+        for (let i = 0; i < muts.length; i++) {
+            const el = muts[i].target;
+            if (el.style && el.style.display === 'flex') { tipHide(); return; }
+        }
+    });
+    document.querySelectorAll('.modal-overlay').forEach(function (el) {
+        mo.observe(el, { attributes: true, attributeFilter: ['style'] });
+    });
+}
+
 // ─── Shared responsive contract: TABLE iff it fits, otherwise CARDS ─────────
 // One contract for every list view (Runtimes / Instances / History), driven by
 // the ACTUAL content width (the wrapper's own width, sidebar included) — never
@@ -2563,7 +2682,8 @@ const fitViews = [
     { table: 'runtimes-table-wrap', cards: 'runtimes-compact' },
     { table: 'instances-table-wrap', cards: 'instances-compact' },
     { table: 'history-table-wrap', cards: 'history-compact' },
-    { table: 'commands-table-wrap', cards: 'commands-compact' }
+    { table: 'commands-table-wrap', cards: 'commands-compact' },
+    { table: 'instructions-table-wrap', cards: 'instructions-compact' }
 ];
 
 function applyFit(view) {
@@ -2580,8 +2700,32 @@ function applyFit(view) {
     cards.classList.toggle('visible', !fits);
 }
 
+// Truncation-conditional canonical hint (I-4 UI consistency, Owner 2026-12-08):
+// a candidate carries data-full-text; when its content is ACTUALLY clipped
+// (scrollWidth > clientWidth) it becomes a hint trigger — tabindex for the
+// keyboard plus data-tooltip for the SINGLE #goaltip system (mouse hover, tap
+// mouseover and focus all reach it; Escape and leaving hide it). When the text
+// fits or is empty there is no trigger and no hint at all. Re-evaluated after
+// every list render and on every width change (syncAllFit is already driven by
+// the shared ResizeObserver and by language switches). User text stays
+// escaped; #goaltip assigns it via textContent, never as markup.
+function applyTruncationHints() {
+    document.querySelectorAll('.trunc-candidate').forEach(function (el) {
+        const full = el.getAttribute('data-full-text') || '';
+        const clipped = !!full && el.scrollWidth > el.clientWidth + 1;
+        if (clipped) {
+            el.setAttribute('data-tooltip', full);
+            el.setAttribute('tabindex', '0');
+        } else {
+            el.removeAttribute('data-tooltip');
+            el.removeAttribute('tabindex');
+        }
+    });
+}
+
 function syncAllFit() {
     fitViews.forEach(applyFit);
+    applyTruncationHints();
 }
 
 let fitObserversBound = false;
@@ -3764,13 +3908,16 @@ function renderCommands() {
     body.innerHTML = commandsData.map(function (c) {
         const missing = c.target_missing;
         const targetName = commandTargetLabel(missing, c);
+        // Status first (left), per the shared list contract: the Models view
+        // puts its status badge before the name; the Commands and
+        // Instructions tables follow the same pattern.
         return '<tr>' +
-            '<td class="cmd-name" title="' + esc(c.name) + '">' + esc(c.name) + '</td>' +
+            '<td class="cmd-status">' + commandStatusBadge(missing) + '</td>' +
+            '<td class="cmd-name"><span class="trunc-candidate" data-full-text="' + esc(c.name) + '">' + esc(c.name) + '</span></td>' +
             '<td class="cmd-target">' +
-            '<span class="cmd-target-name" title="' + esc(targetName) + '">' + esc(targetName) + '</span>' +
+            '<span class="cmd-target-name trunc-candidate" data-full-text="' + esc(targetName) + '">' + esc(targetName) + '</span>' +
             '<span class="cmd-target-type">' + esc(commandTargetTypeLabel(c.target_type)) + '</span></td>' +
             '<td class="cmd-action">' + esc(commandActionLabel(c.action)) + '</td>' +
-            '<td class="cmd-status">' + commandStatusBadge(missing) + '</td>' +
             '<td class="actions-cell"><div class="action-group">' + commandActionButtons(c, missing) + '</div></td>' +
             '</tr>';
     }).join('');
@@ -3779,16 +3926,20 @@ function renderCommands() {
         compact.innerHTML = commandsData.map(function (c) {
             const missing = c.target_missing;
             const targetLine = commandTargetLabel(missing, c) + ' · ' + commandTargetTypeLabel(c.target_type);
+            // Compact card mirrors the Models reference: [status] name,
+            // supplementary line below, actions right.
             return '<div class="compact-row">' +
                 '<div class="compact-main">' +
-                    '<div class="compact-l1"><span class="compact-title" title="' + esc(c.name) + '">' + esc(c.name) + '</span>' + commandStatusBadge(missing) + '</div>' +
-                    '<div class="compact-l2" title="' + esc(targetLine) + '">' + esc(targetLine) + '</div>' +
+                    '<div class="compact-l1">' + commandStatusBadge(missing) +
+                        '<span class="compact-title trunc-candidate" data-full-text="' + esc(c.name) + '">' + esc(c.name) + '</span></div>' +
+                    '<div class="compact-l2 trunc-candidate" data-full-text="' + esc(targetLine) + '">' + esc(targetLine) + '</div>' +
                     '<div class="compact-l3">' + esc(commandActionLabel(c.action)) + '</div>' +
                 '</div>' +
                 '<div class="compact-actions">' + commandActionButtons(c, missing) + '</div>' +
             '</div>';
         }).join('');
     }
+    applyTruncationHints();
     applyFit(fitViews[3]);
 }
 
@@ -3917,6 +4068,762 @@ async function runCommand(id) {
     }
 }
 
+// ─── Instructions (ADR 029 I-4) ────────────────────────────────────────────
+
+// The minimal safe Definition template: goalm.input → goalm.output passing the
+// whole input map through. No command blocks, so creating never launches
+// anything; edges stay empty and the output block is the sink (registry rule).
+// The graph editor itself is I-5 — I-4 never fabricates graph state.
+function instructionMinimalTemplate() {
+    return [
+        { id: 'input', type: 'goalm.input' },
+        { id: 'output', type: 'goalm.output', config: { fields: [{ name: 'result', source: '{{blocks.input.output.values}}' }] } }
+    ];
+}
+
+async function loadInstructions() {
+    if (instructionsInFlight) return;
+    instructionsInFlight = true;
+    // Paint the loading state BEFORE the fetch so the list area is never an
+    // unexplained empty region (I-4 Owner 2.5): loading / empty / search-empty
+    // / error stay four distinct states.
+    renderInstructions();
+    try {
+        const [list, active] = await Promise.all([api('/instructions'), api('/runs')]);
+        instructionsData = list || [];
+        instructionsActiveRuns = active || [];
+        instructionsLoadError = false;
+        instructionsLoaded = true;
+    } catch {
+        instructionsData = [];
+        instructionsActiveRuns = [];
+        instructionsLoaded = false;
+        instructionsLoadError = true;
+    }
+    instructionsInFlight = false;
+    renderInstructions();
+}
+
+function instructionActiveRun(id) {
+    return instructionsActiveRuns.find(function (r) { return r.instruction_id === id; }) || null;
+}
+
+const INSTRUCTION_RUN_STATES = { running: 1, succeeded: 1, failed: 1, cancelled: 1, timeout: 1 };
+const INSTRUCTION_STEP_STATES = { succeeded: 1, failed: 1, skipped: 1 };
+
+function instructionRunStateBadge(state) {
+    // Only the five backend run states exist; an unknown value renders raw
+    // (never folded into a known state) so the UI cannot invent lifecycle.
+    const label = INSTRUCTION_RUN_STATES[state] ? t('instructions.run.state.' + state) : String(state);
+    return '<span class="status-badge ' + esc(state) + '">' + esc(label) + '</span>';
+}
+
+function instructionStepBadge(state) {
+    const cls = state === 'skipped' ? 'stale' : state;
+    const label = INSTRUCTION_STEP_STATES[state] ? t('instructions.result.step.' + state) : String(state);
+    return '<span class="status-badge ' + esc(cls) + '">' + esc(label) + '</span>';
+}
+
+function instructionAgentBadge(e) {
+    return '<span class="status-badge ' + (e.agent_visible ? 'agent-on' : 'agent-off') + '" data-tooltip="' + esc(t('instructions.agent.tooltip')) + '">' +
+        esc(e.agent_visible ? t('instructions.agent.visible') : t('instructions.agent.hidden')) + '</span>';
+}
+
+// Action order: Run / Runs / Edit / Copy / Delete. Run starts through the
+// existing POST runs endpoint; Runs opens the existing recent-runs surfaces.
+function instructionActionButtons(e) {
+    return iconBtn(ICONS.start, t('instructions.action.run'), 'success', 'openInstructionRunModal', e.id) +
+        iconBtn(ICONS.logs, t('instructions.action.runs'), 'ghost', 'openRunsModal', e.id) +
+        iconBtn(ICONS.edit, t('instructions.action.edit'), 'ghost', 'openInstructionModal', e.id) +
+        iconBtn(ICONS.copy, t('instructions.action.copy'), 'ghost', 'copyInstruction', e.id) +
+        iconBtn(ICONS.del, t('instructions.action.delete'), 'danger', 'deleteInstruction', e.id);
+}
+
+// Compact supplementary line: machine name + block count. The revision left
+// the list and the compact cards (Owner 2026-12-08): it stays a technical
+// property — edit form, run modal, result record and run history.
+function instructionMetaLine(e) {
+    return t('instructions.meta.name', { name: e.name }) + ' · ' +
+        t('instructions.meta.blocks', { count: (e.blocks || []).length });
+}
+
+function renderInstructions() {
+    const empty = document.getElementById('instructions-empty');
+    const searchEmpty = document.getElementById('instructions-search-empty');
+    const errorEl = document.getElementById('instructions-error');
+    const loadingEl = document.getElementById('instructions-loading');
+    const wrap = document.getElementById('instructions-table-wrap');
+    const body = document.getElementById('instructions-body');
+    const compact = document.getElementById('instructions-compact');
+    const fitView = fitViews.find(function (v) { return v.table === 'instructions-table-wrap'; });
+    const searchInput = document.getElementById('if-search');
+    if (!body || !fitView) return;
+
+    const hideAll = function () {
+        body.innerHTML = '';
+        if (wrap) { wrap.style.display = 'none'; wrap.dataset.has = '0'; }
+        if (compact) { compact.classList.remove('visible'); compact.innerHTML = ''; }
+    };
+    const showOnly = function (el) {
+        hideAll();
+        [empty, searchEmpty, errorEl, loadingEl].forEach(function (x) { if (x && x !== el) x.style.display = 'none'; });
+        if (el) el.style.display = '';
+    };
+
+    // Four distinct states (I-4 Owner 2.5): loading (first fetch in flight),
+    // load error, empty list, search-with-no-results. A refresh after a
+    // successful load never re-shows loading.
+    if (instructionsInFlight && !instructionsLoaded) { showOnly(loadingEl); return; }
+    if (instructionsLoadError) { showOnly(errorEl); return; }
+    if (instructionsData.length === 0) { showOnly(empty); return; }
+
+    const q = (searchInput && searchInput.value ? searchInput.value : '').trim().toLowerCase();
+    const visible = q ? instructionsData.filter(function (e) {
+        return (e.title || '').toLowerCase().indexOf(q) !== -1 ||
+            (e.name || '').toLowerCase().indexOf(q) !== -1 ||
+            (e.description || '').toLowerCase().indexOf(q) !== -1;
+    }) : instructionsData;
+    if (visible.length === 0) { showOnly(searchEmpty); return; }
+
+    if (empty) empty.style.display = 'none';
+    if (searchEmpty) searchEmpty.style.display = 'none';
+    if (errorEl) errorEl.style.display = 'none';
+    if (loadingEl) loadingEl.style.display = 'none';
+    if (wrap) { wrap.style.display = ''; wrap.dataset.has = '1'; }
+    body.innerHTML = visible.map(function (e) {
+        const active = instructionActiveRun(e.id);
+        // Owner-approved layout (2026-12-08): AGENT first, then the ACTUAL run
+        // state (a neutral «—» while the instruction never ran — never an
+        // invented state), then ONE instruction column carrying title,
+        // machine name and description with a clear hierarchy, then the block
+        // count; actions stay right. Visibility and execution state remain
+        // separate badges with their own semantics.
+        return '<tr>' +
+            '<td class="cmd-status">' + instructionAgentBadge(e) + '</td>' +
+            '<td class="cmd-status">' + (active ? instructionRunStateBadge(active.state) : '—') + '</td>' +
+            '<td class="cmd-name ins-col"><div class="ins-cell">' +
+                '<span class="ins-title trunc-candidate" data-full-text="' + esc(e.title) + '">' + esc(e.title) + '</span>' +
+                '<span class="ins-machine trunc-candidate" data-full-text="' + esc(e.name) + '">' + esc(e.name) + '</span>' +
+                (e.description ? '<span class="ins-desc trunc-candidate" data-full-text="' + esc(e.description) + '">' + esc(e.description) + '</span>' : '') +
+                '</div></td>' +
+            '<td class="cmd-action">' + ((e.blocks || []).length) + '</td>' +
+            '<td class="actions-cell"><div class="action-group">' + instructionActionButtons(e) + '</div></td>' +
+            '</tr>';
+    }).join('');
+    if (compact) {
+        compact.classList.add('visible');
+        compact.innerHTML = visible.map(function (e) {
+            const active = instructionActiveRun(e.id);
+            const metaLine = instructionMetaLine(e);
+            // Compact card (Owner-approved layout): [visibility][run state if
+            // any] title, supplementary line (machine name · blocks), then the
+            // description; actions right; revision absent.
+            return '<div class="compact-row">' +
+                '<div class="compact-main">' +
+                    '<div class="compact-l1">' + instructionAgentBadge(e) +
+                        (active ? instructionRunStateBadge(active.state) : '') +
+                        '<span class="compact-title trunc-candidate" data-full-text="' + esc(e.title) + '">' + esc(e.title) + '</span></div>' +
+                    '<div class="compact-l2 trunc-candidate" data-full-text="' + esc(metaLine) + '">' + esc(metaLine) + '</div>' +
+                    (e.description
+                        ? '<span class="compact-l3 ins-desc-full trunc-candidate" data-full-text="' + esc(e.description) + '">' + esc(e.description) + '</span>'
+                        : '') +
+                '</div>' +
+                '<div class="compact-actions">' + instructionActionButtons(e) + '</div>' +
+            '</div>';
+        }).join('');
+    }
+    applyTruncationHints();
+    applyFit(fitView);
+}
+
+function openInstructionModal(id, prefill) {
+    const modal = document.getElementById('instruction-modal');
+    const form = document.getElementById('instruction-form');
+    if (!modal || !form) return;
+    form.reset();
+    instructionCopySource = null;
+    const isEdit = !!id;
+    const isCopy = !isEdit && !!(prefill && prefill.copyFrom);
+    let entry = null;
+    if (isEdit) {
+        entry = instructionsData.find(function (e) { return e.id === id; });
+        if (!entry) return;
+    }
+    form.querySelector('[name=id]').value = isEdit ? id : '';
+    const src = isEdit ? entry : prefill;
+    form.querySelector('[name=name]').value = src ? (src.name || '') : '';
+    form.querySelector('[name=title]').value = src ? (src.title || '') : '';
+    form.querySelector('[name=description]').value = src ? (src.description || '') : '';
+    form.querySelector('[name=agent_visible]').checked = src ? !!src.agent_visible : false;
+    const execution = src && src.execution ? src.execution : null;
+    form.querySelector('[name=timeout_seconds]').value = execution && execution.timeout_seconds ? execution.timeout_seconds : 30;
+    form.querySelector('[name=max_steps]').value = execution && execution.max_steps ? execution.max_steps : 128;
+    document.getElementById('instruction-modal-title').textContent = isEdit ? t('instructions.edit.title') : t('instructions.create.title');
+    document.getElementById('instruction-submit-btn').textContent = isEdit ? t('common.save') : t('instructions.btn.create');
+    // The revision left the list and the compact cards; the edit form carries
+    // it as a compact read-only field (Owner 2026-12-08). Create/copy hide it.
+    const revGroup = document.getElementById('instruction-revision-group');
+    const revValue = document.getElementById('instruction-revision-value');
+    if (revGroup && revValue) {
+        revGroup.style.display = isEdit ? '' : 'none';
+        revValue.value = isEdit && entry ? String(entry.revision) : '';
+    }
+    // The minimal-template hint describes a plain create; edit keeps the stored
+    // graph and copy carries the source graph, so the hint is create-only.
+    const hint = document.getElementById('instruction-create-hint');
+    if (hint) hint.style.display = (isEdit || isCopy) ? 'none' : '';
+    modal.style.display = 'flex';
+}
+
+// Duplicate (ENTITY-DUPLICATE-01 convention): no server endpoint — the copy is
+// a client-side prefill of the create modal plus the existing POST. Block IDs
+// and edges are copied verbatim (block IDs are Definition-scoped, so no
+// remapping is needed or performed); layout is NOT copied (the write contract
+// never accepts it); agent_visible defaults to false — a copy never gains
+// discovery availability it did not have; revision comes from the server (=1).
+function copyInstruction(id) {
+    const src = instructionsData.find(function (e) { return e.id === id; });
+    if (!src) return;
+    openInstructionModal(null, {
+        copyFrom: src.id,
+        name: (src.name + '-copy').slice(0, 64),
+        title: t('entity.copy.name', { name: src.title }),
+        description: src.description || '',
+        agent_visible: false,
+        execution: src.execution
+    });
+    instructionCopySource = src;
+}
+
+// The three Instruction 409s (duplicate machine name, run_in_flight,
+// run_limit_reached) all arrive with the generic wire code `conflict`, and
+// friendlyError resolves a wire code BEFORE it scans the message patterns — so
+// the generic `err.in_use` ("Object is used by other records and cannot be
+// deleted.") would mask the actual cause. These surfaces disambiguate by
+// message first and only then fall back to the shared mapping; the global
+// precedence is untouched.
+function instructionErrorText(err) {
+    const msg = (err && err.message) || '';
+    if (/^instruction name already exists/i.test(msg)) return t('instructions.err.name_exists');
+    if (/^run_in_flight/i.test(msg)) return t('instructions.err.run_in_flight');
+    if (/^run_limit_reached/i.test(msg)) return t('instructions.err.run_limit');
+    return friendlyError(err);
+}
+
+async function handleInstructionSubmit(e) {
+    e.preventDefault();
+    const f = e.target;
+    const id = f.querySelector('[name=id]').value;
+    const timeoutSeconds = parseInt(f.timeout_seconds.value, 10);
+    const maxSteps = parseInt(f.max_steps.value, 10);
+    const execution = {
+        timeout_seconds: isNaN(timeoutSeconds) ? 30 : timeoutSeconds,
+        max_steps: isNaN(maxSteps) ? 128 : maxSteps
+    };
+    let body;
+    if (id || instructionCopySource) {
+        // PUT is a FULL semantic replacement and a copy must not lose anything:
+        // the stored (or copied-source) graph passes through verbatim; only the
+        // metadata this form owns is replaced. The graph is never overwritten
+        // with an empty array and bindings are never dropped.
+        const src = id
+            ? instructionsData.find(function (en) { return en.id === id; })
+            : instructionCopySource;
+        if (!src) return false;
+        body = {
+            name: f.name.value,
+            title: f.title.value,
+            description: f.description.value,
+            inputs: src.inputs || [],
+            output: src.output || [],
+            blocks: src.blocks || [],
+            edges: src.edges || [],
+            execution: execution,
+            agent_visible: f.agent_visible.checked
+        };
+    } else {
+        body = {
+            name: f.name.value,
+            title: f.title.value,
+            description: f.description.value,
+            inputs: [],
+            output: [{ name: 'result', type: 'json' }],
+            blocks: instructionMinimalTemplate(),
+            edges: [],
+            execution: execution,
+            agent_visible: f.agent_visible.checked
+        };
+    }
+    const method = id ? 'PUT' : 'POST';
+    const url = id ? '/instructions/' + id : '/instructions';
+    try {
+        await api(url, { method: method, body: JSON.stringify(body) });
+        const wasEdit = !!id;
+        instructionCopySource = null;
+        closeModal('instruction-modal');
+        showToast(t(wasEdit ? 'instructions.updated' : 'instructions.created'), 'success');
+        await loadInstructions();
+    } catch (err) {
+        showToast(instructionErrorText(err), 'error');
+    }
+    return false;
+}
+
+function deleteInstruction(id) {
+    const entry = instructionsData.find(function (e) { return e.id === id; });
+    const label = entry ? entry.title : id;
+    showConfirm(t('instructions.delete.confirm', { name: label }), async function () {
+        try {
+            await api('/instructions/' + id, { method: 'DELETE' });
+            closeConfirm();
+            showToast(t('instructions.deleted'), 'success');
+            await loadInstructions();
+        } catch (err) {
+            showToast(friendlyError(err), 'error');
+        }
+    });
+}
+
+async function openInstructionRunModal(id) {
+    let def = null;
+    try {
+        // Fetch the fresh Definition: the run form must reflect the current
+        // input contract, not a stale cached list snapshot.
+        def = await api('/instructions/' + id);
+    } catch (err) {
+        showToast(friendlyError(err), 'error');
+        return;
+    }
+    if (!def) return;
+    instructionRunContext = { def: def, controls: [] };
+    document.getElementById('instruction-run-title').textContent = t('instructions.run.title', { name: def.title });
+    document.getElementById('instruction-run-meta').textContent = def.name + ' · ' + t('instructions.run.revision', { n: def.revision });
+    renderInstructionRunFields(instructionRunContext);
+    const btn = document.getElementById('instruction-run-submit-btn');
+    if (btn) btn.disabled = false;
+    document.getElementById('instruction-run-modal').style.display = 'flex';
+}
+
+function instructionDefaultText(inp) {
+    if (inp.default === undefined || inp.default === null) return null;
+    if (inp.type === 'json') {
+        try { return JSON.stringify(inp.default); } catch { return null; }
+    }
+    return String(inp.default);
+}
+
+// The run-input form is rendered with the DOM API (never innerHTML string
+// assembly) so no user-declared value can become markup. The form only shapes
+// arguments — every validation decision stays with the backend (a required
+// input is never satisfied by merely having a default; absent vs empty vs
+// false vs 0 remain distinct on the wire).
+function renderInstructionRunFields(ctx) {
+    const holder = document.getElementById('instruction-run-fields');
+    if (!holder) return;
+    holder.innerHTML = '';
+    ctx.controls = [];
+    const inputs = ctx.def.inputs || [];
+    if (inputs.length === 0) {
+        const none = document.createElement('p');
+        none.className = 'hint-text';
+        none.textContent = t('instructions.run.no_inputs');
+        holder.appendChild(none);
+        return;
+    }
+    const heading = document.createElement('p');
+    heading.className = 'hint-text';
+    heading.style.marginBottom = '0.5rem';
+    heading.textContent = t('instructions.run.inputs');
+    holder.appendChild(heading);
+
+    inputs.forEach(function (inp) {
+        const group = document.createElement('div');
+        group.className = 'form-group ins-input-group';
+
+        const lab = document.createElement('label');
+        lab.textContent = inp.name + ' ';
+        const badge = document.createElement('span');
+        badge.className = 'ins-req' + (inp.required ? '' : ' ins-opt');
+        badge.textContent = inp.required ? t('instructions.run.required') : t('instructions.run.optional');
+        lab.appendChild(badge);
+        group.appendChild(lab);
+
+        let provide = null;
+        if (!inp.required) {
+            provide = document.createElement('label');
+            provide.className = 'filter-switch ins-provide';
+            const sw = document.createElement('span');
+            sw.className = 'toggle-switch';
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            const sl = document.createElement('span');
+            sl.className = 'toggle-slider';
+            sw.appendChild(cb);
+            sw.appendChild(sl);
+            provide.appendChild(sw);
+            provide.appendChild(document.createTextNode(t('instructions.run.provide')));
+            group.appendChild(provide);
+        }
+
+        const defText = instructionDefaultText(inp);
+        let control;
+        if (inp.type === 'boolean') {
+            control = document.createElement('select');
+            [['', t('instructions.run.value_absent')], ['true', 'true'], ['false', 'false']].forEach(function (opt) {
+                const o = document.createElement('option');
+                o.value = opt[0];
+                o.textContent = opt[1];
+                control.appendChild(o);
+            });
+            if (defText === 'true' || defText === 'false') control.value = defText;
+        } else if (inp.type === 'json') {
+            control = document.createElement('textarea');
+            control.rows = 2;
+            control.spellcheck = false;
+            if (defText !== null) control.value = defText;
+        } else {
+            control = document.createElement('input');
+            control.type = inp.type === 'number' ? 'number' : 'text';
+            if (inp.type === 'number') control.step = 'any';
+            control.autocomplete = 'off';
+            control.spellcheck = false;
+            if (defText !== null) control.value = defText;
+        }
+        if (provide) control.disabled = true;
+        group.appendChild(control);
+
+        if (provide) {
+            provide.querySelector('input').addEventListener('change', function () {
+                control.disabled = !this.checked;
+            });
+        }
+        if (defText !== null) {
+            const hint = document.createElement('small');
+            hint.className = 'hint-text';
+            hint.textContent = t('instructions.run.default', { value: defText });
+            group.appendChild(hint);
+        }
+        if (inp.description) {
+            const desc = document.createElement('small');
+            desc.className = 'hint-text';
+            desc.textContent = inp.description;
+            group.appendChild(desc);
+        }
+        holder.appendChild(group);
+        ctx.controls.push({ input: inp, control: control, provide: provide });
+    });
+}
+
+async function submitInstructionRun(e) {
+    e.preventDefault();
+    if (!instructionRunContext) return false;
+    const btn = document.getElementById('instruction-run-submit-btn');
+    if (btn && btn.disabled) return false; // double-click protection
+    const def = instructionRunContext.def;
+    const args = {};
+    let jsonError = null;
+    instructionRunContext.controls.forEach(function (c) {
+        const inp = c.input;
+        const provided = inp.required || !!(c.provide && c.provide.querySelector('input').checked);
+        if (!provided) return;
+        if (inp.type === 'boolean') {
+            const v = c.control.value;
+            if (v === 'true') args[inp.name] = true;
+            else if (v === 'false') args[inp.name] = false;
+            // '' stays absent: the backend decides default vs missing_input.
+        } else if (inp.type === 'number') {
+            if (c.control.value !== '') args[inp.name] = Number(c.control.value);
+        } else if (inp.type === 'json') {
+            if (c.control.value !== '') {
+                try { args[inp.name] = JSON.parse(c.control.value); } catch { jsonError = inp.name; }
+            }
+        } else {
+            // A provided string is sent even when empty: empty ≠ absent.
+            args[inp.name] = c.control.value;
+        }
+    });
+    if (jsonError) {
+        showToast(t('instructions.run.json_invalid', { name: jsonError }), 'error');
+        return false;
+    }
+    if (btn) btn.disabled = true;
+    try {
+        const receipt = await api('/instructions/' + def.id + '/runs', { method: 'POST', body: JSON.stringify({ args: args }) });
+        closeModal('instruction-run-modal');
+        // accepted ≠ completed: the receipt only admits the run; the terminal
+        // record is read from the status endpoint through the result modal.
+        showToast(t('instructions.run.accepted'), 'success');
+        openInstructionResult(receipt.run_id);
+        loadInstructions();
+    } catch (err) {
+        if (err.status === 409 && /^run_in_flight/.test(err.message || '')) {
+            showToast(t('instructions.err.run_in_flight'), 'error');
+            closeModal('instruction-run-modal');
+            // Show the existing run's actual state instead of a bare conflict.
+            try {
+                const active = await api('/runs');
+                instructionsActiveRuns = active || [];
+                const run = instructionsActiveRuns.find(function (r) { return r.instruction_id === def.id; });
+                if (run) openInstructionResult(run.run_id);
+            } catch { /* the list refresh covers the badge */ }
+            renderInstructions();
+        } else {
+            showToast(instructionErrorText(err), 'error');
+        }
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+    return false;
+}
+
+function fmtRunTime(iso) {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    return isNaN(d.getTime()) ? '—' : d.toLocaleString();
+}
+
+function fmtRunDuration(startIso, endIso) {
+    if (!startIso || !endIso) return '—';
+    const ms = new Date(endIso).getTime() - new Date(startIso).getTime();
+    if (isNaN(ms) || ms < 0) return '—';
+    return ms < 1000 ? ms + ' ms' : (ms / 1000).toFixed(1) + ' s';
+}
+
+function insMetaRow(label, valueHtml) {
+    return '<div class="ins-meta-row"><span class="ins-meta-label">' + esc(label) + '</span><span class="ins-meta-value">' + valueHtml + '</span></div>';
+}
+
+function openInstructionResult(runId) {
+    instructionResultRunId = runId;
+    instructionResultData = null;
+    const body = document.getElementById('instruction-result-body');
+    const actions = document.getElementById('instruction-result-actions');
+    if (body) body.innerHTML = '<p class="hint-text">' + esc(t('instructions.result.waiting')) + '</p>';
+    if (actions) actions.innerHTML = '';
+    document.getElementById('instruction-result-modal').style.display = 'flex';
+    refreshInstructionResult(runId);
+    startInstructionRunPolling(runId);
+}
+
+async function refreshInstructionResult(runId) {
+    if (instructionResultInFlight) return; // no overlapping status requests
+    instructionResultInFlight = true;
+    let res;
+    try {
+        res = await api('/runs/' + runId);
+    } catch (err) {
+        instructionResultInFlight = false;
+        if (err.status === 404) {
+            // An expired/unknown run ID is terminal for this view: stop and
+            // show the bounded message, never a fabricated state.
+            stopInstructionRunPolling();
+            const body = document.getElementById('instruction-result-body');
+            if (body) body.innerHTML = '<p class="hint-text">' + esc(friendlyError(err)) + '</p>';
+            const actions = document.getElementById('instruction-result-actions');
+            if (actions) actions.innerHTML = '<button type="button" class="btn btn-ghost" onclick="closeInstructionResult()">' + esc(t('instructions.runs.close')) + '</button>';
+        }
+        return;
+    }
+    instructionResultInFlight = false;
+    if (instructionResultRunId !== runId) return; // superseded by another run
+    instructionResultData = res;
+    renderInstructionResult(res);
+    if (res.state !== 'running') {
+        stopInstructionRunPolling();
+        loadInstructions(); // keep the list run badge in sync with the terminal state
+    }
+}
+
+function renderInstructionResult(res) {
+    const body = document.getElementById('instruction-result-body');
+    const actions = document.getElementById('instruction-result-actions');
+    if (!body || !actions) return;
+    if (!res) {
+        body.innerHTML = '<p class="hint-text">' + esc(t('common.loading')) + '</p>';
+        actions.innerHTML = '';
+        return;
+    }
+    const nameLine = esc(res.instruction_name || '') + (res.instruction_id ? ' <span class="hint-text">(' + esc(res.instruction_id) + ')</span>' : '');
+    let html = '<div class="ins-result-meta">';
+    html += insMetaRow(t('instructions.result.instruction'), nameLine);
+    html += insMetaRow(t('instructions.result.revision'), esc(String(res.revision)));
+    html += insMetaRow(t('instructions.result.state'), instructionRunStateBadge(res.state));
+    html += insMetaRow(t('instructions.result.run_id'), '<span class="ins-run-id">' + esc(res.run_id) + '</span>');
+    html += insMetaRow(t('instructions.result.started'), esc(fmtRunTime(res.started_at)));
+    // Finished time and duration belong to a TERMINAL record only (accepted ≠
+    // completed): a running record must never show a finished row, and a
+    // zero-value wire timestamp is not a time either.
+    if (res.state !== 'running' && res.finished_at && !/^0001-01-01/.test(res.finished_at)) {
+        html += insMetaRow(t('instructions.result.finished'), esc(fmtRunTime(res.finished_at)));
+        html += insMetaRow(t('instructions.result.duration'), esc(fmtRunDuration(res.started_at, res.finished_at)));
+    }
+    html += '</div>';
+
+    if (Array.isArray(res.steps) && res.steps.length > 0) {
+        html += '<h3 class="ins-section-h">' + esc(t('instructions.result.steps')) + '</h3><div class="ins-steps">' +
+            res.steps.map(function (s) {
+                return '<div class="ins-step">' +
+                    '<span class="ins-step-id">' + esc(s.block_id) + '</span>' +
+                    '<span class="ins-step-type">' + esc(s.type) + '</span>' +
+                    instructionStepBadge(s.state) +
+                    (s.error ? '<span class="ins-step-error">' + esc(s.error) + '</span>' : '') +
+                    '</div>';
+            }).join('') + '</div>';
+    }
+
+    html += '<h3 class="ins-section-h">' + esc(t('instructions.result.result')) + '</h3>';
+    const hasResult = res.result !== undefined && res.result !== null;
+    if (hasResult) {
+        html += '<pre class="ins-json">' + esc(JSON.stringify(res.result, null, 2)) + '</pre>';
+    } else if (res.state === 'running') {
+        html += '<p class="hint-text">' + esc(t('instructions.result.polling')) + '</p>';
+    } else {
+        // null/absent result is not an error by itself: the backend state decides.
+        html += '<p class="hint-text">' + esc(t('instructions.result.none')) + '</p>';
+    }
+    if (res.error) {
+        html += '<h3 class="ins-section-h">' + esc(t('instructions.result.error')) + '</h3><pre class="ins-json ins-error">' + esc(res.error) + '</pre>';
+    }
+    body.innerHTML = html;
+
+    let act = '';
+    if (res.state === 'running') {
+        act += '<button type="button" class="btn btn-ghost btn-sm" onclick="cancelInstructionRun()">' + esc(t('instructions.result.cancel')) + '</button>';
+    }
+    if (hasResult) {
+        act += '<button type="button" class="btn btn-ghost btn-sm" onclick="copyInstructionResult()">' + esc(t('instructions.result.copy')) + '</button>';
+    }
+    act += '<button type="button" class="btn btn-ghost btn-sm" onclick="closeInstructionResult()">' + esc(t('instructions.runs.close')) + '</button>';
+    actions.innerHTML = act;
+}
+
+function closeInstructionResult() {
+    stopInstructionRunPolling();
+    instructionResultRunId = null;
+    instructionResultData = null;
+    closeModal('instruction-result-modal');
+}
+
+async function cancelInstructionRun() {
+    if (!instructionResultRunId) return;
+    const runId = instructionResultRunId;
+    try {
+        await api('/runs/' + runId + '/cancel', { method: 'POST' });
+        // Sending the request is NOT proof of terminal cancellation (an already
+        // dispatched delegated operation is never recalled): the shown state
+        // comes from the status record.
+        showToast(t('instructions.result.cancel_sent'), 'success');
+        await refreshInstructionResult(runId);
+    } catch (err) {
+        showToast(friendlyError(err), 'error');
+    }
+}
+
+async function copyInstructionResult() {
+    const res = instructionResultData;
+    if (!res || res.result === undefined || res.result === null) return;
+    const text = JSON.stringify(res.result, null, 2);
+    try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(text);
+        } else {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            document.body.removeChild(ta);
+        }
+        showToast(t('instructions.result.copied'), 'success');
+    } catch {
+        showToast(t('instructions.result.copy_failed'), 'error');
+    }
+}
+
+function openRunsModal() {
+    document.getElementById('instruction-runs-modal').style.display = 'flex';
+    loadRunsModal();
+}
+
+async function loadRunsModal() {
+    if (instructionRunsModalInFlight) return;
+    instructionRunsModalInFlight = true;
+    let active, recent;
+    try {
+        const res = await Promise.all([api('/runs'), api('/runs/recent')]);
+        active = res[0] || [];
+        recent = res[1] || [];
+    } catch (err) {
+        instructionRunsModalInFlight = false;
+        showToast(friendlyError(err), 'error');
+        return;
+    }
+    instructionRunsModalInFlight = false;
+    instructionRunsActive = active;
+    instructionRunsRecent = recent;
+    renderInstructionRuns();
+}
+
+function renderInstructionRuns() {
+    const body = document.getElementById('instruction-runs-body');
+    if (!body) return;
+    const section = function (title, runs) {
+        let html = '<h3 class="ins-section-h">' + esc(t(title)) + '</h3>';
+        if (!runs.length) {
+            html += '<p class="hint-text">' + esc(t('instructions.runs.empty')) + '</p>';
+            return html;
+        }
+        html += '<div class="ins-runs">' + runs.map(function (r) {
+            return '<button type="button" class="ins-run-row" onclick="openInstructionResult(\'' + safeId(r.run_id) + '\')">' +
+                '<span class="ins-run-name" title="' + safeId(r.instruction_name || r.instruction_id) + '">' + esc(r.instruction_name || r.instruction_id) + '</span>' +
+                '<span class="ins-run-rev">r' + esc(String(r.revision)) + '</span>' +
+                instructionRunStateBadge(r.state) +
+                '<span class="ins-run-time">' + esc(fmtRunTime(r.started_at)) + '</span>' +
+                '</button>';
+        }).join('') + '</div>';
+        return html;
+    };
+    body.innerHTML = section('instructions.runs.active', instructionRunsActive) +
+        section('instructions.runs.recent', instructionRunsRecent);
+}
+
+// Run-status polling: one bounded interval, one in-flight guard, stopped at the
+// terminal state, on modal close, and on navigation away (navigate()). There is
+// no per-card polling and no polling storm — a hidden view creates no load.
+function startInstructionRunPolling(runId) {
+    stopInstructionRunPolling();
+    instructionRunPollId = runId;
+    instructionRunPollTimer = setInterval(function () {
+        if (currentView !== 'instructions') { stopInstructionRunPolling(); return; }
+        const modal = document.getElementById('instruction-result-modal');
+        if (!modal || modal.style.display !== 'flex') { stopInstructionRunPolling(); return; }
+        refreshInstructionResult(instructionRunPollId);
+    }, 1500);
+}
+
+function stopInstructionRunPolling() {
+    if (instructionRunPollTimer) { clearInterval(instructionRunPollTimer); instructionRunPollTimer = null; }
+    instructionRunPollId = null;
+}
+
+// Escape closes the topmost open instruction modal (run > result > runs >
+// create/edit). The confirm modal is NOT touched here — its own Escape
+// contract is untouched; while a confirm is open the list is behind it and no
+// instruction modal is flex, so this handler stays idle.
+document.addEventListener('keydown', function (ev) {
+    if (ev.key !== 'Escape') return;
+    const stack = [
+        ['instruction-run-modal', function () { closeModal('instruction-run-modal'); }],
+        ['instruction-result-modal', closeInstructionResult],
+        ['instruction-runs-modal', function () { closeModal('instruction-runs-modal'); }],
+        ['instruction-modal', function () { closeModal('instruction-modal'); }]
+    ];
+    for (let i = 0; i < stack.length; i++) {
+        const el = document.getElementById(stack[i][0]);
+        if (el && el.style.display === 'flex') { stack[i][1](); return; }
+    }
+});
+
 // ─── Expose to global scope for inline onclick handlers ────────────────────
 
 window.handleLogin = handleLogin;
@@ -4022,6 +4929,20 @@ window.portableOnFileChange = portableOnFileChange;
 window.portableChooseFile = portableChooseFile;
 window.portableValidate = portableValidate;
 window.portableImport = portableImport;
+window.loadInstructions = loadInstructions;
+window.renderInstructions = renderInstructions;
+window.openInstructionModal = openInstructionModal;
+window.copyInstruction = copyInstruction;
+window.handleInstructionSubmit = handleInstructionSubmit;
+window.deleteInstruction = deleteInstruction;
+window.openInstructionRunModal = openInstructionRunModal;
+window.submitInstructionRun = submitInstructionRun;
+window.openInstructionResult = openInstructionResult;
+window.closeInstructionResult = closeInstructionResult;
+window.cancelInstructionRun = cancelInstructionRun;
+window.copyInstructionResult = copyInstructionResult;
+window.openRunsModal = openRunsModal;
+window.loadRunsModal = loadRunsModal;
 window.i18nMissing = i18nMissing;
 
 // ─── Boot ───────────────────────────────────────────────────────────────────
