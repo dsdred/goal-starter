@@ -1007,7 +1007,7 @@ async function main() {
     await page.waitForTimeout(300);
     const enFromModel = await page.locator('#pl-models-container .pl-seg-item span').nth(0).textContent();
     const enCustom = await page.locator('#pl-models-container .pl-seg-item span').nth(1).textContent();
-    suite.log('12.3 EN builder: "From model" + "Custom" segmented labels', enFromModel.trim() === 'From model' && enCustom.trim().startsWith('Custom'), `from=${JSON.stringify(enFromModel)} custom=${JSON.stringify(enCustom)}`);
+    suite.log('12.3 EN builder: "From service" + "Custom" segmented labels', enFromModel.trim() === 'From service' && enCustom.trim().startsWith('Custom'), `from=${JSON.stringify(enFromModel)} custom=${JSON.stringify(enCustom)}`);
     await page.click('#pipeline-modal .modal-actions .btn-ghost');
     await page.waitForTimeout(200);
     await page.evaluate(() => window.setLanguage('ru'));

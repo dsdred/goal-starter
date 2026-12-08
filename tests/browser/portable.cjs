@@ -608,8 +608,8 @@ async function main() {
     }, { timeout: 10000 });
     const blockedText = await page.locator('#portable-import-result').textContent();
     suite.log('7B.1 File validity and repository conflict stay separate statements', blockedText.includes('Конфигурация корректна, но импорт невозможен'), `got="${blockedText.trim()}"`);
-    suite.log('7B.1b Per-type plan line accounts for the blocked entity', blockedText.includes('Runtime: новые 0, будут восстановлены 0, без изменений 0, заблокировано 1'), `got="${blockedText.trim().substring(0, 200)}"`);
-    suite.log('7B.1c Every blocked type is listed with its own count', blockedText.includes('Модели: новые 0, будут восстановлены 0, без изменений 0, заблокировано 1'), `got="${blockedText.trim().substring(0, 260)}"`);
+    suite.log('7B.1b Per-type plan line accounts for the blocked entity', blockedText.includes('Рантайм: новые 0, будут восстановлены 0, без изменений 0, заблокировано 1'), `got="${blockedText.trim().substring(0, 200)}"`);
+    suite.log('7B.1c Every blocked type is listed with its own count', blockedText.includes('Сервисы: новые 0, будут восстановлены 0, без изменений 0, заблокировано 1'), `got="${blockedText.trim().substring(0, 260)}"`);
     suite.log('7B.1d A blocked plan uses no transitional vocabulary', !blockedText.includes('уже существуют') && !blockedText.includes('пропущено'), `got="${blockedText.trim().substring(0, 260)}"`);
     suite.log('7B.2 Blocked reason is human-readable, token is secondary', blockedText.includes('имя уже занято') && blockedText.includes('runtime_name_taken_other_id'), `got="${blockedText.trim().substring(0, 160)}"`);
     suite.log('7B.3 Dependent model is blocked, not silently dropped', blockedText.includes('Clone Model') && blockedText.includes('зависит от заблокированной'), `got="${blockedText.trim().substring(0, 260)}"`);
@@ -662,7 +662,7 @@ async function main() {
       return el && el.style.display !== 'none' && el.innerHTML.includes('portable-result-success');
     }, { timeout: 10000 });
     const mixedText = (await page.locator('#portable-import-result').textContent()).trim();
-    suite.log('7C.1 Mixed plan counts the three statuses per type separately', mixedText.includes('Runtime: новые 1, будут восстановлены 0, без изменений 1') && mixedText.includes('Модели: новые 1, будут восстановлены 1, без изменений 0'), `got="${mixedText}"`);
+    suite.log('7C.1 Mixed plan counts the three statuses per type separately', mixedText.includes('Рантайм: новые 1, будут восстановлены 0, без изменений 1') && mixedText.includes('Сервисы: новые 1, будут восстановлены 1, без изменений 0'), `got="${mixedText}"`);
     suite.log('7C.2 Mixed plan shows both totals and keeps them apart', mixedText.includes('Будет импортировано: 2 · Будут восстановлены: 1'), `got="${mixedText}"`);
     suite.log('7C.3 Mixed plan enables Import', !(await page.locator('#portable-import-btn').isDisabled()));
     await page.click('#portable-import-btn');
@@ -696,7 +696,7 @@ async function main() {
     }, { timeout: 10000 });
     const enSyncText = (await page.locator('#portable-import-result').textContent()).trim();
     suite.log('7D.1 EN nothing-to-import wording', enSyncText.includes('Nothing to import — the repository already matches the file.'), `got="${enSyncText.substring(0, 200)}"`);
-    suite.log('7D.2 EN plan is per type with the up-to-date counts', enSyncText.includes('Runtimes: 0 new, 0 to restore, 2 up to date') && enSyncText.includes('Models: 0 new, 0 to restore, 2 up to date'), `got="${enSyncText.substring(0, 260)}"`);
+    suite.log('7D.2 EN plan is per type with the up-to-date counts', enSyncText.includes('Runtimes: 0 new, 0 to restore, 2 up to date') && enSyncText.includes('Services: 0 new, 0 to restore, 2 up to date'), `got="${enSyncText.substring(0, 260)}"`);
     suite.log('7D.3 EN shows no totals when nothing will change', !enSyncText.includes('Will be imported') && !enSyncText.includes('Will restore'), `got="${enSyncText.substring(0, 260)}"`);
     suite.log('7D.4 EN keeps Import disabled with nothing to change', await page.locator('#portable-import-btn').isDisabled());
     suite.log('7D.5 EN never drifts back to the transitional vocabulary', !enSyncText.includes('already exist') && !enSyncText.includes('skipped'), `got="${enSyncText.substring(0, 260)}"`);
@@ -723,7 +723,7 @@ async function main() {
       return el && el.style.display !== 'none' && el.innerHTML.includes('portable-result-success');
     }, { timeout: 10000 });
     const enPlan = (await page.locator('#portable-import-result').textContent()).trim();
-    suite.log('7D.6 EN pending restore uses the ratified vocabulary', enPlan.includes('Configuration is valid') && enPlan.includes('Runtimes: 0 new, 1 to restore, 1 up to date') && enPlan.includes('Models: 0 new, 0 to restore, 1 up to date'), `got="${enPlan.substring(0, 300)}"`);
+    suite.log('7D.6 EN pending restore uses the ratified vocabulary', enPlan.includes('Configuration is valid') && enPlan.includes('Runtimes: 0 new, 1 to restore, 1 up to date') && enPlan.includes('Services: 0 new, 0 to restore, 1 up to date'), `got="${enPlan.substring(0, 300)}"`);
     suite.log('7D.7 EN restore total, never the past tense, never retired words', enPlan.includes('Will restore: 1') && !enPlan.includes('Will be imported') && !enPlan.includes('restored') && !enPlan.includes('skipped'), `got="${enPlan.substring(0, 300)}"`);
     suite.log('7D.8 EN enables Import for a restore-only plan', !(await page.locator('#portable-import-btn').isDisabled()));
 
@@ -742,7 +742,7 @@ async function main() {
       return clone.textContent.replace(/\s+/g, ' ').trim();
     });
     suite.log('7D.9 EN blocked headline is validity + impossibility', enBlocked.includes('Configuration is valid, but the import cannot proceed'), `got="${enBlocked.substring(0, 160)}"`);
-    suite.log('7D.10 EN blocked reason is readable, not a raw token', enBlockedPlain.includes('the name is already taken by another Runtime') && enBlockedPlain.includes('depends on the blocked entity') && !enBlockedPlain.includes('runtime_name_taken_other_id') && !enBlockedPlain.includes('dependency_blocked'), `got="${enBlockedPlain.substring(0, 260)}"`);
+    suite.log('7D.10 EN blocked reason is readable, not a raw token', enBlockedPlain.includes('the name is already taken by another runtime') && enBlockedPlain.includes('depends on the blocked entity') && !enBlockedPlain.includes('runtime_name_taken_other_id') && !enBlockedPlain.includes('dependency_blocked'), `got="${enBlockedPlain.substring(0, 260)}"`);
     suite.log('7D.10b EN blocked plan uses no transitional vocabulary and the related wording', !enBlockedPlain.includes('already exist') && !enBlockedPlain.includes('skipped') && !enBlockedPlain.includes('(existing:') && enBlocked.includes('(related: rt-portable)'), `got="${enBlockedPlain.substring(0, 300)}"`);
 
     // The wire itself, not only its rendering: every plan this suite received

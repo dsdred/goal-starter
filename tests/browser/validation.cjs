@@ -121,7 +121,7 @@ async function main() {
     await page.waitForTimeout(300);
     err = await errState();
     suite.log('3.1 RU step2 no runtime: "Далее" blocked with localized error',
-      (await stepActive(2)) === true && err.visible && err.text === 'Выберите Runtime', `err=${JSON.stringify(err)}`);
+      (await stepActive(2)) === true && err.visible && err.text === 'Выберите рантайм', `err=${JSON.stringify(err)}`);
     await page.click('#wizard-steps .wizard-step[data-step="3"]');
     await page.waitForTimeout(300);
     suite.log('3.2 RU step2 no runtime: direct step-3 tab click blocked', (await stepActive(2)) === true);
@@ -163,7 +163,7 @@ async function main() {
     await page.waitForTimeout(300);
     err = await errState();
     suite.log('4.2 EN step2 no runtime: blocked with localized error',
-      (await stepActive(2)) === true && err.visible && err.text === 'Please select a Runtime', `err=${JSON.stringify(err)}`);
+      (await stepActive(2)) === true && err.visible && err.text === 'Please select a runtime', `err=${JSON.stringify(err)}`);
     await H.screenshot(page, ws, '06-wiz-errors-en');
 
     await page.fill('#wiz-rt-search', 'Fake');

@@ -155,7 +155,7 @@ async function main() {
     suite.log('5.9 code-first: rate_limited code wins over the message',
       (await fe('whatever message', 'rate_limited')) === 'Слишком много попыток. Повторите позже.');
     suite.log('5.10 code-first: invalid_runtime code maps to localized not-found',
-      (await fe('runtime not found: rt-x', 'invalid_runtime')) === 'Runtime не найден. Возможно, он был удалён.');
+      (await fe('runtime not found: rt-x', 'invalid_runtime')) === 'Рантайм не найден. Возможно, он был удалён.');
     await H.screenshot(page, ws, '06-mapping-ru');
 
     // ═══ SECTION 6: server-message mapping (EN) ═══
@@ -314,6 +314,129 @@ async function main() {
     }));
     suite.log('11.4 language choice survives F5 (RU after reload)',
       afterF5.lang === 'ru' && afterF5.runtimesHeader === 'Рантаймы', JSON.stringify(afterF5));
+
+    // --- 11b: UI-SERVICES-01 terminology pins (Owner 2026-12-08) ---
+    // The renamed managed-entity section: nav item AND section header are
+    // «Сервисы» / "Services", and no stale «Мои модели» / "My Models" string
+    // survives in the served dictionaries or the DOM.
+    suite.log('11.5 RU: models nav item and section header are «Сервисы» (UI-SERVICES-01)',
+      ruHeaders['models'] && ruHeaders['models'].nav === 'Сервисы' && ruHeaders['models'].header === 'Сервисы',
+      JSON.stringify(ruHeaders['models']));
+    suite.log('11.6 EN: models nav item and section header are "Services" (UI-SERVICES-01)',
+      enHeaders['models'] && enHeaders['models'].nav === 'Services' && enHeaders['models'].header === 'Services',
+      JSON.stringify(enHeaders['models']));
+    const dictStale = await page.evaluate(async () => {
+      const hits = [];
+      for (const lang of ['ru', 'en']) {
+        const r = await fetch('/static/i18n/' + lang + '.json');
+        const d = await r.json();
+        for (const [k, v] of Object.entries(d)) if (/Мои модели|My Models/.test(v)) hits.push(lang + ':' + k);
+      }
+      return hits;
+    });
+    suite.log('11.7 no served dictionary value carries the stale «Мои модели» / "My Models" label',
+      dictStale.length === 0, JSON.stringify(dictStale));
+    const domStaleRu = await page.evaluate(() => (document.body.textContent || '').match(/Мои модели|My Models/g) || []);
+    await page.evaluate(() => window.setLanguage('en'));
+    await page.waitForTimeout(400);
+    const domStaleEn = await page.evaluate(() => (document.body.textContent || '').match(/Мои модели|My Models/g) || []);
+    await page.evaluate(() => window.setLanguage('ru'));
+    await page.waitForTimeout(300);
+    suite.log('11.8 no stale «Мои модели» / "My Models" text in the DOM (RU and EN states)',
+      domStaleRu.length === 0 && domStaleEn.length === 0, JSON.stringify({ domStaleRu, domStaleEn }));
+
+    // --- 11c: Owner acceptance finding 2026-12-08 — runtime filter dropdown localization ---
+    // The Services-page runtime filter's first option must read «Выбрать рантайм» /
+    // "Select runtime" (never the Latin "Runtime" in RU), across a live language switch.
+    await page.evaluate(() => window.navigate('models'));
+    await page.waitForTimeout(400);
+    const rtOptRu = ((await page.locator('#mf-runtime option').first().textContent()) || '').trim();
+    suite.log('11.9 RU: services runtime filter first option is «Выбрать рантайм»', rtOptRu === 'Выбрать рантайм', `text=${JSON.stringify(rtOptRu)}`);
+    await page.evaluate(() => window.setLanguage('en'));
+    await page.waitForTimeout(400);
+    const rtOptEn = ((await page.locator('#mf-runtime option').first().textContent()) || '').trim();
+    suite.log('11.10 EN: services runtime filter first option is "Select runtime"', rtOptEn === 'Select runtime', `text=${JSON.stringify(rtOptEn)}`);
+    await page.evaluate(() => window.setLanguage('ru'));
+    await page.waitForTimeout(300);
+
+    // --- 12: Owner acceptance corrections 2026-12-08 — wizard runtime step localization ---
+    // Pins against the ACTUAL DOM (not dictionary strings): the three step names
+    // in both languages; step 2 has no visible duplicate heading and the mode
+    // group carries the accessible name; the search placeholder and the no-
+    // runtimes empty state; the new-runtime name field and the auto-create hint.
+    await page.evaluate(() => window.navigate('models'));
+    await page.waitForTimeout(400);
+    await page.evaluate(() => window.openWizard());
+    await page.waitForTimeout(400);
+    const stepNames = () => page.evaluate(() => [1, 2, 3].map((n) => {
+      const el = document.querySelector(`#wizard-steps .wizard-step[data-step="${n}"] span[data-i18n]`);
+      return el ? (el.textContent || '').trim() : null;
+    }));
+    const ruSteps = await stepNames();
+    suite.log('12.1 RU: wizard steps are «Название» → «Рантайм» → «Запуск»',
+      JSON.stringify(ruSteps) === JSON.stringify(['Название', 'Рантайм', 'Запуск']), JSON.stringify(ruSteps));
+    await page.click('#wizard-steps .wizard-step[data-step="2"]');
+    await page.waitForTimeout(300);
+    const step2Ru = await page.evaluate(() => {
+      const panel = document.querySelector('.wizard-panel[data-panel="2"]');
+      const carrier = panel.querySelector('[data-i18n-aria="wizard.rt.label"]');
+      return {
+        visibleHeading: !!panel.querySelector('[data-i18n="wizard.rt.label"]'),
+        aria: carrier ? (carrier.getAttribute('aria-label') || '') : '',
+        placeholder: document.getElementById('wiz-rt-search').getAttribute('placeholder') || '',
+        emptyState: ((document.querySelector('#wiz-rt-dropdown .rt-dropdown-empty') || {}).textContent || '').trim(),
+      };
+    });
+    suite.log('12.2 RU: step 2 has no visible duplicate heading; the mode group carries «Рантайм» as its accessible name',
+      !step2Ru.visibleHeading && step2Ru.aria === 'Рантайм', JSON.stringify({ visibleHeading: step2Ru.visibleHeading, aria: step2Ru.aria }));
+    suite.log('12.3 RU: the runtime search placeholder is «Поиск рантайма по имени...»',
+      step2Ru.placeholder === 'Поиск рантайма по имени...', step2Ru.placeholder);
+    suite.log('12.4 RU: the no-runtimes empty state reads «Нет доступных рантаймов.»',
+      step2Ru.emptyState === 'Нет доступных рантаймов.', step2Ru.emptyState);
+    await page.check('input[name="wiz-rt-mode"][value="new"]');
+    await page.waitForTimeout(300);
+    const newRu = await page.evaluate(() => {
+      const l = document.querySelector('[data-i18n="wizard.rt.name"]');
+      return {
+        name: ((l && l.textContent) || '').trim(),
+        required: l ? l.hasAttribute('data-required') : false,
+        hint: (document.querySelector('[data-i18n="wizard.rt.new.hint"]').textContent || '').trim(),
+      };
+    });
+    // Form Field Standard (Owner 2026-12-08): no asterisk in the label text;
+    // requiredness is carried by the data-required marker.
+    suite.log('12.5 RU: the new-runtime name field reads «Название рантайма» with the required marker',
+      newRu.name === 'Название рантайма' && newRu.required, JSON.stringify(newRu));
+    suite.log('12.6 RU: the auto-create hint reads «Рантайм будет создан автоматически при сохранении сервиса»',
+      newRu.hint === 'Рантайм будет создан автоматически при сохранении сервиса', JSON.stringify(newRu));
+    await page.evaluate(() => window.setLanguage('en'));
+    await page.waitForTimeout(500);
+    const enSteps = await stepNames();
+    suite.log('12.7 EN: wizard steps are "Name" → "Runtime" → "Launch"',
+      JSON.stringify(enSteps) === JSON.stringify(['Name', 'Runtime', 'Launch']), JSON.stringify(enSteps));
+    const step2En = await page.evaluate(() => {
+      const panel = document.querySelector('.wizard-panel[data-panel="2"]');
+      const carrier = panel.querySelector('[data-i18n-aria="wizard.rt.label"]');
+      const nameEl = panel.querySelector('[data-i18n="wizard.rt.name"]');
+      return {
+        visibleHeading: !!panel.querySelector('[data-i18n="wizard.rt.label"]'),
+        aria: carrier ? (carrier.getAttribute('aria-label') || '') : '',
+        placeholder: document.getElementById('wiz-rt-search').getAttribute('placeholder') || '',
+        name: ((nameEl && nameEl.textContent) || '').trim(),
+        required: nameEl ? nameEl.hasAttribute('data-required') : false,
+        hint: (panel.querySelector('[data-i18n="wizard.rt.new.hint"]').textContent || '').trim(),
+      };
+    });
+    suite.log('12.8 EN: step 2 has no visible duplicate heading; the mode group carries "Runtime" and the placeholder is "Search runtimes by name..."',
+      !step2En.visibleHeading && step2En.aria === 'Runtime' && step2En.placeholder === 'Search runtimes by name...',
+      JSON.stringify({ aria: step2En.aria, placeholder: step2En.placeholder }));
+    suite.log('12.9 EN: the new-runtime name field reads "Runtime name" with the required marker',
+      step2En.name === 'Runtime name' && step2En.required, step2En.name);
+    suite.log('12.10 EN: the auto-create hint reads "The runtime will be created automatically when the service is saved"',
+      step2En.hint === 'The runtime will be created automatically when the service is saved', step2En.hint);
+    await page.evaluate(() => window.closeModal('wizard-modal'));
+    await page.evaluate(() => window.setLanguage('ru'));
+    await page.waitForTimeout(300);
 
     // --- 10b: Authentication DISABLED (isolated second fixture server) ---
     const PORT2 = 19476;

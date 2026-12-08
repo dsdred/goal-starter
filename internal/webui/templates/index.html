@@ -19,11 +19,11 @@
             <h2 data-i18n="auth.login.title">Вход</h2>
             <form id="login-form" onsubmit="return handleLogin(event)">
                 <div class="form-group">
-                    <label for="username" data-i18n="auth.login.username">Пользователь</label>
+                    <label for="username" data-i18n="auth.login.username" data-required>Пользователь</label>
                     <input type="text" id="username" name="username" required autofocus autocomplete="username">
                 </div>
                 <div class="form-group">
-                    <label for="password" data-i18n="auth.login.password">Пароль</label>
+                    <label for="password" data-i18n="auth.login.password" data-required>Пароль</label>
                     <input type="password" id="password" name="password" required autocomplete="current-password">
                 </div>
                 <div id="login-error" class="error-msg" style="display:none;"></div>
@@ -65,11 +65,11 @@
             <div class="rt-delete-options">
                 <button class="btn btn-primary" id="rt-delete-replace-btn" onclick="openRTReplace()">
                     <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M8 3a5 5 0 104.546 7.146l-1.42-.71A3.5 3.5 0 118 4.5V3z"/></svg>
-                    <span data-i18n="runtimes.delete.replace">Заменить другим Runtime</span>
+                    <span data-i18n="runtimes.delete.replace">Заменить другим рантаймом</span>
                 </button>
                 <button class="btn btn-danger" id="rt-delete-cascade-btn" onclick="openRTCascade()">
                     <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M6 2h4a1 1 0 011 1v1h3a1 1 0 011 1v10a1 1 0 01-1 1H2a1 1 0 01-1-1V5a1 1 0 011-1h3V3a1 1 0 011-1zm0 2h4V3H6v1z"/></svg>
-                    <span data-i18n="runtimes.delete.cascade">Удалить рантайм + модели</span>
+                    <span data-i18n="runtimes.delete.cascade">Удалить рантайм + сервисы</span>
                 </button>
             </div>
             <div class="modal-actions">
@@ -82,12 +82,12 @@
     <div id="rt-replace-modal" class="modal-overlay" style="display:none;">
         <div class="modal-box">
             <div class="modal-header">
-                <h2 data-i18n="runtimes.replace.title">Замена Runtime</h2>
+                <h2 data-i18n="runtimes.replace.title">Замена рантайма</h2>
                 <button class="modal-close" onclick="closeRTReplace()">&times;</button>
             </div>
             <p id="rt-replace-msg" class="confirm-text"></p>
             <div class="form-group">
-                <label data-i18n="runtimes.replace.label">Выберите новый Runtime:</label>
+                <label data-i18n="runtimes.replace.label">Выберите новый рантайм:</label>
                 <select id="rt-replace-select"></select>
             </div>
             <div class="modal-actions">
@@ -136,27 +136,26 @@
     <div id="wizard-modal" class="modal-overlay" style="display:none;">
         <div class="modal-box modal-wide">
             <div class="modal-header">
-                <h2 id="wizard-title">Добавить модель</h2>
+                <h2 id="wizard-title">Новый сервис</h2>
                 <button class="modal-close" onclick="closeWizard()">&times;</button>
             </div>
             <div class="wizard-steps" id="wizard-steps">
                 <div class="wizard-step active" data-step="1" onclick="wizGoto(1)"><span>1</span> <span data-i18n="wizard.step.name">Название</span></div>
-                <div class="wizard-step" data-step="2" onclick="wizGoto(2)"><span>2</span> <span data-i18n="wizard.step.runtime">Runtime</span></div>
+                <div class="wizard-step" data-step="2" onclick="wizGoto(2)"><span>2</span> <span data-i18n="wizard.step.runtime">Рантайм</span></div>
                 <div class="wizard-step" data-step="3" onclick="wizGoto(3)"><span>3</span> <span data-i18n="wizard.step.launch">Запуск</span></div>
             </div>
             <form id="wizard-form">
                 <!-- Step 1: Name -->
                 <div class="wizard-panel active" data-panel="1">
                     <div class="form-group">
-                        <label data-i18n="wizard.name">Название модели *</label>
+                        <label data-i18n="wizard.name" data-required>Название сервиса</label>
                         <input type="text" id="wiz-name" placeholder="Qwen3.8-27B-Q4_K_M">
                     </div>
                 </div>
                 <!-- Step 2: Runtime -->
                 <div class="wizard-panel" data-panel="2">
                     <div class="form-group">
-                        <label data-i18n="wizard.rt.label">Runtime</label>
-                        <div class="radio-group">
+                        <div class="radio-group" data-i18n-aria="wizard.rt.label">
                             <label class="radio-option">
                                 <input type="radio" name="wiz-rt-mode" value="existing" checked onchange="onWizRtModeChange()">
                                 <span data-i18n="wizard.rt.select_mode">Выбрать</span>
@@ -169,24 +168,26 @@
                     </div>
                     <div id="wiz-rt-existing-section" class="form-group">
                         <div class="rt-selector">
-                            <input type="text" id="wiz-rt-search" class="rt-search-input" data-i18n-placeholder="wizard.rt.search_placeholder" placeholder="Search Runtime..." autocomplete="off" oninput="renderRtDropdown()" onkeydown="rtDropdownKeydown(event)">
+                            <input type="text" id="wiz-rt-search" class="rt-search-input" data-i18n-placeholder="wizard.rt.search_placeholder" placeholder="Поиск рантайма по имени..." autocomplete="off" oninput="renderRtDropdown()" onkeydown="rtDropdownKeydown(event)">
                             <div id="wiz-rt-dropdown" class="rt-list"></div>
                         </div>
                     </div>
                     <div id="wiz-rt-new-section" class="form-group" style="display:none;">
-                        <small class="hint" style="margin-bottom:8px;display:block;" data-i18n="wizard.rt.new.hint">Runtime будет создан автоматически.</small>
+                        <small class="hint" style="margin-bottom:8px;display:block;" data-i18n="wizard.rt.new.hint">Рантайм будет создан автоматически при сохранении сервиса.</small>
                         <div class="form-group">
-                            <label data-i18n="wizard.rt.name">Имя Runtime *</label>
+                            <label data-i18n="wizard.rt.name" data-required>Название рантайма</label>
                             <input type="text" id="wiz-rt-name" placeholder="llama.cpp 10444">
                         </div>
                         <div class="form-group">
-                            <label data-i18n="wizard.rt.workdir">Рабочая папка</label>
+                            <label data-i18n="wizard.rt.workdir" data-optional>Рабочая папка</label>
                             <input type="text" id="wiz-rt-workdir" placeholder="E:\tools\llama10444">
                         </div>
                         <div class="form-group">
-                            <label data-i18n="wizard.rt.executable">Исполняемый файл *</label>
+                            <div class="field-label-row">
+                                <label data-i18n="wizard.rt.executable" data-required>Исполняемый файл</label>
+                                <button type="button" class="icon-btn ctx-info field-info" data-i18n-tooltip="wizard.rt.executable.hint" data-i18n-aria="wizard.rt.executable.hint" aria-label="Имя файла (относительно рабочей папки) или абсолютный путь"><svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg></button>
+                            </div>
                             <input type="text" id="wiz-rt-executable" placeholder="llama-server.exe">
-                            <small class="hint" data-i18n="wizard.rt.executable.hint">Имя файла или абсолютный путь</small>
                         </div>
                     </div>
                 </div>
@@ -198,22 +199,23 @@
                             <span class="autostart-label" data-i18n="wizard.autostart">Автостарт</span>
                         </div>
                         <div class="form-autostart-delay" id="wiz-delay-group" style="display:none;">
-                            <label data-i18n="wizard.delay">Задержка (сек)</label>
+                            <label data-i18n="wizard.delay" data-optional>Задержка (сек)</label>
                             <input type="number" id="wiz-autostart-delay" value="0" min="0" max="300">
                         </div>
                     </div>
                     <div class="form-group">
-                        <label data-i18n="wizard.env">Переменные окружения</label>
+                        <label data-i18n="wizard.env" data-optional>Переменные окружения</label>
                         <div id="wiz-env-container"></div>
                         <button type="button" class="btn btn-ghost btn-sm" onclick="addWizEnvRow()" data-i18n="wizard.env.add">+ Переменная</button>
                     </div>
                     <div class="form-group">
-                        <label data-i18n="wizard.args">Аргументы запуска *</label>
+                        <label data-i18n="wizard.args" data-required>Аргументы запуска</label>
                         <textarea id="wiz-args" rows="6" data-i18n-placeholder="wizard.args.placeholder"></textarea>
                     </div>
                 </div>
                 <div id="wizard-error" class="error-msg" style="display:none;"></div>
                 <div class="modal-actions">
+                    <span class="form-legend" id="wizard-legend" data-i18n="form.legend" hidden>Обязательные поля</span>
                     <button type="button" class="btn btn-ghost" id="wiz-prev" onclick="wizPrev()" style="display:none;" data-i18n="wizard.btn.prev">Назад</button>
                     <button type="submit" class="btn btn-primary" id="wiz-next" data-i18n="wizard.btn.next">Далее</button>
                     <button type="button" class="btn btn-ghost" onclick="closeWizard()" data-i18n="common.cancel">Отмена</button>
@@ -246,7 +248,7 @@
             <nav class="sidebar-nav">
                 <button class="nav-item active" data-view="models" onclick="navigate('models')">
                     <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
-                    <span data-i18n="nav.models">Мои модели</span>
+                    <span data-i18n="nav.models">Сервисы</span>
                 </button>
                 <button class="nav-item" data-view="adv-runtimes" onclick="navigate('adv-runtimes')">
                     <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2" ry="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>
@@ -319,12 +321,12 @@
             <!-- View: My Models -->
             <section class="view active" id="view-models">
                 <div class="view-header">
-                    <h1 data-i18n="models.title">Мои модели</h1>
+                    <h1 data-i18n="models.title">Сервисы</h1>
                     <button class="btn btn-primary" onclick="openWizard()" data-i18n="models.add">Добавить</button>
                 </div>
                 <div class="filter-bar" id="models-filter-bar">
                     <label class="filter-switch"><span class="toggle-switch"><input type="checkbox" id="mf-autostart" onchange="renderModels()"><span class="toggle-slider"></span></span><span data-i18n="models.filter.autostart">Автостарт</span></label>
-                    <input type="text" id="mf-search" placeholder="Поиск..." data-i18n-placeholder="models.filter.search" oninput="renderModels()">
+                    <input type="text" id="mf-search" placeholder="Поиск сервисов..." data-i18n-placeholder="models.filter.search" oninput="renderModels()">
                     <select id="mf-runtime" onchange="renderModels()"><option value="" data-i18n="models.filter.all_runtimes">All Runtimes</option></select>
                     <select id="mf-state" onchange="renderModels()">
                         <option value="" data-i18n="models.filter.all_states">All States</option>
@@ -338,8 +340,8 @@
                 </div>
                 <div class="model-list" id="model-list"></div>
                 <div class="empty-state" id="models-empty" style="display:none;">
-                    <p data-i18n="models.empty">Модели не добавлены.</p>
-                    <button class="btn btn-primary" onclick="openWizard()" data-i18n="models.empty_cta">Добавить первую модель</button>
+                    <p data-i18n="models.empty">Сервисы не добавлены.</p>
+                    <button class="btn btn-primary" onclick="openWizard()" data-i18n="models.empty_cta">Добавить первый сервис</button>
                 </div>
             </section>
 
@@ -380,7 +382,7 @@
                 <div class="log-view" id="log-view">
                     <div class="empty-state" id="logs-empty" style="display:none;">
                         <p data-i18n="logs.empty">Нет экземпляров для просмотра логов.</p>
-                        <small class="hint-text" data-i18n="logs.empty.hint">Запустите модель, чтобы увидеть логи в реальном времени.</small>
+                        <small class="hint-text" data-i18n="logs.empty.hint">Запустите сервис, чтобы увидеть логи в реальном времени.</small>
                     </div>
                 </div>
             </section>
@@ -397,7 +399,7 @@
                         <option value="failed" data-i18n="history.state.failed">Failed</option>
                         <option value="stale" data-i18n="history.state.stale">Stale</option>
                     </select>
-                    <select id="hf-model" onchange="renderHistory()"><option value="" data-i18n="history.filter.model">All Models</option></select>
+                    <select id="hf-model" onchange="renderHistory()"><option value="" data-i18n="history.filter.model">All Services</option></select>
                     <button class="btn btn-ghost btn-sm filter-bar-end" onclick="openCleanup()" data-i18n="instances.cleanup">Очистка</button>
                 </div>
                 <div class="empty-state" id="history-empty" style="display:none;">
@@ -408,7 +410,7 @@
                 <div id="history-table-wrap" class="table-fit">
                     <table class="data-table">
                         <thead><tr>
-                            <th data-i18n="history.col.model">Модель</th>
+                            <th data-i18n="history.col.model">Сервис</th>
                             <th data-i18n="history.col.instance">Instance</th>
                             <th data-i18n="history.col.state">Состояние</th>
                             <th data-i18n="history.col.pid">PID</th>
@@ -429,14 +431,14 @@
                     <button class="btn btn-primary" onclick="showCreateRuntimeModal()" data-i18n="runtimes.add">Добавить</button>
                 </div>
                 <div class="empty-state" id="runtimes-empty" style="display:none;">
-                    <p data-i18n="runtimes.empty">Runtime не добавлены.</p>
-                    <small class="hint-text" data-i18n="runtimes.empty.hint">Добавьте Runtime, чтобы создавать модели.</small>
+                    <p data-i18n="runtimes.empty">Рантаймы не добавлены.</p>
+                    <small class="hint-text" data-i18n="runtimes.empty.hint">Добавьте рантайм, чтобы создавать сервисы.</small>
                 </div>
                 <div id="runtimes-compact" class="compact-list"></div>
                 <div id="runtimes-table-wrap" class="table-fit">
                     <table class="data-table">
                         <thead><tr>
-                            <th data-i18n="runtimes.col.name">Имя</th>
+                            <th data-i18n="runtimes.col.name">Название</th>
                             <th data-i18n="runtimes.col.executable">Executable</th>
                             <th data-i18n="runtimes.col.workdir">Рабочая папка</th>
                             <th></th>
@@ -453,19 +455,19 @@
                 </div>
                 <div class="empty-state" id="instances-empty" style="display:none;">
                     <p data-i18n="instances.empty">Экземпляры не найдены.</p>
-                    <small class="hint-text" data-i18n="instances.empty.hint">Запустите модель из «Мои модели», чтобы увидеть экземпляр здесь.</small>
+                    <small class="hint-text" data-i18n="instances.empty.hint">Запустите сервис из «Сервисы», чтобы увидеть экземпляр здесь.</small>
                 </div>
                 <div id="instances-compact" class="compact-list"></div>
                 <div id="instances-table-wrap" class="table-fit">
                     <table class="data-table">
                         <thead><tr>
                             <th data-i18n="instances.col.id">ID</th>
-                            <th data-i18n="instances.col.model">Модель</th>
+                            <th data-i18n="instances.col.model">Сервис</th>
                             <th data-i18n="instances.col.state">Состояние</th>
                             <th data-i18n="instances.col.pid">PID</th>
                             <th data-i18n="instances.col.started">Запущен</th>
                             <th data-i18n="instances.col.stopped">Остановлен</th>
-                            <th data-i18n="instances.col.exit">Exit</th>
+                            <th data-i18n="instances.col.exit">Код выхода</th>
                             <th></th>
                         </tr></thead>
                         <tbody id="adv-instances-body"></tbody>
@@ -496,7 +498,7 @@
                     <table class="data-table">
                         <thead><tr>
                             <th data-i18n="commands.col.status">Статус</th>
-                            <th data-i18n="commands.col.name">Имя</th>
+                            <th data-i18n="commands.col.name">Название</th>
                             <th data-i18n="commands.col.target">Цель</th>
                             <th data-i18n="commands.col.action">Действие</th>
                             <th></th>
@@ -575,8 +577,8 @@
                             <div class="portable-export-row">
                                 <select id="portable-export-scope" onchange="portableSelectScope()">
                                     <option value="" data-i18n="portable.export.scope.all">Всё</option>
-                                    <option value="runtime" data-i18n="portable.export.scope.runtime">Runtime</option>
-                                    <option value="model" data-i18n="portable.export.scope.model">Модель</option>
+                                    <option value="runtime" data-i18n="portable.export.scope.runtime">Рантайм</option>
+                                    <option value="model" data-i18n="portable.export.scope.model">Сервис</option>
                                     <option value="pipeline" data-i18n="portable.export.scope.pipeline">Пайплайн</option>
                                 </select>
                                 <select id="portable-export-entity" style="display:none;"></select>
@@ -622,14 +624,14 @@
     <!-- Create Runtime Modal -->
     <div id="create-runtime-modal" class="modal-overlay" style="display:none;">
         <div class="modal-box">
-            <div class="modal-header"><h2 data-i18n="runtimes.create.title">Создать Runtime</h2><button class="modal-close" onclick="closeModal('create-runtime-modal')">&times;</button></div>
+            <div class="modal-header"><h2 data-i18n="runtimes.create.title">Создать рантайм</h2><button class="modal-close" onclick="closeModal('create-runtime-modal')">&times;</button></div>
             <form onsubmit="return handleCreateRuntime(event)">
-                <div class="form-group"><label data-i18n="runtimes.field.name">Имя *</label><input type="text" name="name" required placeholder="llama.cpp"></div>
-                <div class="form-group"><label data-i18n="runtimes.field.workdir">Рабочая папка</label><input type="text" name="working_directory" placeholder="E:\tools\llama10444"></div>
-                <div class="form-group"><label data-i18n="runtimes.field.executable">Исполняемый файл *</label><input type="text" name="executable" required placeholder="llama-server.exe"></div>
-                <div class="form-group"><label data-i18n="runtimes.field.env">Окружение</label><div id="rt-create-env-container"></div>
+                <div class="form-group"><label data-i18n="runtimes.field.name" data-required>Название</label><input type="text" name="name" required placeholder="llama.cpp"></div>
+                <div class="form-group"><label data-i18n="runtimes.field.workdir" data-optional>Рабочая папка</label><input type="text" name="working_directory" placeholder="E:\tools\llama10444"></div>
+                <div class="form-group"><div class="field-label-row"><label data-i18n="runtimes.field.executable" data-required>Исполняемый файл</label><button type="button" class="icon-btn ctx-info field-info" data-i18n-tooltip="wizard.rt.executable.hint" data-i18n-aria="wizard.rt.executable.hint" aria-label="Имя файла (относительно рабочей папки) или абсолютный путь"><svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg></button></div><input type="text" name="executable" required placeholder="llama-server.exe"></div>
+                <div class="form-group"><label data-i18n="runtimes.field.env" data-optional>Окружение</label><div id="rt-create-env-container"></div>
                 <button type="button" class="btn btn-ghost btn-sm" onclick="addEnvRow('rt-create-env-container')" data-i18n="wizard.env.add">+ Переменная</button></div>
-                <div class="modal-actions"><button type="submit" class="btn btn-primary" data-i18n="runtimes.btn.create">Создать</button><button type="button" class="btn btn-ghost" onclick="closeModal('create-runtime-modal')" data-i18n="common.cancel">Отмена</button></div>
+                <div class="modal-actions"><span class="form-legend" data-i18n="form.legend">Обязательные поля</span><button type="submit" class="btn btn-primary" data-i18n="runtimes.btn.create">Создать</button><button type="button" class="btn btn-ghost" onclick="closeModal('create-runtime-modal')" data-i18n="common.cancel">Отмена</button></div>
             </form>
         </div>
     </div>
@@ -637,15 +639,15 @@
     <!-- Edit Runtime Modal -->
     <div id="edit-runtime-modal" class="modal-overlay" style="display:none;">
         <div class="modal-box">
-            <div class="modal-header"><h2 data-i18n="runtimes.edit.title">Изменить Runtime</h2><button class="modal-close" onclick="closeModal('edit-runtime-modal')">&times;</button></div>
+            <div class="modal-header"><h2 data-i18n="runtimes.edit.title">Изменить рантайм</h2><button class="modal-close" onclick="closeModal('edit-runtime-modal')">&times;</button></div>
             <form onsubmit="return handleEditRuntime(event)">
                 <input type="hidden" name="id">
-                <div class="form-group"><label data-i18n="runtimes.field.name">Имя *</label><input type="text" name="name" required placeholder="llama.cpp"></div>
-                <div class="form-group"><label data-i18n="runtimes.field.workdir">Рабочая папка</label><input type="text" name="working_directory" placeholder="E:\tools\llama10444"></div>
-                <div class="form-group"><label data-i18n="runtimes.field.executable">Исполняемый файл *</label><input type="text" name="executable" required placeholder="llama-server.exe"></div>
-                <div class="form-group"><label data-i18n="runtimes.field.env">Окружение</label><div id="rt-edit-env-container"></div>
+                <div class="form-group"><label data-i18n="runtimes.field.name" data-required>Название</label><input type="text" name="name" required placeholder="llama.cpp"></div>
+                <div class="form-group"><label data-i18n="runtimes.field.workdir" data-optional>Рабочая папка</label><input type="text" name="working_directory" placeholder="E:\tools\llama10444"></div>
+                <div class="form-group"><div class="field-label-row"><label data-i18n="runtimes.field.executable" data-required>Исполняемый файл</label><button type="button" class="icon-btn ctx-info field-info" data-i18n-tooltip="wizard.rt.executable.hint" data-i18n-aria="wizard.rt.executable.hint" aria-label="Имя файла (относительно рабочей папки) или абсолютный путь"><svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg></button></div><input type="text" name="executable" required placeholder="llama-server.exe"></div>
+                <div class="form-group"><label data-i18n="runtimes.field.env" data-optional>Окружение</label><div id="rt-edit-env-container"></div>
                 <button type="button" class="btn btn-ghost btn-sm" onclick="addEnvRow('rt-edit-env-container')" data-i18n="wizard.env.add">+ Переменная</button></div>
-                <div class="modal-actions"><button type="submit" class="btn btn-primary" data-i18n="runtimes.btn.save">Сохранить</button><button type="button" class="btn btn-ghost" onclick="closeModal('edit-runtime-modal')" data-i18n="common.cancel">Отмена</button></div>
+                <div class="modal-actions"><span class="form-legend" data-i18n="form.legend">Обязательные поля</span><button type="submit" class="btn btn-primary" data-i18n="runtimes.btn.save">Сохранить</button><button type="button" class="btn btn-ghost" onclick="closeModal('edit-runtime-modal')" data-i18n="common.cancel">Отмена</button></div>
             </form>
         </div>
     </div>
@@ -658,16 +660,16 @@
                 <input type="hidden" name="id">
                 <div class="pl-form-head">
                     <div class="form-group">
-                        <label for="pl-active" data-i18n="pipelines.field.active">Автостарт GoAl</label>
+                        <label for="pl-active" data-i18n="pipelines.field.active" data-optional>Автостарт GoAl</label>
                         <label class="filter-switch pipeline-autostart" for="pl-active"><span class="toggle-switch toggle-pipeline"><input type="checkbox" id="pl-active" name="active"><span class="toggle-slider"></span></span></label>
                     </div>
-                    <div class="form-group"><label data-i18n="pipelines.field.name">Имя *</label><input type="text" id="pl-name" name="name" required></div>
+                    <div class="form-group"><label data-i18n="pipelines.field.name" data-required>Название</label><input type="text" id="pl-name" name="name" required></div>
                 </div>
                 <div class="form-group">
-                    <label data-i18n="pipelines.field.models">Модели (порядок запуска) *</label>
+                    <label data-i18n="pipelines.field.models" data-required>Сервисы (порядок запуска)</label>
                     <div id="pl-models-container"></div>
                 </div>
-                <div class="modal-actions"><button type="submit" class="btn btn-primary" id="pipeline-submit-btn" data-i18n="pipelines.btn.create">Создать</button><button type="button" class="btn btn-ghost" onclick="closeModal('pipeline-modal')" data-i18n="common.cancel">Отмена</button></div>
+                <div class="modal-actions"><span class="form-legend" data-i18n="form.legend">Обязательные поля</span><button type="submit" class="btn btn-primary" id="pipeline-submit-btn" data-i18n="pipelines.btn.create">Создать</button><button type="button" class="btn btn-ghost" onclick="closeModal('pipeline-modal')" data-i18n="common.cancel">Отмена</button></div>
             </form>
         </div>
     </div>
@@ -678,18 +680,18 @@
             <div class="modal-header"><h2 id="command-modal-title" data-i18n="commands.create.title">Новая команда</h2><button class="modal-close" onclick="closeModal('command-modal')">&times;</button></div>
             <form id="command-form" onsubmit="return handleCommandSubmit(event)">
                 <input type="hidden" name="id">
-                <div class="form-group"><label data-i18n="commands.field.name">Имя *</label><input type="text" name="name" required></div>
-                <div class="form-group"><label data-i18n="commands.field.target_type">Тип цели</label><select name="target_type" id="command-target-type" onchange="onCommandTargetTypeChange()">
-                    <option value="model" data-i18n="commands.target_type.model">Модель</option>
+                <div class="form-group"><label data-i18n="commands.field.name" data-required>Название</label><input type="text" name="name" required></div>
+                <div class="form-group"><label data-i18n="commands.field.target_type" data-optional>Тип цели</label><select name="target_type" id="command-target-type" onchange="onCommandTargetTypeChange()">
+                    <option value="model" data-i18n="commands.target_type.model">Сервис</option>
                     <option value="pipeline" data-i18n="commands.target_type.pipeline">Пайплайн</option>
                 </select></div>
-                <div class="form-group"><label data-i18n="commands.field.target">Цель</label><select name="target_id" id="command-target-select"></select><div id="command-copy-hint" class="hint-text" style="display:none; margin-top:6px;" data-i18n="commands.copy.missing_target">Сохранённая цель больше не существует. Выберите действующую цель перед сохранением.</div></div>
-                <div class="form-group"><label data-i18n="commands.field.action">Действие</label><select name="action">
+                <div class="form-group"><label data-i18n="commands.field.target" data-optional>Цель</label><select name="target_id" id="command-target-select"></select><div id="command-copy-hint" class="hint-text" style="display:none; margin-top:6px;" data-i18n="commands.copy.missing_target">Сохранённая цель больше не существует. Выберите действующую цель перед сохранением.</div></div>
+                <div class="form-group"><label data-i18n="commands.field.action" data-optional>Действие</label><select name="action">
                     <option value="start" data-i18n="commands.action.start">Запустить</option>
                     <option value="stop" data-i18n="commands.action.stop">Остановить</option>
                     <option value="restart" data-i18n="commands.action.restart">Перезапустить</option>
                 </select></div>
-                <div class="modal-actions"><button type="submit" class="btn btn-primary" id="command-submit-btn" data-i18n="commands.btn.create">Создать</button><button type="button" class="btn btn-ghost" onclick="closeModal('command-modal')" data-i18n="common.cancel">Отмена</button></div>
+                <div class="modal-actions"><span class="form-legend" data-i18n="form.legend">Обязательные поля</span><button type="submit" class="btn btn-primary" id="command-submit-btn" data-i18n="commands.btn.create">Создать</button><button type="button" class="btn btn-ghost" onclick="closeModal('command-modal')" data-i18n="common.cancel">Отмена</button></div>
             </form>
         </div>
     </div>
@@ -703,16 +705,16 @@
             <form id="instruction-form" onsubmit="return handleInstructionSubmit(event)">
                 <input type="hidden" name="id">
                 <div class="modal-body">
-                <div class="form-group"><label data-i18n="instructions.field.name">Машинное имя *</label><input type="text" name="name" required autocomplete="off" spellcheck="false"><small class="hint-text" data-i18n="instructions.field.name_hint">3–64 символа: строчные буквы, цифры, дефис, подчёркивание; первая — строчная буква или цифра. Уникально, регистрозависимо.</small></div>
-                <div class="form-group"><label data-i18n="instructions.field.title">Название *</label><input type="text" name="title" required maxlength="128"></div>
-                <div class="form-group"><label data-i18n="instructions.field.description">Описание</label><textarea name="description" rows="3" maxlength="2048"></textarea></div>
+                <div class="form-group"><div class="field-label-row"><label data-i18n="instructions.field.name" data-required>Машинное имя</label><button type="button" class="icon-btn ctx-info field-info" data-i18n-tooltip="instructions.field.name_hint" data-i18n-aria="instructions.field.name_hint" aria-label="3–64 символа: строчные буквы, цифры, дефис, подчёркивание; первая — строчная буква или цифра. Уникально, регистрозависимо."><svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg></button></div><input type="text" name="name" required autocomplete="off" spellcheck="false"></div>
+                <div class="form-group"><label data-i18n="instructions.field.title" data-required>Название</label><input type="text" name="title" required maxlength="128"></div>
+                <div class="form-group"><label data-i18n="instructions.field.description" data-optional>Описание</label><textarea name="description" rows="3" maxlength="2048"></textarea></div>
                 <div class="form-group"><label class="filter-switch"><span class="toggle-switch"><input type="checkbox" name="agent_visible" id="instruction-agent-visible"><span class="toggle-slider"></span></span><span data-i18n="instructions.field.agent_visible">Видна ИИ-агентам</span></label><small class="hint-text" data-i18n="instructions.field.agent_visible_hint">Видимость инструкции не предоставляет право её выполнения.</small></div>
-                <div class="form-group"><label data-i18n="instructions.field.timeout">Тайм-аут, секунд</label><input type="number" name="timeout_seconds" min="1" max="3600" value="30"></div>
-                <div class="form-group"><label data-i18n="instructions.field.max_steps">Максимум шагов</label><input type="number" name="max_steps" min="1" max="256" value="128"></div>
-                <div class="form-group" id="instruction-revision-group" style="display:none;"><label data-i18n="instructions.field.revision">Ревизия</label><input type="text" id="instruction-revision-value" readonly autocomplete="off"></div>
+                <div class="form-group"><label data-i18n="instructions.field.timeout" data-optional>Тайм-аут, секунд</label><input type="number" name="timeout_seconds" min="1" max="3600" value="30"></div>
+                <div class="form-group"><label data-i18n="instructions.field.max_steps" data-optional>Максимум шагов</label><input type="number" name="max_steps" min="1" max="256" value="128"></div>
+                <div class="form-group" id="instruction-revision-group" style="display:none;"><label data-i18n="instructions.field.revision" data-optional>Ревизия</label><input type="text" id="instruction-revision-value" readonly autocomplete="off"></div>
                 <div class="hint-text" id="instruction-create-hint" style="margin-bottom:1rem;" data-i18n="instructions.create.hint">Создаётся минимальный безопасный шаблон: вход → выход без побочных эффектов. Визуальный редактор появится в следующем этапе.</div>
                 </div>
-                <div class="modal-actions"><button type="submit" class="btn btn-primary" id="instruction-submit-btn" data-i18n="instructions.btn.create">Создать</button><button type="button" class="btn btn-ghost" onclick="closeModal('instruction-modal')" data-i18n="common.cancel">Отмена</button></div>
+                <div class="modal-actions"><span class="form-legend" data-i18n="form.legend">Обязательные поля</span><button type="submit" class="btn btn-primary" id="instruction-submit-btn" data-i18n="instructions.btn.create">Создать</button><button type="button" class="btn btn-ghost" onclick="closeModal('instruction-modal')" data-i18n="common.cancel">Отмена</button></div>
             </form>
         </div>
     </div>
@@ -757,8 +759,8 @@
         <div class="modal-box">
             <div class="modal-header"><h2 data-i18n="settings.edit.title">Изменить настройки</h2><button class="modal-close" onclick="closeSettingsEdit()">&times;</button></div>
             <p class="hint-text" data-i18n="settings.server.restart_hint" style="margin-bottom:1rem;">Изменения настроек сервера требуют перезапуск GoAl.</p>
-            <div class="form-group"><label data-i18n="settings.server.listen">Адрес</label><input type="text" id="set-edit-listen" placeholder="127.0.0.1"></div>
-            <div class="form-group"><label data-i18n="settings.server.port">Порт</label><input type="number" id="set-edit-port" min="1" max="65535" placeholder="8088"></div>
+            <div class="form-group"><label data-i18n="settings.server.listen" data-required>Адрес</label><input type="text" id="set-edit-listen" placeholder="127.0.0.1"></div>
+            <div class="form-group"><label data-i18n="settings.server.port" data-required>Порт</label><input type="number" id="set-edit-port" min="1" max="65535" placeholder="8088"></div>
             <div class="form-group"><label data-i18n="settings.server.auth">Авторизация</label>
                 <label class="filter-switch"><span class="toggle-switch"><input type="checkbox" id="set-edit-auth" onchange="onSettingsAuthToggle()"><span class="toggle-slider"></span></span><span data-i18n="settings.server.auth.enable">Включить</span></label>
             </div>
@@ -772,6 +774,7 @@
                 <div class="form-group"><label data-i18n="settings.auth.confirm">Повторите пароль</label><input type="password" id="set-edit-admin-pass2" autocomplete="new-password"></div>
             </div>
             <div class="modal-actions">
+                <span class="form-legend" data-i18n="form.legend">Обязательные поля</span>
                 <button type="button" class="btn btn-primary" id="settings-save-btn" onclick="saveSettingsEdit()" data-i18n="common.save">Сохранить</button>
                 <button type="button" class="btn btn-ghost" onclick="closeSettingsEdit()" data-i18n="common.cancel">Отмена</button>
             </div>

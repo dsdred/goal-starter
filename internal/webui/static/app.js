@@ -587,6 +587,9 @@ function renderAll() {
     renderCommands();
     renderInstructions();
     updateLogInstanceSelect();
+    // The filter select options carry no data-i18n; rebuilding them on every
+    // render pass keeps #mf-runtime/#hf-model following a language switch.
+    updateFilterOptions();
     // Table labels change width with language/data: re-evaluate the shared
     // TABLE-iff-fits contract after the whole render pass.
     syncAllFit();
@@ -1523,8 +1526,8 @@ function openWizard(modelId) {
             }
         }
     }
-    updateWizardStep();
     document.getElementById('wizard-modal').style.display = 'flex';
+    updateWizardStep();
 }
 
 function closeWizard() { document.getElementById('wizard-modal').style.display = 'none'; }
@@ -1635,6 +1638,9 @@ function onWizRtModeChange() {
     const mode = document.querySelector('input[name=wiz-rt-mode]:checked').value;
     document.getElementById('wiz-rt-existing-section').style.display = mode === 'existing' ? '' : 'none';
     document.getElementById('wiz-rt-new-section').style.display = mode === 'new' ? '' : 'none';
+    // The mode switch changes which required fields are visible, so the
+    // shared form legend must re-sync with the new mode.
+    updateWizardStep();
 }
 
 function wizRuntimeReady() {
@@ -1664,6 +1670,18 @@ function updateWizardStep() {
     document.querySelectorAll('#wizard-modal .wizard-panel').forEach(function (p) {
         p.classList.toggle('active', parseInt(p.dataset.panel) === wizStep);
     });
+    // Form Field Standard: the shared legend appears only while the active
+    // wizard step carries at least one VISIBLE required field (the hidden
+    // «Создать» sub-section must not keep the legend alive on «Выбрать»).
+    const wizLegend = document.getElementById('wizard-legend');
+    const wizPanel = document.querySelector('#wizard-modal .wizard-panel.active');
+    if (wizLegend && wizPanel) {
+        const visibleRequired = Array.prototype.some.call(wizPanel.querySelectorAll('[data-required]'), function (l) {
+            const r = l.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+        });
+        wizLegend.hidden = !visibleRequired;
+    }
     document.getElementById('wiz-prev').style.display = wizStep > 1 ? '' : 'none';
     const nextBtn = document.getElementById('wiz-next');
     nextBtn.textContent = wizStep === 3 ? (wizEditId ? t('wizard.btn.save') : t('wizard.btn.create')) : t('wizard.btn.next');
@@ -2608,8 +2626,14 @@ function bindTooltipSystem() {
             // listener callbacks, so the modal guard hides BEFORE this
             // bubble-phase latch re-shows. Dismiss immediately in that case
             // (Owner 2026-12-08: opening a modal closes background tooltips,
-            // including the one latched by the click that opened it).
-            if (anyModalOverlayOpen()) tipHide();
+            // including the one latched by the click that opened it). A
+            // trigger living INSIDE the open overlay is not background: its
+            // own click-toggle keeps working there (UI-SERVICES-01 field help).
+            if (anyModalOverlayOpen()) {
+                const host = tEl.closest ? tEl.closest('.modal-overlay') : null;
+                const hostOpen = host && host.getBoundingClientRect().width > 0;
+                if (!hostOpen) tipHide();
+            }
             return;
         }
         // Outside click dismisses a latched (click/tap-activated) tooltip.
@@ -2923,6 +2947,12 @@ function closeSettingsEdit() {
 function onSettingsAuthToggle() {
     const auth = document.getElementById('set-edit-auth').checked;
     document.getElementById('set-edit-auth-section').style.display = auth ? '' : 'none';
+    // Form Field Standard: the conditional admin credentials are required only
+    // while the auth section is visible; the marker follows that state.
+    document.querySelectorAll('#set-edit-auth-section label[data-i18n]').forEach(function (l) {
+        if (auth) l.setAttribute('data-required', '');
+        else l.removeAttribute('data-required');
+    });
     updateAdminPassHint();
 }
 

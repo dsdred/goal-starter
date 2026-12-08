@@ -183,17 +183,20 @@ async function main() {
       const panel = document.querySelector('.wizard-panel[data-panel="2"]');
       if (!panel) return { found: false };
       const text = panel.innerText;
-      // Count actual label elements with the runtime i18n key (not substring matches in names)
+      // Owner 2026-12-08: the visible duplicate heading was removed from step 2;
+      // the mode group carries the accessible name via data-i18n-aria instead.
       const rtLabels = panel.querySelectorAll('[data-i18n="wizard.rt.label"]');
       const runtimeLabelCount = rtLabels.length;
+      const ariaCarrier = panel.querySelector('[data-i18n-aria="wizard.rt.label"]');
+      const rtAriaLabel = ariaCarrier ? (ariaCarrier.getAttribute('aria-label') || '') : '';
       const rawKeys = ['wizard.rt.existing', 'wizard.rt.new', 'wizard.rt.select_mode', 'wizard.rt.create_mode'];
       const foundRaw = rawKeys.filter(k => text.includes(k));
       const hasVybrat = text.includes('Выбрать');
       const hasSozdat = text.includes('Создать');
-      return { found: true, runtimeLabelCount, foundRaw, hasVybrat, hasSozdat, text: text.slice(0, 300) };
+      return { found: true, runtimeLabelCount, rtAriaLabel, foundRaw, hasVybrat, hasSozdat, text: text.slice(0, 300) };
     });
-    suite.log('D.1 Wizard step 2: exactly one "Runtime" label element', rtStepInfo.found && rtStepInfo.runtimeLabelCount === 1,
-      `labelCount=${rtStepInfo.runtimeLabelCount} text=${JSON.stringify(rtStepInfo.text.slice(0, 150))}`);
+    suite.log('D.1 Wizard step 2: no visible duplicate heading; the mode group carries an accessible name', rtStepInfo.found && rtStepInfo.runtimeLabelCount === 0 && rtStepInfo.rtAriaLabel.length > 0,
+      `labelCount=${rtStepInfo.runtimeLabelCount} aria=${JSON.stringify(rtStepInfo.rtAriaLabel)} text=${JSON.stringify(rtStepInfo.text.slice(0, 150))}`);
     suite.log('D.2 Wizard step 2: no raw i18n keys', rtStepInfo.found && rtStepInfo.foundRaw.length === 0, `found=${JSON.stringify(rtStepInfo.foundRaw)}`);
     suite.log('D.3 Wizard step 2: shows "Выбрать" + "Создать"', rtStepInfo.found && rtStepInfo.hasVybrat && rtStepInfo.hasSozdat,
       `vybrat=${rtStepInfo.hasVybrat} sozdat=${rtStepInfo.hasSozdat}`);
@@ -348,7 +351,7 @@ async function main() {
       suite.log('F.2 Drag handle present and visible', pipeGeom.dragPresent && pipeGeom.dragVisible);
       suite.log('F.3 Header row: all 6 elements in one visual row', pipeGeom.sameRow, `ys=${JSON.stringify(pipeGeom.ys)}`);
       suite.log('F.4 Model select has dark background', pipeGeom.selBgColor !== 'rgb(255, 255, 255)' && pipeGeom.selBgColor !== 'rgba(0, 0, 0, 0)', `bg=${pipeGeom.selBgColor}`);
-      suite.log('F.5 Add button text is "Добавить модель" (no "+")', pipeGeom.addText === 'Добавить модель', `text=${JSON.stringify(pipeGeom.addText)}`);
+      suite.log('F.5 Add button text is "Добавить сервис" (no "+")', pipeGeom.addText === 'Добавить сервис', `text=${JSON.stringify(pipeGeom.addText)}`);
       const isTrashLike = pipeGeom.removeSvgPath && !pipeGeom.removeSvgPath.match(/M6 18L18 6|M18 6L6 18/);
       suite.log('F.6 Delete button is trash icon (not red X)', isTrashLike, `svg=${pipeGeom.removeSvgPath}`);
     }
@@ -366,7 +369,7 @@ async function main() {
       const rawKeys = document.body.innerText.match(/[a-z]+\.[a-z_]+\.[a-z_]+/g) || [];
       return { sidebarLabels, rawKeys: rawKeys.slice(0, 5) };
     });
-    suite.log('G.1 EN switch: sidebar labels are English', enCheck.sidebarLabels.some(l => /Models|Pipelines|Logs|History/i.test(l)),
+    suite.log('G.1 EN switch: sidebar labels are English', enCheck.sidebarLabels.some(l => /Services|Pipelines|Logs|History/i.test(l)),
       `labels=${JSON.stringify(enCheck.sidebarLabels)}`);
     suite.log('G.2 EN switch: no raw i18n keys in body', enCheck.rawKeys.length === 0, `keys=${JSON.stringify(enCheck.rawKeys)}`);
     // Switch back to RU
@@ -377,7 +380,7 @@ async function main() {
       const rawKeys = document.body.innerText.match(/[a-z]+\.[a-z_]+\.[a-z_]+/g) || [];
       return { sidebarLabels, rawKeys: rawKeys.slice(0, 5) };
     });
-    suite.log('G.3 RU switch back: sidebar labels are Russian', ruCheck.sidebarLabels.some(l => /Модели|Пайплайны|Логи|История/.test(l)),
+    suite.log('G.3 RU switch back: sidebar labels are Russian', ruCheck.sidebarLabels.some(l => /Сервисы|Пайплайны|Логи|История/.test(l)),
       `labels=${JSON.stringify(ruCheck.sidebarLabels)}`);
     suite.log('G.4 RU switch back: no raw i18n keys in body', ruCheck.rawKeys.length === 0, `keys=${JSON.stringify(ruCheck.rawKeys)}`);
 

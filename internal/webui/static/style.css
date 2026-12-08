@@ -160,7 +160,7 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
 .modal-header h2 { font-size: 1.2rem; font-weight: 600; }
 .modal-close { background: none; border: none; color: var(--text-muted); font-size: 1.5rem; cursor: pointer; line-height: 1; }
 .modal-close:hover { color: var(--text-primary); }
-.modal-actions { display: flex; gap: 8px; margin-top: 1.5rem; justify-content: flex-end; }
+.modal-actions { display: flex; gap: 8px; margin-top: 1.5rem; justify-content: flex-end; flex-wrap: wrap; }
 /* Shared modal shell (I-4 Owner 2.7): when the dialog is height-bounded the
    header and the action bar stay visible and only the .modal-body region
    scrolls, so the buttons remain reachable at small window heights. The
@@ -1192,3 +1192,24 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
 .view-header-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .ins-help-btn { width: 18px; height: 18px; flex-shrink: 0; }
 .ins-help-btn svg { width: 16px; height: 16px; }
+
+/* Form Field Standard (UI-SERVICES-01 Owner 2026-12-08): one shared visual
+   language for every input form. A required field carries a small theme-accent
+   circular marker (6 px) before its label; an optional field carries an
+   invisible spacer of the same size so both label texts start on one vertical
+   line. The markers are decorative (attribute selectors, never tab stops);
+   requiredness semantics stay on the controls (native required / aria-required
+   / app validation — all unchanged). The shared form legend reuses the same
+   dot component and sits left of the action buttons. */
+.form-group label[data-required],
+.form-group label[data-optional] { display: flex; align-items: center; gap: 8px; }
+.form-group label[data-required]::before,
+.form-legend::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: 0 0 auto; }
+.form-group label[data-optional]::before { content: ""; width: 6px; height: 6px; flex: 0 0 auto; }
+.form-legend { display: flex; align-items: center; gap: 8px; margin-right: auto; color: var(--text-secondary); font-size: 0.85rem; }
+/* The class display would otherwise outrank the UA [hidden] rule. */
+.form-legend[hidden] { display: none; }
+.field-label-row { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.field-label-row label { margin-bottom: 0; }
+.field-info { width: 18px; height: 18px; flex-shrink: 0; }
+.field-info svg { width: 16px; height: 16px; }

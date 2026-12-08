@@ -246,9 +246,9 @@ async function main() {
     await page.evaluate(() => window.navigate('adv-runtimes'));
     await page.waitForTimeout(250);
     const cols = await page.evaluate(() => [...document.querySelectorAll('#runtimes-table-wrap thead th')].map(th => th.textContent.trim()));
-    suite.log('desktop table columns = Имя / Исполняемый файл / Рабочая папка / actions',
+    suite.log('desktop table columns = Название / Исполняемый файл / Рабочая папка / actions',
       cols.length === 4 &&
-        /Имя|Name/i.test(cols[0]) &&
+        /Название|Имя|Name/i.test(cols[0]) &&
         /Исполняемый|Executable/i.test(cols[1]) &&
         /Рабочая папка|Workdir|Working/i.test(cols[2]) &&
         cols[3].trim() === '',

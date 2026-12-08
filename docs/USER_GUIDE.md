@@ -1,6 +1,6 @@
 # GoAl — User Guide
 
-GoAl is a lightweight cross-platform manager for local AI runtimes and models. One binary for Windows and Linux.
+GoAl is a lightweight cross-platform manager for local AI runtimes and services. One binary for Windows and Linux.
 
 ---
 
@@ -12,7 +12,7 @@ GoAl is a lightweight cross-platform manager for local AI runtimes and models. O
 4. [Web Interface](#web-interface)
 5. [API](#api)
 6. [Instance Management](#instance-management)
-7. [Models](#models)
+7. [Services](#services)
 8. [Pipelines](#pipelines)
 9. [Saved Commands](#saved-commands)
 10. [Instructions](#instructions)
@@ -286,12 +286,12 @@ After starting, GoAl is available at: **http://127.0.0.1:8088**
 - **Dashboard** — overview of all instances and their statuses
 - **Instance Management** — start, stop, restart
 - **Runtime CRUD** — configure AI runtimes
-- **Model CRUD** — configure launch definitions (runtime + launch args + environment)
+- **Service CRUD** — configure launch definitions (runtime + launch args + environment)
 - **Launch History** — persistent terminal instance records (survives restart)
 - **Health Monitoring** — check runtime availability
 - **Metrics** — built-in application metrics
 - **Resource Monitoring** — read-only CPU / RAM / GPU and per-process RAM observation (Resources page, advanced group)
-- **Saved Commands** — named, reusable control actions (start / stop / restart) for a Model or a Pipeline (Commands page, main sidebar)
+- **Saved Commands** — named, reusable control actions (start / stop / restart) for a Service or a Pipeline (Commands page, main sidebar)
 - **Theme** — System / Dark / Light (sidebar footer, persisted in browser localStorage)
 - **Language** — Russian / English (sidebar footer, persisted in browser localStorage)
 - **Server connection status** — the sidebar "Server" dot reflects live reachability (green = reachable, red = unreachable). If the server becomes unreachable, a red banner appears at the top of the page; when the connection is restored, the banner disappears and a short "connection restored" notification is shown. Detection polls `GET /api/v1/health` every 5 seconds and reacts immediately to browser network offline/online events.
@@ -343,7 +343,7 @@ It observes; it never starts, stops, or schedules anything.
     never as a fabricated `0`. If none of the three is reported, the card shows no
     extra block.
 - **GoAl processes** — one card per tracked live launch of GoAl (starting,
-  running, stopping) and per identity-confirmed orphan, showing the model,
+  running, stopping) and per identity-confirmed orphan, showing the service,
   runtime, PID and RAM usage (RSS). Pipeline launches also name their pipeline
   and component entry. An `unavailable` RSS (e.g. the process exited before the
   sample completed or its identity could not be confirmed) renders as `—` with
@@ -361,7 +361,7 @@ It observes; it never starts, stops, or schedules anything.
   compute-apps source reports which GoAl processes are running on which GPU, the
   page shows the **observed** association in both directions: an **Observed GoAl
   processes** block on each GPU card whose title carries the associated-process
-  count and whose process list (model name, pipeline component when present, PID)
+  count and whose process list (service name, pipeline component when present, PID)
   is collapsed by default — click the title to expand it — and compact **GPU #0 /
   GPU #1** chips on each GoAl process card whose full GPU identity is available in
   the chip tooltip and a collapsed **Details** block. A single note at the top of
@@ -503,10 +503,10 @@ secret vault.
 
 ### What is an Instance?
 
-- **Model** — configured launch definition (runtime reference + launch args + environment)
+- **Service** — configured launch definition (runtime reference + launch args + environment); the internal entity name in the API and storage is Model
 - **Instance** — a process launch (runtime entity) with a lifecycle state
 
-One model can create multiple instances. Stopping an instance does not delete the model. Restart reuses the same instance: the old process is stopped and a new process is started under the same instance ID. Restart uses the model's **current** configuration — arguments, environment, and runtime edits made after the initial launch are picked up on restart (for pipeline-owned instances, the pipeline entry's `Args` override continues to win, all-or-nothing). If the model, its runtime, or the owning pipeline entry no longer exists, the restart fails with a bounded error instead of silently relaunching the old configuration.
+One service can create multiple instances. Stopping an instance does not delete the service. Restart reuses the same instance: the old process is stopped and a new process is started under the same instance ID. Restart uses the service's **current** configuration — arguments, environment, and runtime edits made after the initial launch are picked up on restart (for pipeline-owned instances, the pipeline entry's `Args` override continues to win, all-or-nothing). If the service, its runtime, or the owning pipeline entry no longer exists, the restart fails with a bounded error instead of silently relaunching the old configuration.
 
 **State semantics:** `RUNNING` means the child process is alive. It does **not** guarantee that the runtime has finished loading the model, that its HTTP inference endpoint is accepting connections, or that no other process shares the same port. GoAl is runtime-agnostic and tracks process liveness only; runtime readiness is the responsibility of the external runtime.
 
@@ -549,7 +549,7 @@ information ("Exit code: N").
 
 ### Orphaned processes (UNMANAGED)
 
-After a GoAl restart, a previously active instance whose process may still be running outside GoAl is shown as **UNMANAGED** ("May still be running outside GoAl") — on the Instances page and on the Models page (the model row shows the UNMANAGED badge with the instance PID; no Start/Stop/Restart action is offered while the instance is `orphan`, so a second copy of the model is not launched by mistake). Two actions are available:
+After a GoAl restart, a previously active instance whose process may still be running outside GoAl is shown as **UNMANAGED** ("May still be running outside GoAl") — on the Instances page and on the Services page (the service row shows the UNMANAGED badge with the instance PID; no Start/Stop/Restart action is offered while the instance is `orphan`, so a second copy of the service is not launched by mistake). Two actions are available:
 
 - **Dismiss** — safe reconciliation: the record moves to `stale`, but the process is **not touched**. Use it when you are sure the process is gone or you will stop it yourself.
 - **Kill** — destructive: actually terminates the orphan process. The UI asks for explicit confirmation. Before every signal GoAl re-verifies the process identity (executable + start time); if it cannot confirm the identity, the kill is refused and the orphan stays listed (retry, or Dismiss). On Windows the process is terminated immediately; on Linux a graceful stop (5 s) is attempted first, then a forced kill. If the process is already gone, the record is reconciled without sending any signal.
@@ -580,14 +580,19 @@ curl -X POST http://127.0.0.1:8088/api/v1/instances/INSTANCE_ID/restart
 
 ---
 
-## Models
+## Services
 
-A **Model** is a configured launch definition: a runtime reference, launch arguments,
+A **Service** is a configured launch definition: a runtime reference, launch arguments,
 and environment. All launch parameters (`--host`, `--port`, `-m`, `--mmproj`, etc.)
 are expressed through Args. Physical model files (GGUF, MMProj) are not separate
 entities — they are ordinary launch arguments.
 
-**Args editor syntax.** The Args field (in the model wizard and the Pipeline
+> **Terminology.** "Service" is the user-facing name of the managed Model entity.
+> In the API, storage, and configuration the entity and its fields remain
+> `models` / `model_id`. The term "model" is kept where it really means an AI
+> model (weight files, layers, inference parameters).
+
+**Args editor syntax.** The Args field (in the service wizard and the Pipeline
 "Custom" args) is a command line. It is split into individual tokens on
 whitespace; wrap a token in double quotes to keep its inner spaces in one
 argument (e.g. `-m "E:\models\my model.gguf"`). Inside double quotes a backslash
@@ -596,7 +601,7 @@ so JSON values pass through intact, e.g.
 `--chat-template-kwargs "{\"reasoning_effort\":\"medium\"}"` is sent to the runtime
 as the single argument `{"reasoning_effort":"medium"}`. Outside quotes a backslash
 is a literal character, so Windows paths such as `E:\models\m.gguf` are kept as
-typed. The exact same rules apply to the model Args and to a Pipeline entry's
+typed. The exact same rules apply to the service Args and to a Pipeline entry's
 Custom Args.
 
 ### Variable references
@@ -614,7 +619,7 @@ configurations portable across machines.
 **Examples:**
 
 ```
-# Model Args (portable across machines):
+# Service Args (portable across machines):
 -m ${GOAL_DATA}/models/my-model.gguf --port 8080
 
 # Runtime executable:
@@ -632,19 +637,19 @@ HF_HOME=${GOAL_DATA}/hf-cache
 - **No recursion:** if `A` is set to `${B}`, then `${A}` resolves to the literal text `${B}` (not to B's value).
 - **Export/Import** carries these references **as written**: the bundle stores the raw `${VAR}` text, not the resolved path, so the target machine resolves it at launch time. Environment **values** are never exported (only their key names, as advisory metadata). See [Portable Configuration](#portable-configuration-export--import).
 
-### Creating a Model
+### Creating a Service
 
 **Via Web Interface:**
 
-1. Go to the **Models** section
-2. Click **+ Add model**
+1. Go to the **Services** section
+2. Click **Add** — the **New service** wizard opens
 3. Fill in the fields:
-    - Model name
+    - Service name
     - Select runtime
     - AutoStart (optional)
     - Environment variables (optional)
     - Launch Args (optional)
-4. Click **Save**
+4. Click **Create**
 
 **Via API:**
 
@@ -670,12 +675,12 @@ than a `--flag`. Ordinary launch parameters belong in Args.
 **Semantics:**
 
 - Variables are passed to the child process at launch time. The child
-  inherits the GoAl parent environment; runtime-level and model-level
-  variables override parent values (model overrides runtime).
+  inherits the GoAl parent environment; runtime-level and service-level
+  variables override parent values (service overrides runtime).
 - They are **not** command-line arguments and **not** macros/substitutions
   inside Args. They are a separate channel.
 - Values are **write-only**: the API accepts them on create/update but never
-  returns them to the client. The Edit Model wizard shows existing keys
+  returns them to the client. The Edit Service wizard shows existing keys
   without revealing values. Leaving an existing key unchanged preserves its
   value. Replacing a value requires explicitly typing a new value. Deleting
   a variable requires removing its row.
@@ -693,7 +698,7 @@ the external runtime and its dependencies.
 
 ### Example: llama.cpp with Qwen GGUF
 
-A typical llama.cpp model configuration:
+A typical llama.cpp service configuration:
 
 ```bash
 curl -X POST http://127.0.0.1:8088/api/v1/models \
@@ -723,45 +728,45 @@ Returns the full command that will be executed.
 
 ## Pipelines
 
-A **Pipeline** is an ordered group of existing Models that start, stop, and restart
-together. It is a *launcher* over your models — it does not create new models and does
+A **Pipeline** is an ordered group of existing Services that start, stop, and restart
+together. It is a *launcher* over your services — it does not create new services and does
 not store its own launch parameters.
 
-**Repeatable entries.** The same Model may appear in a pipeline **more than once** as
+**Repeatable entries.** The same service may appear in a pipeline **more than once** as
 independent entries (e.g. `Qwen3.8-27B` on `--port 8081` and again on `--port 8082`).
 Each entry is a distinct launch with its own identity; the list order is the launch order.
 
 **Per-entry Args mode (all-or-nothing, explicit).** Each entry chooses one of two modes in a
-compact segmented control: **From model** (the model's own Args are used) or **Custom**
-(a textarea, with the note "Model arguments are fully replaced."). A Custom value is a complete
-launch command that **fully replaces** the model's Args for that entry (no merge, no append);
-two entries of one model can therefore launch with different arguments. The mode is applied
-only at launch; the model's stored Args are never modified. The Launch History shows exactly
+compact segmented control: **From service** (the service's own Args are used) or **Custom**
+(a textarea, with the note "Service arguments are fully replaced."). A Custom value is a complete
+launch command that **fully replaces** the service's Args for that entry (no merge, no append);
+two entries of one service can therefore launch with different arguments. The mode is applied
+only at launch; the service's stored Args are never modified. The Launch History shows exactly
 what ran, including overrides.
 
 **Group lifecycle (per entry).**
 - **Start** launches the entries in list order, sequentially and best-effort: a failure on
   one entry does not stop the rest, and already-started entries are not rolled back. An entry
-  yields `already-running` when the model already has an active instance owned by another
+  yields `already-running` when the service already has an active instance owned by another
   pipeline or started manually — a pipeline never adopts another owner's instance. Within one
-  pipeline, two entries of the same model launch two independent instances. An entry whose
-  model's latest instance is `orphan` is skipped (`orphan-skipped`).
+  pipeline, two entries of the same service launch two independent instances. An entry whose
+  service's latest instance is `orphan` is skipped (`orphan-skipped`).
 - **Stop** stops only the instances the pipeline started, per entry, in **reverse** order.
-  Manually started instances of the same model are untouched.
+  Manually started instances of the same service are untouched.
 - **Restart** = reverse stop, then an always-forward start of all entries.
-- The list shows a **Models-style inline icon strip** — stopped: Start + Edit + Delete;
+- The list shows a **Services-style inline icon strip** — stopped: Start + Edit + Delete;
   running: Restart + Stop + Edit + Delete. A **State** column
   aggregates the entries' live states (running / starting / stopping / failed / orphan /
-  stopped), and repeated models render once per entry with their own state.
+  stopped), and repeated services render once per entry with their own state.
 
 **Autostart (distinct from the Start button).** A pipeline has an **Active** toggle
 ("Pipeline autostart"). This is a *startup setting only* — it does not affect the manual
 **Start** action. When GoAl starts, `Active` pipelines launch **all** their entries
-(before model-level autostart), so a model covered by both mechanisms gets instances owned
+(before service-level autostart), so a service covered by both mechanisms gets instances owned
 by the pipeline. (The legacy per-entry `AutoStart` field is preserved in storage for
 backward compatibility but no longer gates any launch.)
 
-**Integrity (no implicit cascade).** Deleting a model that a pipeline references returns a
+**Integrity (no implicit cascade).** Deleting a service that a pipeline references returns a
 conflict — edit or delete the pipeline first. Structural edits (add/remove/reorder entries)
 and deletion are refused with a conflict while the pipeline has active owned instances;
 rename, Args, and `Active` can always be changed.
@@ -769,16 +774,16 @@ rename, Args, and `Active` can always be changed.
 **Via Web Interface:**
 1. Go to the **Pipelines** section
 2. Click **+ Create pipeline**
-3. Enter a name, optionally enable **Pipeline autostart**, and for each block pick the model
-    and an args mode (**From model** or **Custom**); the blocks stack top to bottom in launch
-    order — add more with **+ Add model** and reorder with the ↑/↓ buttons (× removes a block)
+3. Enter a name, optionally enable **Pipeline autostart**, and for each block pick the service
+    and an args mode (**From service** or **Custom**); the blocks stack top to bottom in launch
+    order — add more with **Add service** and reorder with the ↑/↓ buttons (× removes a block)
 4. **Start / Stop / Restart / Edit / Delete** act on the whole group via the inline icon
     strip; the per-entry status chips and the **State** column show running/stopped/orphan state
 5. **Per-component control.** A chip whose entry is precisely attributed to one running
     component offers inline **Stop** and **Restart**; once that component has exited or
     failed, the chip offers **Start** (the same instance is relaunched under its existing
     ID). Each control acts only on that component's instance — sibling entries in the same
-    pipeline and other copies of the same model are not touched. An entry that cannot be
+    pipeline and other copies of the same service are not touched. An entry that cannot be
     attributed to a single instance (e.g. a legacy pipeline) shows no per-component buttons;
     use the pipeline-wide Start in that case.
 
@@ -787,13 +792,13 @@ rename, Args, and `Active` can always be changed.
 ## Saved Commands
 
 A **saved command** is a named, reusable control action you can run again in one click.
-It targets either a **Model** or a **Pipeline** and performs one of three actions —
+It targets either a **Service** or a **Pipeline** and performs one of three actions —
 **Start**, **Stop**, or **Restart** — by delegating to the same control path the per-object
 buttons use, so a saved command behaves exactly like clicking the corresponding button on the
 target. There is no separate "instance" command type: saved commands cover the six
-Model/Pipeline × Start/Stop/Restart combinations only.
+Service/Pipeline × Start/Stop/Restart combinations only.
 
-Open the **Commands** page (in the main sidebar, alongside Models and Pipelines). It lists every
+Open the **Commands** page (in the main sidebar, alongside Services and Pipelines). It lists every
 saved command with its name, target, action, and target status. On wide screens it is a table; on
 narrow screens it reflows into cards automatically.
 
@@ -801,8 +806,8 @@ narrow screens it reflows into cards automatically.
 
 1. Click **Add**.
 2. Enter a **Name** (a display label you choose — it is not tied to the target's name).
-3. Pick the **Target type** — Model or Pipeline.
-4. Pick the **Target** from the list of existing models or pipelines.
+3. Pick the **Target type** — Service or Pipeline.
+4. Pick the **Target** from the list of existing services or pipelines.
 5. Pick the **Action** — Start, Stop, or Restart.
 6. Save. The command is stored by the target's stable ID.
 
@@ -832,7 +837,7 @@ on the target). A command whose target no longer exists cannot be run.
 
 ### Missing targets
 
-If a command's target (Model or Pipeline) is later **deleted**, the command is **kept** —
+If a command's target (Service or Pipeline) is later **deleted**, the command is **kept** —
 deleting a target does not remove the saved commands that reference it, and deleting a command
 does not delete its target. The command is shown with a **Target missing** status in place of a
 name, and its **Run** action is **hidden** (not merely disabled) until the target is restored or
@@ -844,7 +849,7 @@ name without you doing anything.
 ### Deleting a command
 
 Click **Delete** to remove a saved command. This removes only the command record; the target
-(Model or Pipeline) and anything it launched are left untouched.
+(Service or Pipeline) and anything it launched are left untouched.
 
 ### Storage and portability
 
@@ -860,7 +865,7 @@ commands to another machine, use a full repository backup, not the portable bund
 An **instruction** is a declarative, versioned **block graph** (a *Definition*) that GoAl executes
 server-side on demand. An instruction can query the current instance and resource state, evaluate a
 condition, set a variable, and dispatch a **saved command** — so a repeatable scenario ("check the
-GPUs, then stop the model if it is busy") is stored once and run in one click.
+GPUs, then stop the service if it is busy") is stored once and run in one click.
 
 Execution is performed by the single ADR 029 engine inside the GoAl process. There is no separate
 runner, and an instruction never executes an arbitrary command line: lifecycle side effects happen
@@ -944,7 +949,7 @@ is no separate copy endpoint: a copy is an ordinary create.
 
 Click **Delete** to open GoAl's styled confirmation dialog, which names the instruction. No
 browser-native `confirm()` is involved. Deleting removes **only the instruction**: related saved
-commands, models and pipelines are **not** touched, and there is **no cascade**. Runs already
+commands, services and pipelines are **not** touched, and there is **no cascade**. Runs already
 recorded keep their snapshot. Cancelling writes nothing; after a successful delete the list
 refreshes, and on an error the row stays with a localized message.
 
@@ -989,7 +994,7 @@ screen. Returning to the page restores state from the backend, not from memory.
 
 Click **Cancel run** to request cancellation. Cancellation is **cooperative**: the request is sent,
 and the modal then shows the state the record actually reaches. A command already dispatched to a
-model or pipeline **cannot be recalled** — GoAl promises no rollback and performs none.
+service or pipeline **cannot be recalled** — GoAl promises no rollback and performs none.
 
 ### Run results
 
@@ -1013,7 +1018,7 @@ history as a durable record.
 
 Instructions are stored in the repository file (`goal_repo.json`, schema v10) by stable ID with
 their revision and timestamps. They are **not** part of the portable Configuration bundle: a
-portable export/import carries runtimes, models and pipelines only, and neither adds nor removes
+portable export/import carries runtimes, services and pipelines only, and neither adds nor removes
 instructions on the target machine. To move instructions to another machine, use a full repository
 backup.
 
@@ -1030,13 +1035,13 @@ Runtime names must be unique (case-insensitive). Creating or renaming a runtime 
 **Via Web Interface:**
 
 1. Go to **Runtimes** section
-2. Click **Create Runtime**
+2. Click **Create runtime**
 3. Fill in the fields:
    - Runtime name
    - Executable path
    - Working directory (optional)
    - Environment variables (optional)
-4. Click **Save**
+4. Click **Create**
 
 **Via API:**
 
@@ -1052,14 +1057,14 @@ curl -X POST http://127.0.0.1:8088/api/v1/runtimes \
   }'
 ```
 
-Launch arguments belong to the **Model**, not the runtime; the runtime API accepts only
+Launch arguments belong to the **service**, not the runtime; the runtime API accepts only
 `id`, `name`, `executable`, `working_directory`, and `environment`.
 
 ### Health Check
 
 GoAl automatically checks runtime health every 30 seconds with a **TCP connect**
 (3-second timeout). Checks are **instance-based**: the target `host:port` is derived from
-each model's launch args (`--host` / `--port`; host defaults to `127.0.0.1`, and a model
+each service's launch args (`--host` / `--port`; host defaults to `127.0.0.1`, and a service
 without `--port` is skipped), grouped per runtime. There is no `healthCheck` object to
 configure on a runtime via the API or Web UI, and no HTTP-path check — only TCP
 reachability. Results are exposed at `GET /api/v1/runtimes/health` (all runtimes) and
@@ -1113,14 +1118,14 @@ curl "http://127.0.0.1:8088/api/v1/logs?page=2&page_size=50"
 
 ## Portable Configuration (Export / Import)
 
-Export and import your runtimes, models, and pipelines as a single portable JSON file.
+Export and import your runtimes, services, and pipelines as a single portable JSON file.
 
 ### Web UI
 
 Navigate to **Settings → Portable Configuration**.
 
 **Export:**
-1. Choose a scope: **All** (default), **Runtime**, **Model**, or **Pipeline**.
+1. Choose a scope: **All** (default), **Runtime**, **Service**, or **Pipeline**.
 2. If a specific scope is selected, choose the entity from the dropdown.
 3. Click **Download**. When the page is served over a **secure origin** (HTTPS, or `localhost` / `127.0.0.1`) in a browser that provides the native save-dialog capability, GoAl opens the system save dialog, where you choose the file name and the destination; the suggested file name is `goal-portable-config.json`. GoAl does not learn or store the destination you select. On a **plain-HTTP address reached by a non-loopback host name** (for example `http://server-name:8088`) the browser does not expose that capability at all — this is a property of the address, not of GoAl: serve GoAl over HTTPS, or use it from the machine itself, to get the dialog back (see [HTTPS access and secure origin](#https-access-and-secure-origin)). In any other unsupported browser, GoAl falls back to the ordinary browser download: `goal-portable-config.json` is written to the browser's own download location according to the browser's settings, and GoAl cannot offer a destination choice there.
 
@@ -1142,7 +1147,7 @@ The same API is available via `curl` for scripting:
 curl -b "goal_session=..." -o goal-portable-config.json \
   "http://127.0.0.1:8088/api/v1/export"
 
-# Export a single model (includes its runtime)
+# Export a single service (includes its runtime)
 curl -b "goal_session=..." -o goal-portable-config.json \
   "http://127.0.0.1:8088/api/v1/export?model_id=your-model-id"
 ```
@@ -1151,7 +1156,7 @@ The downloaded file is named `goal-portable-config.json`. It contains the full d
 
 **Security notes:**
 - Environment **values** are NOT exported. Only environment **key names** (`environment_keys`) are included as advisory metadata.
-- Model **Args are exported unchanged** and may contain sensitive values you supplied (API keys, tokens in command-line arguments). **Inspect Args before sharing the file.**
+- Service **Args are exported unchanged** and may contain sensitive values you supplied (API keys, tokens in command-line arguments). **Inspect Args before sharing the file.**
 
 ### Import
 
@@ -1170,15 +1175,15 @@ curl -b "goal_session=..." -X POST -H "X-CSRF-Token: <token>" \
 **Import behavior:**
 - The exported JSON file can be imported directly as the POST body.
 - Conflict policy is **RESTORE** (ADR 018; it supersedes the 2026-09-25 SKIP EXISTING amendment of ADR 014). Every entity in the file is classified exactly once: **new** (will be created), **update** (will be restored), **unchanged** (already matches the file, nothing to write), or **blocked**. A same-ID entity is matched by identity: if the stored record already carries the file's values it is unchanged, otherwise the restorable configuration the file describes is written onto the stored record. Nothing is ever overwritten wholesale, merged, copied, or automatically ID-remapped.
-- Identity: a Runtime is matched when its ID is present (a Runtime whose **name** is taken by a *different* ID is a blocking conflict, because names are unique case-insensitively); a Model or a Pipeline is matched by ID only — a same-name/different-ID Model or Pipeline is a distinct, new entity.
-- Blocked entities are those that can be neither created nor safely restored: a runtime whose **name** is claimed by a different runtime that would also write it, a Pipeline that carries **no model entries** (an empty Pipeline cannot exist in the repository), and any entity that depends on a blocked one. A bundle with at least one blocked entity imports **nothing** (HTTP 409 with the full plan and a reason per blocked entity). A reference to an entity that is not in the file at all is a file-validity error (HTTP 400), not a blocked plan.
+- Identity: a Runtime is matched when its ID is present (a Runtime whose **name** is taken by a *different* ID is a blocking conflict, because names are unique case-insensitively); a Service or a Pipeline is matched by ID only — a same-name/different-ID Service or Pipeline is a distinct, new entity.
+- Blocked entities are those that can be neither created nor safely restored: a runtime whose **name** is claimed by a different runtime that would also write it, a Pipeline that carries **no service entries** (an empty Pipeline cannot exist in the repository), and any entity that depends on a blocked one. A bundle with at least one blocked entity imports **nothing** (HTTP 409 with the full plan and a reason per blocked entity). A reference to an entity that is not in the file at all is a file-validity error (HTTP 400), not a blocked plan.
 - Runtime name contests are decided once, over the intended final state, and never depend on the order of entities in the file: every runtime that would write a name claimed by a different runtime is blocked — a pending restore beside a new runtime, two new runtimes, and a rename swap between two pending restores all block (a file that carries one Runtime name twice is rejected as invalid before planning, so the two-new-runtimes shape is a guarantee the planner holds, not a screen a user reaches). A runtime that keeps its own name never conflicts with itself, and an up-to-date runtime reserves its name without ever being blocked by the contest. The technical detail of a blocked runtime names the counterpart as `(related: <id>)`. If such a collision nevertheless survives planning, GoAl re-checks the final state before writing and reports it as an ordinary blocked conflict with nothing written.
 - Create and restore decisions are dependency-aware: an entity is written only when every entity it references is either written by this same import or already exists in the repository.
 - Pipeline entries are matched by **entry ID**, never by position: an entry in the file updates the stored entry with the same ID, an entry with an unknown ID is added, and a stored entry the file does not carry is dropped. An entry with an empty ID is allocated at write time.
 - Import is **atomic**: everything the plan creates or restores is written in a single durable save, and the in-memory state is rolled back if that save fails. A plan with nothing to create or restore leaves the repository file byte-identical.
 - A stored entity's **Environment values are preserved**: the file carries no values, so an import never takes them from the file and never clears them.
 - The server **revalidates and rebuilds the plan at import time** under the repository write lock; a dry-run is advisory only. If the repository changed in between, the real import re-plans and may report a conflict instead of importing.
-- Import does **not** launch models or pipelines immediately. Preserved `Active`/`AutoStart` flags apply on the next normal server startup.
+- Import does **not** launch services or pipelines immediately. Preserved `Active`/`AutoStart` flags apply on the next normal server startup.
 - `environment_keys` in the bundle are advisory only and are NOT restored as Environment entries on the target machine.
 - Variable references (`${VAR}`) are validated for syntax. Undefined variables are accepted (they will be resolved at launch time on the target machine).
 - Maximum file size: 10 MiB.
@@ -1388,7 +1393,7 @@ never touches user data (config, repository, audit, logs).
   in service mode and to stdout in foreground mode. The audit file is never
   mirrored into the Event Log.
 - **LocalSystem account:** the service has no interactive user profile.
-  Everything the service touches (config, `dataDir`, runtimes, models) must be
+  Everything GoAl touches (config, `dataDir`, runtimes, services) must be
   accessible to LocalSystem; locations under `C:\Users\<user>\…` are not a
   supported service configuration.
 - A stop request takes at most the unchanged 30 s application shutdown budget

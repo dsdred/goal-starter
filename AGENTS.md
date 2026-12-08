@@ -63,7 +63,18 @@ The repository is the project's long-term memory. Chat is workspace, not memory.
 
 ## UI consistency standard
 
-New sections inherit the existing GoAl UI components and layout patterns; the references are «Мои модели» (My Models), «Рантаймы» (Runtimes) and «Пайплайны» (Pipelines). Shared rules: status badge left; name after the status; supplementary information below; actions right; the create button is «Добавить» / «Add»; unified section headers; unified button sizes, fonts, paddings and radii; one scrollbar style; one modal style; one tooltip system; consistent adaptive (table/compact) behaviour; RU/EN and the existing themes; existing CSS components are reused, never re-implemented per section. Do not create a separate design for each section. Specialized interfaces — including the future visual editor — may own subject-specific components, but they inherit the common application design. No separate ADR or design system is created for this rule.
+New sections inherit the existing GoAl UI components and layout patterns; the references are «Сервисы» (Services), «Рантаймы» (Runtimes) and «Пайплайны» (Pipelines). Shared rules: status badge left; name after the status; supplementary information below; actions right; the create button is «Добавить» / «Add»; unified section headers; unified button sizes, fonts, paddings and radii; one scrollbar style; one modal style; one tooltip system; consistent adaptive (table/compact) behaviour; RU/EN and the existing themes; existing CSS components are reused, never re-implemented per section. Do not create a separate design for each section. Specialized interfaces — including the future visual editor — may own subject-specific components, but they inherit the common application design. No separate ADR or design system is created for this rule.
+
+Form Field Standard (Owner ratified 2026-12-08):
+
+1. Required fields use a theme-accent circular marker before the field label.
+2. Asterisks are not used as visual required-field indicators.
+3. Optional and required labels share the same alignment.
+4. Contextual field help uses the shared information tooltip component.
+5. Validation errors remain inline.
+6. Required-field semantics and accessibility must be preserved.
+7. Forms use a shared localized legend when required fields are present.
+8. New forms must reuse existing components and styles instead of introducing independent implementations.
 
 ## Documentation is part of the task
 
