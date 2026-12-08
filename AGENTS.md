@@ -13,6 +13,10 @@ Before completing a task, run:
 - `go test -race ./...`
 - `go vet ./...`
 - Windows and Linux builds where platform code changed
+- Formatting checks run under the toolchain pinned by `.go-version` (the one GitHub Actions' setup-go uses), not only the locally default `go`.
+- `gofmt -l` output is inspected in full, without any filter that could hide file names; PASS is valid only when the command exits 0 AND stdout is genuinely empty.
+- The shipped file contents are checked (terminating newline, line endings); before a commit, the staged bytes are verified identical to the checked bytes.
+- Never claim PASS on partial or filtered output.
 
 ## Development test host policy
 
