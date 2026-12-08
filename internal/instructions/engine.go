@@ -679,16 +679,31 @@ func (e *Engine) settle(ar *activeRun) {
 		// never "running" in the archive.
 		e.markTerminalLocked(ar, RunStateCancelled, "run_cancelled")
 	}
+	archived := copyExecutionResult(ar.result)
+	// Archive BEFORE dropping the active entry, both under this single lock:
+	// GetRun must never observe a run that exists in neither store. Pre-fix
+	// the archive ran after e.mu.Unlock(), opening a window where a settled
+	// fast run answered 404 run_not_found (owner task 2026-12-08, TEST-FLAKE
+	// signature 17). Lock order e.mu -> history.mu is the only direction in
+	// the package, so the nesting is deadlock-free.
+	e.history.Add(archived)
 	delete(e.active, ar.runID)
 	if cur, ok := e.byInstr[ar.instructionID]; ok && cur == ar.runID {
 		delete(e.byInstr, ar.instructionID)
 	}
-	archived := copyExecutionResult(ar.result)
 	e.mu.Unlock()
 
-	e.history.Add(archived)
+	if settleHook != nil {
+		settleHook(ar.runID)
+	}
 	close(ar.done)
 }
+
+// settleHook is a test-only observation point (nil in production): it runs
+// after the engine lock is released and before the history archive and the
+// handle close, letting a deterministic test observe the store state
+// mid-settle (owner task 2026-12-08 regression). Production never sets it.
+var settleHook func(runID string)
 
 // validateInputs checks the run arguments against the Definition's declared
 // input contract: unknown keys are rejected, missing required inputs are
