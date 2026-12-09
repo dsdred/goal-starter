@@ -594,7 +594,7 @@ async function main() {
     // ═══ SECTION 11: refresh boundary — manual + page-scoped, no hidden load ═══
     await setFixture(FIX_OK_GPU, 'RTX 4090');
     const beforeManual = reqCount;
-    await page.click('#view-resources .view-header button');
+    await page.click('#view-resources .view-header button[data-i18n="resources.refresh"]');
     await page.waitForTimeout(400);
     suite.log('11.1 manual Refresh button triggers a fetch', reqCount > beforeManual, `before=${beforeManual} after=${reqCount}`);
     // Leaving the view must stop sampling: no fetch while hidden.
@@ -986,7 +986,7 @@ async function main() {
 
     // Q: page-scoped refresh boundary — extended rows come from the same cache.
     const qBeforeManual = reqCount;
-    await page.click('#view-resources .view-header button');
+    await page.click('#view-resources .view-header button[data-i18n="resources.refresh"]');
     await page.waitForTimeout(400);
     suite.log('16.52 Q: manual Refresh refetches (page-scoped refresh preserved)', reqCount > qBeforeManual, `before=${qBeforeManual} after=${reqCount}`);
     await page.evaluate(() => window.navigate('models'));
@@ -1086,7 +1086,8 @@ async function main() {
     // tooltip + collapsed details); a per-edge VRAM value renders ONLY where
     // the source reported one — an unavailable edge is an absence, never a
     // repeated "VRAM —" row and never 0, covered by ONE muted explanation per
-    // block; the shared placement-semantics note renders ONCE per view.
+    // block; the shared placement-semantics note is reference information and
+    // lives in the page-header info tip (R-3.1B-UI-POLISH, Owner 2026-12-09).
     const setAssocOpen = async (d, open) => {
         if ((await d.evaluate(el => el.open)) !== open) {
             await d.locator('summary').click();
@@ -1104,10 +1105,11 @@ async function main() {
       aGpuAssocText.includes('Observed GoAl processes') &&
       (await aGpuAssoc.locator('.res-count').first().textContent()) === '1' &&
       (await aGpuDetails.evaluate(el => el.open)) === false);
-    suite.log('18.1a A: the placement note is NOT repeated in the card — it appears once per view',
+    suite.log('18.1a A: the placement note lives in the page-header info tip — zero inline copies in the view',
       !aGpuAssocText.includes('not proof of model placement') &&
-      (await page.locator('.res-view-note').count()) === 1 &&
-      (await contentText()).includes('not proof of model placement'));
+      !(await contentText()).includes('not proof of model placement') &&
+      (await page.locator('.res-view-note').count()) === 0 &&
+      ((await page.locator('#view-resources .view-header-title .ctx-info').first().getAttribute('data-tooltip')) || '').includes('not proof of model placement'));
     await setAssocOpen(aGpuDetails, true);
     aGpuAssocText = (await aGpuAssoc.textContent()) || '';
     suite.log('18.2 A: the expanded GPU list shows the instance with PID + measured VRAM',
@@ -1201,11 +1203,12 @@ async function main() {
     await setAssocOpen(ruGpuDetails, true);
     const ruAssocGpu = ((await aGpuCard.locator('.res-assoc').first().textContent()) || '');
     suite.log('18.20 RU: GPU-side section title localized (Наблюдаемые процессы GoAl)', ruAssocGpu.includes('Наблюдаемые процессы GoAl'));
-    suite.log('18.21 RU: VRAM label localized (Видеопамять); the placement note stays view-level and appears once',
+    suite.log('18.21 RU: VRAM label localized (Видеопамять); the placement note lives in the page-header info tip, localized there',
       ruAssocGpu.includes('Видеопамять') &&
       !ruAssocGpu.includes('не доказательство размещения модели') &&
-      (await page.locator('.res-view-note').count()) === 1 &&
-      (await contentText()).includes('не доказательство размещения модели'));
+      !(await contentText()).includes('не доказательство размещения модели') &&
+      (await page.locator('.res-view-note').count()) === 0 &&
+      ((await page.locator('#view-resources .view-header-title .ctx-info').first().getAttribute('data-tooltip')) || '').includes('не доказательство размещения модели'));
     await H.screenshot(page, ws, '18ru-assoc');
     await page.evaluate(() => window.setLanguage('en'));
     await page.waitForTimeout(400);
@@ -2095,16 +2098,27 @@ async function main() {
     // 22.11 keyboard activation: focus on the header info icon shows the shared
     // tooltip (focusin → tipShow); touch activation shares the click/latch path
     // already covered by ui-feedback.cjs 4.6/4.7.
-    await page.evaluate(() => {
-      const btn = document.querySelector('#resources-content .res-section-title .ctx-info.res-proc-note');
-      if (btn) btn.focus();
-    });
-    await page.waitForTimeout(250);
-    const tipKb = await page.evaluate(() => {
-      const tip = document.getElementById('goaltip');
-      return tip && tip.classList.contains('visible') ? 'visible' : 'hidden';
-    });
-    suite.log('22.11 keyboard focus on the header info icon shows the shared tooltip', tipKb === 'visible', `tip=${tipKb}`);
+    let tipKb = 'hidden';
+    let tries22 = 0;
+    // Hardened test-side (same intermittent family as 21.7, disclosed): the
+    // shipped 5 s poll rebuilds the section header, so a ONE-SHOT focus can
+    // land on a detached node. Bounded re-focus keeps the contract unchanged —
+    // focus must show the tooltip; the leg fails only when EVERY attempt fails.
+    for (let i = 0; i < 6; i++) {
+      await page.evaluate(() => {
+        const btn = document.querySelector('#resources-content .res-section-title .ctx-info.res-proc-note');
+        if (btn) btn.focus();
+      });
+      await page.waitForTimeout(250);
+      tipKb = await page.evaluate(() => {
+        const tip = document.getElementById('goaltip');
+        return tip && tip.classList.contains('visible') ? 'visible' : 'hidden';
+      });
+      if (tipKb === 'visible') break;
+      tries22++;
+      await page.waitForTimeout(300);
+    }
+    suite.log('22.11 keyboard focus on the header info icon shows the shared tooltip', tipKb === 'visible', `tip=${tipKb} tries=${tries22}`);
     await page.evaluate(() => {
       const btn = document.querySelector('#resources-content .res-section-title .ctx-info.res-proc-note');
       if (btn) btn.blur();
@@ -2112,6 +2126,138 @@ async function main() {
       if (tip) tip.classList.remove('visible');
     });
     await page.waitForTimeout(150);
+    // ═══ SECTION 23: R-3.1B-UI-POLISH — the association placement semantics is
+    // reference information: it lives in the ONE compact page-header info tip
+    // (ⓘ beside the «Ресурсы» / "Resources" title), never as an inline row
+    // (Owner 2026-12-09). Errors, warnings, unavailability and required
+    // actions stay visible in the view — never hidden in a tip. ═══
+    await page.evaluate(() => { window.setLanguage('en'); window.setTheme('light'); });
+    await setFixture(FIX_ASSOC_A, 'Observed GoAl processes');
+    await page.waitForTimeout(300);
+    // 23.1 ONE compact 18 px ⓘ beside the page title carries the note as its
+    // tooltip + accessible name; zero inline copies document-wide.
+    const hdrTip = await page.evaluate(() => {
+      const btn = document.querySelector('#view-resources .view-header-title .ctx-info');
+      const box = btn ? btn.getBoundingClientRect() : null;
+      const all = Array.from(document.querySelectorAll('[data-tooltip]'))
+        .filter(el => (el.getAttribute('data-tooltip') || '').includes('not proof of model placement'));
+      return {
+        present: !!btn,
+        w: box ? Math.round(box.width) : null,
+        h: box ? Math.round(box.height) : null,
+        dup: all.length,
+        tip: btn ? (btn.getAttribute('data-tooltip') || '') : '',
+        aria: btn ? (btn.getAttribute('aria-label') || '') : '',
+        inline: document.querySelectorAll('#resources-content .res-view-note').length,
+      };
+    });
+    suite.log('23.1 EN: one compact 18 px ⓘ beside the Resources title carries the placement note as tooltip and accessible name; zero inline copies',
+      hdrTip.present && hdrTip.w === 18 && hdrTip.h === 18 && hdrTip.dup === 1 && hdrTip.inline === 0 &&
+      hdrTip.tip.includes('not proof of model placement') && hdrTip.aria.includes('not proof of model placement'),
+      JSON.stringify(hdrTip));
+    await H.screenshot(page, ws, '23-header-help-en');
+    // 23.2 the freed row left no empty line or extra margin: the first content
+    // block follows the header with exactly the header's own bottom margin.
+    const gapGeo = await page.evaluate(() => {
+      const header = document.querySelector('#view-resources .view-header');
+      const first = document.querySelector('#resources-content').firstElementChild;
+      if (!header || !first) return null;
+      const mb = parseFloat(getComputedStyle(header).marginBottom);
+      const gap = Math.round((first.getBoundingClientRect().top - header.getBoundingClientRect().bottom) * 10) / 10;
+      return { mb, gap };
+    });
+    suite.log('23.2 no empty row or leftover margin: header→first-block gap equals the header margin-bottom (±1 px)',
+      gapGeo !== null && Math.abs(gapGeo.gap - gapGeo.mb) <= 1, JSON.stringify(gapGeo));
+    // 23.3 RU relocalization: the same key re-localizes tooltip and accessible name.
+    await page.evaluate(() => { window.setLanguage('ru'); window.setTheme('dark'); });
+    await page.waitForTimeout(400);
+    const ruTip = await page.evaluate(() => {
+      const btn = document.querySelector('#view-resources .view-header-title .ctx-info');
+      return btn ? { tip: btn.getAttribute('data-tooltip') || '', aria: btn.getAttribute('aria-label') || '' } : null;
+    });
+    suite.log('23.3 RU + dark: tooltip and accessible name re-localize from the same key',
+      ruTip !== null && ruTip.tip.includes('не доказательство размещения модели') && ruTip.aria.includes('не доказательство размещения модели'),
+      JSON.stringify(ruTip));
+    await H.screenshot(page, ws, '23-header-help-ru-dark');
+    // 23.4 narrow 390 EN: the title group never overflows; the ⓘ stays visible.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => { window.setLanguage('en'); window.setTheme('light'); });
+    await page.waitForTimeout(400);
+    const narrowTip = await page.evaluate(() => {
+      const grp = document.querySelector('#view-resources .view-header-title');
+      const btn = grp ? grp.querySelector('.ctx-info') : null;
+      return {
+        overflow: grp ? grp.scrollWidth - grp.clientWidth : null,
+        visible: btn ? btn.getBoundingClientRect().width > 0 : false,
+      };
+    });
+    suite.log('23.4 narrow 390 (EN): the header title group does not overflow and the ⓘ stays visible',
+      narrowTip.overflow !== null && narrowTip.overflow <= 0 && narrowTip.visible === true, JSON.stringify(narrowTip));
+    await H.screenshot(page, ws, '23-header-help-en-narrow');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.waitForTimeout(300);
+    // 23.5 keyboard: focus on the header ⓘ shows the shared goaltip carrying the
+    // note (click/touch latch path: ui-feedback.cjs 4.6/4.7 — not duplicated).
+    await page.evaluate(() => { const b = document.querySelector('#view-resources .view-header-title .ctx-info'); if (b) b.focus(); });
+    await page.waitForTimeout(300);
+    const tipKb23 = await page.evaluate(() => {
+      const tip = document.getElementById('goaltip');
+      return tip && tip.classList.contains('visible') ? (tip.textContent || '') : '';
+    });
+    suite.log('23.5 keyboard focus shows the shared tooltip carrying the note',
+      tipKb23.includes('not proof of model placement'), `tip=${tipKb23.slice(0, 80)}`);
+    await page.evaluate(() => {
+      const b = document.querySelector('#view-resources .view-header-title .ctx-info');
+      if (b) b.blur();
+      const tip = document.getElementById('goaltip');
+      if (tip) tip.classList.remove('visible');
+    });
+    await page.waitForTimeout(200);
+    // 23.6 refresh stability: the static header node survives the poll rebuild
+    // (marker property) with zero geometry drift and an unchanged tooltip.
+    const before236 = await page.evaluate(() => {
+      const b = document.querySelector('#view-resources .view-header-title .ctx-info');
+      if (!b) return null;
+      b.__polishMarker = true;
+      const r = b.getBoundingClientRect();
+      return { x: Math.round(r.left * 10) / 10, y: Math.round(r.top * 10) / 10, tip: b.getAttribute('data-tooltip') || '' };
+    });
+    await page.evaluate(() => window.loadResources());
+    await page.waitForTimeout(600);
+    const after236 = await page.evaluate(() => {
+      const b = document.querySelector('#view-resources .view-header-title .ctx-info');
+      if (!b) return null;
+      const r = b.getBoundingClientRect();
+      return { same: b.__polishMarker === true, x: Math.round(r.left * 10) / 10, y: Math.round(r.top * 10) / 10, tip: b.getAttribute('data-tooltip') || '' };
+    });
+    suite.log('23.6 the header ⓘ is static across a metrics refresh: same node, zero geometry drift, tooltip unchanged',
+      before236 !== null && after236 !== null && after236.same === true &&
+      Math.abs(before236.x - after236.x) <= 0.5 && Math.abs(before236.y - after236.y) <= 0.5 &&
+      before236.tip === after236.tip, JSON.stringify({ before236, after236 }));
+    // 23.7 no duplication across states: an unavailable association keeps
+    // exactly ONE ⓘ copy of the note document-wide and the unavailable banner
+    // stays visible (state-critical facts are never hidden in a tip).
+    await setFixture(FIX_ASSOC_UNAVAIL, 'association is unavailable');
+    await page.waitForTimeout(300);
+    const dup237 = await page.evaluate(() => {
+      const all = Array.from(document.querySelectorAll('[data-tooltip]'))
+        .filter(el => (el.getAttribute('data-tooltip') || '').includes('not proof of model placement'));
+      return {
+        dup: all.length,
+        banner: document.querySelectorAll('#resources-content .res-banner-muted').length,
+        inline: document.querySelectorAll('#resources-content .res-view-note').length,
+      };
+    });
+    suite.log('23.7 unavailable association: one ⓘ copy of the note document-wide; the unavailable banner stays visible',
+      dup237.dup === 1 && dup237.banner >= 1 && dup237.inline === 0, JSON.stringify(dup237));
+    // 23.8 the section ⓘ tips keep their OWN reference texts; none duplicates
+    // the placement note inside the view.
+    const secTips238 = await page.evaluate(() => Array.from(document.querySelectorAll('#resources-content .res-section-title .ctx-info')).map(el => el.getAttribute('data-tooltip') || ''));
+    suite.log('23.8 section header tips carry their own reference texts; none duplicates the placement note',
+      secTips238.length >= 1 && !secTips238.some(t => t.includes('not proof of model placement')),
+      JSON.stringify(secTips238));
+    await page.evaluate(() => window.setLanguage('en'));
+    await page.waitForTimeout(200);
     // ═══ SECTION 14: sanity ═══
     const unexpectedConsole = suite.consoleErrors.filter(e =>
       !/Failed to load resource[^\n]*401 \(Unauthorized\)/.test(e) &&

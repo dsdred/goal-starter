@@ -1073,7 +1073,8 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
    An association is an observation, not an ownership claim; the block renders
    only when the source observed a real edge for that card. The list is a
    <details> collapsed by default (Owner Acceptance feedback 2026-12-06 B);
-   the semantics note renders once per view (.res-view-note), never per card. */
+   the placement semantics note is reference information: it lives in the
+   page-header info tip (R-3.1B-UI-POLISH, Owner 2026-12-09), never per card. */
 .res-assoc { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--border); }
 .res-assoc-title { font-size: 0.72rem; font-weight: 600; color: var(--text-muted); display: flex; align-items: center; gap: 6px; }
 .res-assoc-list > summary { cursor: pointer; user-select: none; list-style: none; }
@@ -1084,7 +1085,6 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
 .res-assoc-name { font-weight: 600; color: var(--text-primary); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .res-assoc-meta { font-family: var(--font-mono); font-size: 0.72rem; color: var(--text-secondary); margin-left: auto; }
 .res-assoc-note { font-size: 0.66rem; color: var(--text-muted); }
-.res-view-note { margin: 0 0 6px; }
 .res-assoc-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .res-gpu-chip { display: inline-block; padding: 1px 8px; border-radius: var(--radius-sm); background: var(--accent-subtle); color: var(--accent); font-size: 0.72rem; font-weight: 600; white-space: nowrap; }
 

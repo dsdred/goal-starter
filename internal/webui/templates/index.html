@@ -497,7 +497,10 @@
             <!-- View: Resource Monitoring (G3-RES-04) -->
             <section class="view" id="view-resources">
                 <div class="view-header">
-                    <h1 data-i18n="resources.title">Ресурсы</h1>
+                    <div class="view-header-title">
+                        <h1 data-i18n="resources.title">Ресурсы</h1>
+                        <button type="button" class="icon-btn ctx-info ins-help-btn" data-i18n-tooltip="resources.association.note" data-i18n-aria="resources.association.note" aria-label="Наблюдаемая связь — не доказательство размещения модели."><svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg></button>
+                    </div>
                     <button class="btn btn-ghost btn-sm" onclick="loadResources()" data-i18n="resources.refresh">Обновить</button>
                 </div>
                 <div id="resources-content"></div>

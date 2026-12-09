@@ -364,9 +364,11 @@ It observes; it never starts, stops, or schedules anything.
   count and whose process list (service name, pipeline component when present, PID)
   is collapsed by default — click the title to expand it — and compact **GPU #0 /
   GPU #1** chips on each GoAl process card whose full GPU identity is available in
-  the chip tooltip and a collapsed **Details** block. A single note at the top of
-  the Resources view states that the association is an observation, **not proof
-  of model placement**; it is not repeated inside individual cards. Each card's
+  the chip tooltip and a collapsed **Details** block. The placement semantics —
+  the association is an observation, **not proof of model placement** — is
+  reference information: it lives in the information tip (ⓘ) beside the
+  Resources page title, not as a line in the view, and is not repeated inside
+  individual cards. Each card's
   disclosure state survives the automatic telemetry refreshes: an expanded list
   stays expanded, a collapsed one stays collapsed, and every card keeps its own
   state. The relationship is many-to-many: one

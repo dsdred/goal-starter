@@ -4051,11 +4051,6 @@ function renderResources() {
     } else if (r.state === 'partial') {
         html += '<div class="res-banner res-banner-partial">' + t('resources.partial.banner') + '</div>' + resErrors(r.errors);
     }
-    // The association semantics note appears ONCE for the whole view (UI
-    // requirement B-4), never repeated inside individual cards.
-    if (r.association && r.association.status === 'observed') {
-        html += '<div class="res-assoc-note res-view-note">' + t('resources.association.note') + '</div>';
-    }
     html += r.system ? resSystem(r.system) : '<div class="res-banner res-banner-muted">' + t('resources.system.unavailable') + '</div>';
     html += resGpu(r.devices || [], r.association);
     html += resProcesses(r.processes || [], r.association);
