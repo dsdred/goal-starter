@@ -53,6 +53,13 @@ SHA256 `11ca8665e9d494024dbd2634e268f9012f5b7ae5aeaa2c3f1d1ac4d43752e063` (16 69
 - **Проверки:** resources **281/281/0 exit 0** (SECTION 23 — 8 целевых legs); i18n 79/79; ui-feedback 35/35; responsive 195/195; Go (pinned go1.26.11): `gofmt -l` пусто, `go vet` win+linux чисто, Windows+Linux builds OK, полный `go test ./... -count=1` exit 0 (22 ok + 4 no-test-files, 0 FAIL / 0 DATA RACE).
 - **Статусная граница:** P4 PASS выше остаётся записанным для сборки `11ca8665…`; раунд UI-polish ожидает повторной приёмки Owner на сборке `2a5c39a9…`. R-3.1B NOT committed / NOT published; чекбокс переключается только при публикации + Exact-SHA CI. Backend/API/lifecycle/attribution/storage/зависимости не изменены.
 
+## Закрытие (2026-12-09) — публикация и зелёный exact-SHA CI
+
+- Публикация: `f9e2e7b` + `e8af933` (fast-forward `80791c8..e8af933`); test-only корректировка `00ccd5c` (fast-forward `e8af933..00ccd5c`); HEAD == origin/main == remote == `00ccd5c…`, дерево `c2e81aee…`.
+- CI: run `48317211387` attempt 1 красный (две тестовые причины); run `48331527114` attempt 1 красный (class-C Windows runtime abort, signature 20); **attempt 2 (один авторизованный rerun failed jobs) = 7/7 SUCCESS** на точном SHA; Linux execution подтверждён race-джобом (`internal/platform` ok в обоих шагах, 0 FAIL / 0 DATA RACE).
+- Обе Owner Acceptance выше остаются в силе; повторная приёмка не проводилась; приёмочный бинарник не пересобирался.
+- R-3.1B закрыт: чекбокс BACKLOG переключён; подробности — в closure-слое ROADMAP; UI-ASSET-CACHE-01, R-3.1B-LIFECYCLE-RACE и TEST-FLAKE-DIAG-01 остаются OPEN.
+
 ## Owner Acceptance раунда R-3.1B-UI-POLISH — PASS 5/5 (2026-12-09)
 
 - **Статус:** **Owner Acceptance PASS 5/5** — заявление Owner от 2026-12-09 на приёмочной сборке `2a5c39a9dfeb811e971f90d34fdcebe63d5ae9a0d1254199aa7b88ece65e6a1b` (16 691 200 B); хеш и размер пересчитаны агентом при фиксации — совпадают.
