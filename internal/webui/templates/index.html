@@ -132,6 +132,25 @@
         </div>
     </div>
 
+    <!-- Resources: process tree modal (R-3.1B, Owner decision 2026-12-09) -->
+    <div id="res-tree-modal" class="modal-overlay" style="display:none;">
+        <div class="modal-box modal-wide has-scroll-body">
+            <div class="modal-header">
+                <h2 data-i18n="resources.owned.title">Дерево процессов</h2>
+                <button type="button" class="modal-close" data-i18n-aria="resources.owned.close" aria-label="Закрыть" onclick="closeResTreeModal()">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div id="res-tree-sub" class="res-tree-sub"></div>
+                <div id="res-tree-wrap" class="table-fit"></div>
+                <div id="res-tree-cards" class="compact-list"></div>
+                <div id="res-tree-empty" class="empty-state" style="display:none;"><p data-i18n="resources.owned.empty">Сервис остановлен — процессы отсутствуют.</p></div>
+            </div>
+            <div class="modal-actions">
+                <button type="button" class="btn btn-ghost" onclick="closeResTreeModal()" data-i18n="resources.owned.close">Закрыть</button>
+            </div>
+        </div>
+    </div>
+
     <!-- Add/Edit Model Wizard -->
     <div id="wizard-modal" class="modal-overlay" style="display:none;">
         <div class="modal-box modal-wide">

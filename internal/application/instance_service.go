@@ -14,12 +14,14 @@ import (
 type InstanceService struct {
 	supervisor *process.Supervisor
 	repo       storage.Repository
+	owned      ownedTracker
 }
 
 func NewInstanceService(supervisor *process.Supervisor, repo storage.Repository) *InstanceService {
 	return &InstanceService{
 		supervisor: supervisor,
 		repo:       repo,
+		owned:      ownedTracker{anchors: map[int]ownedAnchor{}},
 	}
 }
 

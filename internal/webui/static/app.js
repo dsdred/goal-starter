@@ -505,7 +505,8 @@ var ICONS = {
     drag: '<svg viewBox="0 0 24 24"><path d="M11 18c0 1.1-.9 2-2 2s-2-.9-2-2 .9-2 2-2 2 .9 2 2zm-2-8c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0-6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm6 4c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 6c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 6c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2z"/></svg>',
     info: '<svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg>',
     temp: '<svg viewBox="0 0 24 24"><path d="M14 14.76V3.5a2.5 2.5 0 00-5 0v11.26a4.5 4.5 0 105 0z"/></svg>',
-    power: '<svg viewBox="0 0 24 24"><path d="M7 2v11h3v9l7-12h-4l4-8z"/></svg>'
+    power: '<svg viewBox="0 0 24 24"><path d="M7 2v11h3v9l7-12h-4l4-8z"/></svg>',
+    tree: '<svg viewBox="0 0 24 24"><path d="M22 11V3h-7v3H9V3H2v8h7V8h2v10h4v3h7v-8h-7v3h-2V8h2v3h7zM7 9H4V5h3v4zm10 6h3v4h-3v-4zm0-10h3v4h-3V5z"/></svg>'
 };
 
 // parseArgs splits a launch-args string into argv tokens (ADR 013 D7). Shared by
@@ -2707,7 +2708,8 @@ const fitViews = [
     { table: 'instances-table-wrap', cards: 'instances-compact' },
     { table: 'history-table-wrap', cards: 'history-compact' },
     { table: 'commands-table-wrap', cards: 'commands-compact' },
-    { table: 'instructions-table-wrap', cards: 'instructions-compact' }
+    { table: 'instructions-table-wrap', cards: 'instructions-compact' },
+    { table: 'res-tree-wrap', cards: 'res-tree-cards' }
 ];
 
 function applyFit(view) {
@@ -3498,7 +3500,7 @@ function resSystem(sys) {
     const ram = sys.ram || {}, cpu = sys.cpu || {};
     const cu = resNum(cpu.utilization);
     const rp = resPercent(ram.used, ram.total);
-    let h = '<div class="res-section-title">' + t('resources.system.title') + '</div><div class="res-grid">';
+    let h = '<div class="res-section-title"><span class="res-section-name">' + esc(t('resources.system.title')) + '</span></div><div class="res-grid">';
     h += '<div class="res-card"><div class="res-card-title">' + t('resources.cpu.title') + '</div>' +
         '<div class="res-metric">' + (cu === null ? '—' : Math.round(cu) + '%') + resProvTag(cpu.utilization) + '</div>' +
         resMeter(cu) + '<div class="res-rows">' + resRow('resources.cpu.cores', cpu.logical_cores, 'count', cpu.utilization) + '</div></div>';
@@ -3666,6 +3668,209 @@ function resGpuAssoc(deviceId, assoc) {
     return h + '</details></div>';
 }
 
+// ─── R-3.1B process tree (Owner decision 2026-12-09: a modal, not an inline
+// disclosure) ────────────────────────────────────────────────────────────────
+// The card keeps a compact open button «Дерево процессов (N)»; the tree lives
+// in ONE modal over the existing modal system. The WIRE ORDER is the display
+// order (root first, then confirmed descendants): no hierarchy between
+// descendants is ever drawn because the API does not provide one. The shipped
+// 5 s poll refreshes the open modal in place through renderResources (no new
+// timer, no close, the scroll position survives); a service whose process
+// entries vanished renders the bounded stopped fact, never fabricated rows
+// and never zeros. An unavailable ownership mechanism keeps rendering as the
+// availability fact on the card, never as an empty promise of a tree.
+let resTreeKey = null;
+let resTreeBound = false;
+
+function resTreeButton(p) {
+    const support = (resourcesData && resourcesData.owned_support) || "supported";
+    const owned = p.owned || [];
+    if (support === "unavailable") {
+        return '<div class="res-banner res-banner-muted">' + t('resources.owned.unavailable') + '</div>';
+    }
+    if (!owned.length) return '';
+    const key = String(p.instance_id) + ':' + String(p.pid);
+    return '<div class="res-tree-open"><button type="button" class="btn btn-ghost res-tree-btn" data-res-tree="' + esc(key) + '">' +
+        ICONS.tree + '<span>' + esc(t('resources.owned.title')) + ' (' + owned.length + ')</span></button></div>';
+}
+
+function bindResTree() {
+    if (resTreeBound) return;
+    resTreeBound = true;
+    document.addEventListener('click', function (e) {
+        const btn = e.target && e.target.closest ? e.target.closest('.res-tree-btn') : null;
+        if (btn) openResTreeModal(btn.getAttribute('data-res-tree') || '');
+    });
+    document.addEventListener('keydown', function (e) {
+        if (e.key !== 'Escape') return;
+        const el = document.getElementById('res-tree-modal');
+        if (el && el.style.display !== 'none') closeResTreeModal();
+    });
+}
+
+function openResTreeModal(key) {
+    if (!key) return;
+    resTreeKey = key;
+    const el = document.getElementById('res-tree-modal');
+    if (!el) return;
+    el.style.display = 'flex';
+    refreshResTreeModal();
+}
+
+function closeResTreeModal() {
+    resTreeKey = null;
+    closeModal('res-tree-modal');
+}
+
+function resTreeFindProcess(key) {
+    const idx = key.indexOf(':');
+    if (!resourcesData || !resourcesData.processes || idx < 0) return null;
+    const id = key.slice(0, idx), pid = key.slice(idx + 1);
+    const found = (resourcesData.processes || []).find(function (p) {
+        return String(p.instance_id) === id && String(p.pid) === pid;
+    });
+    return found || null;
+}
+
+// refreshResTreeModal re-renders the OPEN modal's dynamic region from the
+// current resourcesData, preserving the scroll position of the scroll host.
+function refreshResTreeModal() {
+    if (!resTreeKey) return;
+    const box = document.getElementById('res-tree-modal');
+    if (!box || box.style.display === 'none') return;
+    const body = box.querySelector('.modal-body');
+    const sub = document.getElementById('res-tree-sub');
+    const wrap = document.getElementById('res-tree-wrap');
+    if (!sub || !wrap) return;
+    const cards = document.getElementById('res-tree-cards');
+    const empty = document.getElementById('res-tree-empty');
+    const prevScroll = body ? body.scrollTop : 0;
+    const p = resTreeFindProcess(resTreeKey);
+    const owned = (p && p.owned) || [];
+    if (!p || !owned.length || !cards || !empty) {
+        // The service stopped or its confirmed processes vanished: the bounded
+        // fact renders in its OWN element (the table-fit wrapper hides its
+        // content at has='0'), never fabricated rows and never zeros.
+        sub.textContent = '';
+        wrap.innerHTML = '';
+        wrap.dataset.has = '0';
+        cards.innerHTML = '';
+        empty.style.display = '';
+    } else {
+        sub.innerHTML = '<span class="res-tree-sub-svc">' + esc(getModelName(p.model_id)) + '</span>' +
+            ' · <span>' + esc(t('resources.processes.runtime')) + ': ' + esc(getRuntimeName(p.runtime_id)) + '</span>';
+        wrap.innerHTML = resTreeTable(p, owned);
+        wrap.dataset.has = '1';
+        cards.innerHTML = resTreeCards(p, owned);
+        empty.style.display = 'none';
+    }
+    applyFit({ table: 'res-tree-wrap', cards: 'res-tree-cards' });
+    if (body) body.scrollTop = prevScroll;
+}
+
+function resTreeTable(p, owned) {
+    const assoc = (resourcesData && resourcesData.association) || null;
+    let h = '<table class="data-table res-tree-table"><thead><tr>' +
+        '<th>' + esc(t('resources.tree.col.process')) + '</th>' +
+        '<th>' + esc(t('resources.tree.col.pid')) + '</th>' +
+        '<th>' + esc(t('resources.tree.col.rss')) + '</th>' +
+        '<th>' + esc(t('resources.tree.col.gpu')) + '</th></tr></thead><tbody>';
+    owned.forEach(function (o) { h += resTreeRow(o, assoc); });
+    return h + '</tbody></table>';
+}
+
+// resTreeCards renders the SAME membership data in the shared compact-card
+// form (the established narrow-width adaptation: applyFit switches table →
+// cards, the table never scrolls horizontally). One card per process: the
+// role marker + executable file name, PID + own RSS reading, and the GPU
+// chips or the compact note; the full path lives in the canonical tooltip
+// carried by the action-slot info button.
+function resTreeCards(p, owned) {
+    const assoc = (resourcesData && resourcesData.association) || null;
+    return owned.map(function (o) { return resTreeCard(o, assoc); }).join('');
+}
+
+function resTreeCard(o, assoc) {
+    const isRoot = o.role === 'root';
+    const mem = o.memory || {};
+    const memText = typeof mem.value === 'number' ? fmtBytes(mem.value) : '—';
+    const exe = o.executable || '';
+    const name = exe ? exe.replace(/^.*[\\/]/, '') : '';
+    const gpus = [];
+    if (assoc && assoc.status === 'observed') {
+        (assoc.rows || []).forEach(function (row) {
+            const matched = (row.matched_pids && row.matched_pids.length) ? row.matched_pids : [row.pid];
+            if (matched.indexOf(o.pid) === -1) return;
+            (row.gpus || []).forEach(function (g) { gpus.push(g); });
+        });
+    }
+    let gpuCell;
+    if (gpus.length) {
+        gpuCell = gpus.map(function (g) {
+            const v = resNum(g.memory);
+            return '<span class="res-gpu-chip" title="' + esc(resAssocGpuLabel(g)) + '">' + esc(resAssocGpuChip(g)) +
+                (v === null ? '' : ' · ' + esc(fmtBytes(v))) + '</span>';
+        }).join(' ');
+    } else if (assoc && assoc.status === 'observed') {
+        gpuCell = '<span class="res-assoc-note">' + esc(t('resources.association.none_for_pid')) + '</span>';
+    } else {
+        gpuCell = '<span class="res-assoc-note">—</span>';
+    }
+    let l1 = '<span class="res-tree-role">' + esc(t(isRoot ? 'resources.owned.root' : 'resources.owned.descendant')) + '</span> ' +
+        '<span class="res-tree-exe">' + esc(name || '—') + '</span>';
+    return '<div class="compact-row res-tree-card' + (isRoot ? ' res-tree-card-root' : '') + '">' +
+        '<div class="compact-main">' +
+            '<div class="compact-l1">' + l1 + '</div>' +
+            '<div class="compact-l2">' + esc(t('resources.processes.pid')) + ' ' + esc(String(o.pid)) +
+                ' · ' + esc(t('resources.tree.col.rss')) + ' ' + esc(memText) + resProvTag(mem) +
+                (mem.reason ? '<span class="res-proc-reason">' + esc(mem.reason) + '</span>' : '') + '</div>' +
+            '<div class="compact-l2">' + gpuCell + '</div>' +
+        '</div>' +
+        (exe ? '<div class="compact-actions">' + infoTip(exe, 'res-tree-path', 'res-tree-card-path-' + String(o.pid)) + '</div>' : '') +
+        '</div>';
+}
+
+// resTreeRow renders ONE flat membership row: the role marker first, then the
+// executable's OWN basename (the full path lives in the canonical info tooltip
+// only, so a long Windows/Linux path never leaves the cell), the PID, its OWN
+// per-process RSS reading (an absence is never 0) and the GPU edges the source
+// observed for THAT pid (matched_pids), or the compact no-association note.
+function resTreeRow(o, assoc) {
+    const isRoot = o.role === 'root';
+    const mem = o.memory || {};
+    const memText = typeof mem.value === 'number' ? fmtBytes(mem.value) : '—';
+    const exe = o.executable || '';
+    const name = exe ? exe.replace(/^.*[\\/]/, '') : '';
+    const gpus = [];
+    if (assoc && assoc.status === 'observed') {
+        (assoc.rows || []).forEach(function (row) {
+            const matched = (row.matched_pids && row.matched_pids.length) ? row.matched_pids : [row.pid];
+            if (matched.indexOf(o.pid) === -1) return;
+            (row.gpus || []).forEach(function (g) { gpus.push(g); });
+        });
+    }
+    let gpuCell;
+    if (gpus.length) {
+        gpuCell = gpus.map(function (g) {
+            const v = resNum(g.memory);
+            return '<span class="res-gpu-chip" title="' + esc(resAssocGpuLabel(g)) + '">' + esc(resAssocGpuChip(g)) +
+                (v === null ? '' : ' · ' + esc(fmtBytes(v))) + '</span>';
+        }).join(' ');
+    } else if (assoc && assoc.status === 'observed') {
+        gpuCell = '<span class="res-assoc-note">' + esc(t('resources.association.none_for_pid')) + '</span>';
+    } else {
+        gpuCell = '<span class="res-assoc-note">—</span>';
+    }
+    let nameCell = '<span class="res-tree-role">' + esc(t(isRoot ? 'resources.owned.root' : 'resources.owned.descendant')) + '</span>';
+    if (name) nameCell += '<span class="res-tree-exe">' + esc(name) + '</span>';
+    if (exe) nameCell += infoTip(exe, 'res-tree-path', 'res-tree-path-' + String(o.pid));
+    return '<tr class="res-tree-row' + (isRoot ? ' res-tree-row-root' : '') + '">' +
+        '<td class="res-tree-td-name"><div class="res-tree-namecell">' + nameCell + '</div></td>' +
+        '<td class="res-tree-td-pid">' + esc(String(o.pid)) + '</td>' +
+        '<td class="res-tree-td-mem">' + esc(memText) + resProvTag(mem) +
+            (mem.reason ? '<span class="res-proc-reason">' + esc(mem.reason) + '</span>' : '') + '</td>' +
+        '<td class="res-tree-td-gpu">' + gpuCell + '</td></tr>';
+}
 // resProcAssoc lists the GPUs the source observed this process on (UI
 // requirement B): compact "GPU #0" chips always visible (full identity in the
 // chip tooltip and the collapsed details), VRAM values only where the source
@@ -3747,8 +3952,10 @@ function resGpuCard(d, assoc) {
 }
 
 function resGpu(devices, assoc) {
-    let h = '<div class="res-section-title">' + t('resources.gpu.title');
-    if (devices.length) h += ' <span class="res-count">' + devices.length + '</span>';
+    // Owner 2026-12-09: ONE compact header row — name, counter — unified 6 px
+    // gaps come from the shared .res-section-title flex contract.
+    let h = '<div class="res-section-title"><span class="res-section-name">' + esc(t('resources.gpu.title')) + '</span>';
+    if (devices.length) h += '<span class="res-count">' + devices.length + '</span>';
     h += '</div>';
     if (!devices.length) {
         return h + '<div class="empty-state"><p>' + t('resources.gpu.empty') + '</p><small class="hint-text">' + t('resources.gpu.empty_hint') + '</small></div>';
@@ -3784,10 +3991,11 @@ function resProcessCard(p, assoc) {
     const rssText = typeof rss.value === 'number' ? fmtBytes(rss.value) : '—';
     h += '<div class="res-rows">';
     h += '<div class="res-row"><span>' + t('resources.processes.runtime') + '</span><span class="res-row-val">' + esc(getRuntimeName(p.runtime_id)) + '</span></div>';
-    h += '<div class="res-row"><span>' + t('resources.processes.pid') + '</span><span class="res-row-val">' + esc(p.pid ? String(p.pid) : '—') + '</span></div>';
-    h += '<div class="res-row res-proc-rss"><span>' + t('resources.processes.rss') + '</span><span class="res-row-val">' + esc(rssText) + resProvTag(rss) +
+    h += '<div class="res-row"><span>' + t('resources.processes.pid_root') + '</span><span class="res-row-val">' + esc(p.pid ? String(p.pid) : '—') + '</span></div>';
+    h += '<div class="res-row res-proc-rss"><span>' + t('resources.processes.rss_root') + '</span><span class="res-row-val">' + esc(rssText) + resProvTag(rss) +
         (rss.reason ? '<span class="res-proc-reason">' + esc(rss.reason) + '</span>' : '') + '</span></div>';
     h += '</div>';
+    h += resTreeButton(p);
     h += resProcAssoc(p, assoc);
     h += '</div>';
     return h;
@@ -3797,10 +4005,16 @@ function resProcesses(procs, assoc) {
     // RSS explanation (UI-FEEDBACK-01): the canonical info button beside the
     // process RAM section label; the note lives in the shared tooltip only —
     // there is no standalone visible paragraph.
-    let h = '<div class="res-section-title">' + t('resources.processes.title')
+    // Owner 2026-12-09: ONE compact header row — name, info icon, counter —
+    // unified 6 px gaps; the compact icon never inflates the heading row.
+    let h = '<div class="res-section-title"><span class="res-section-name">' + esc(t('resources.processes.title')) + '</span>'
         + infoTip(t('resources.processes.rss_note'), 'res-proc-note');
-    if (procs.length) h += ' <span class="res-count">' + procs.length + '</span>';
+    if (procs.length) h += '<span class="res-count">' + procs.length + '</span>';
     h += '</div>';
+    if (assoc && assoc.status === "none_observed") {
+        // A healthy empty is an explanation, never a zero and never silence.
+        h += '<div class="res-banner res-banner-muted">' + t('resources.association.none_observed_note') + '</div>';
+    }
     if (!procs.length) {
         return h + '<div class="empty-state"><p>' + t('resources.processes.empty') + '</p><small class="hint-text">' + t('resources.processes.empty_hint') + '</small></div>';
     }
@@ -3810,6 +4024,11 @@ function resProcesses(procs, assoc) {
 }
 
 function renderResources() {
+    // The process tree modal is refreshed from the CURRENT resourcesData on
+    // every render/poll: the open modal never closes on refresh and its scroll
+    // position is preserved (Owner decision 2026-12-09).
+    bindResTree();
+    refreshResTreeModal();
     const el = document.getElementById('resources-content');
     if (!el) return;
     // Capture the live disclosure state BEFORE any innerHTML replacement
@@ -4924,6 +5143,8 @@ window.confirmRTCascade = confirmRTCascade;
 window.openCleanup = openCleanup;
 window.closeCleanup = closeCleanup;
 window.confirmCleanup = confirmCleanup;
+window.openResTreeModal = openResTreeModal;
+window.closeResTreeModal = closeResTreeModal;
 window.toggleDrawer = toggleDrawer;
 window.closeDrawer = closeDrawer;
 window.toggleHint = toggleHint;

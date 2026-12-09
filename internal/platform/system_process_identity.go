@@ -70,3 +70,21 @@ func processTimesApproximatelyEqual(a, b time.Time) bool {
 	}
 	return diff <= 5*time.Second
 }
+
+// SameProcessPath reports whether two executable paths denote the same
+// process executable under the platform's comparison rules. It is exported
+// for the R-3.1B descendant identity anchors: a descendant's path is
+// compared with its OWN previously observed path, never with the root's.
+func SameProcessPath(a, b string) bool { return processPathsEqual(a, b) }
+
+// LaunchIdentityConfirmed reports whether an observed identity confirms the
+// recorded launch triple under the existing kill-tier composition: path
+// equal AND both start anchors present AND within ±5 s. The R-3.1B Linux
+// group-attribution gate applies it to the ROOT itself: a group is attributed
+// to an instance record only when the record's root PID is confirmed as that
+// record's process, so an exited or replaced root never adopts an arbitrary
+// group.
+func LaunchIdentityConfirmed(recordedPath string, recordedHasStart bool, recordedStart time.Time, observed ProcessIdentity) bool {
+	rec := TrackedProcess{Executable: recordedPath, HasStartedAt: recordedHasStart, StartedAt: recordedStart}
+	return identityMismatchReason(rec, observed.ExecutablePath, observed.StartTime, observed.HasStartTime) == ""
+}

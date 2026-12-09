@@ -384,6 +384,23 @@ It observes; it never starts, stops, or schedules anything.
   when the compute-apps source itself is unavailable, a neutral "association
   unavailable" note is shown and the rest of the page (GPU, RAM, CPU, processes)
   is unaffected.
+Since R-3.1B the process card carries a **process tree**: a compact
+"Process tree (N)" button opens the tree in a modal window (Owner decision
+2026-12-09) — the instance root PID plus every confirmed descendant process,
+discovered through the existing ownership mechanism (Job Object on Windows,
+process group on Linux) and verified against its OWN observed executable path
+and start time — the root's path is never assigned to a child. The table shows
+root and descendant explicitly marked, the process as its executable FILE NAME
+(the full path is available through the info hint), the PID, its own RAM (a
+child's RAM is never summed into the model memory figure) and GPU markers
+joined on the actually matched PID (`matched_pids`). The open window refreshes
+through the shipped Resources poll cycle without closing and preserves the
+scroll position; a stopped service renders the bounded stopped fact. An
+unmeasured child RAM renders as an absence with the bounded reason, never 0.
+When the association source is healthy but observed no GoAl process holding a
+GPU, the section shows the compact healthy-empty explanation; on platforms
+without a confirmed ownership mechanism (macOS) the tree button is replaced by
+an unavailable note.
 
 Readings carry a provenance: `measured` (no tag), `estimated`, or `unavailable`
 (shown as `—`). A measured zero is a real value, not a missing one. The report

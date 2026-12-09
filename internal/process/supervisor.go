@@ -208,6 +208,34 @@ func (s *Supervisor) SetProcessKiller(k platform.ProcessKiller) {
 	s.killer = k
 }
 
+// ControlForPID returns the platform ProcessControl that owns the live
+// process at the given PID (R-3.1B read-only attribution seam). It returns
+// nil when no live instance owns the PID or its manager has no control yet;
+// the caller treats nil as an unavailable ownership answer for that root.
+func (s *Supervisor) ControlForPID(pid int) platform.ProcessControl {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, ctrl := range s.instances {
+		if ctrl.manager == nil {
+			continue
+		}
+		if ctrl.manager.Status().PID == pid {
+			return ctrl.manager.Control()
+		}
+	}
+	return nil
+}
+
+// ProcessIdentityForPID observes the live identity (executable path + start
+// time) of the given PID through the recovery prober (R-3.1B descendant
+// identity seam). It is read-only and never controls the process.
+func (s *Supervisor) ProcessIdentityForPID(pid int) (platform.ProcessIdentity, error) {
+	if s.prober == nil {
+		return platform.ProcessIdentity{}, fmt.Errorf("no recovery prober configured")
+	}
+	return s.prober.GetProcessIdentity(pid)
+}
+
 // lifecycleContext returns the application lifecycle context, or a background
 // context if none was explicitly set.
 func (s *Supervisor) lifecycleContext() context.Context {

@@ -125,6 +125,116 @@ const AMEM = (value, reason) => {
 const aedge = (deviceId, gpuIndex, gpuName, mem) => ({ device_id: deviceId, gpu_index: gpuIndex, gpu_name: gpuName, memory: mem });
 const aassoc = (status, rows, reason) => Object.assign({ status, rows }, reason ? { reason } : {});
 const AROW = (over) => Object.assign({ instance_id: 'inst-alpha', model_id: 'm-alpha', runtime_id: 'r-beta', pid: 4242 }, over);
+// R-3.1B: confirmed owned process tree wire shape (additive): the owned_support
+// availability fact plus the per-instance owned list (root first, then confirmed
+// descendants with their OWN executable path and own RSS reading); association
+// rows carry matched_pids — the OS PIDs the source actually observed.
+const FIX_OWNED = report({
+  owned_support: 'supported',
+  devices: [gpu(0, 'nvidia', 'NVIDIA GeForce RTX 4090', '551.23', 'dedicated', 2147483648)],
+  processes: [Object.assign({}, PROC_A, {
+    owned: [
+      { pid: 4242, role: 'root', executable: 'C:\\runtimes\\llama-server.exe', memory: R(1073741824, 'bytes', 'measured', 'os') },
+      { pid: 4243, role: 'descendant', executable: 'C:\\engines\\basalt-engine.exe', memory: R(2147483648, 'bytes', 'measured', 'os') },
+    ],
+  })],
+  association: aassoc('observed', [AROW({ matched_pids: [4243], gpus: [aedge('gpu-0', 0, 'NVIDIA GeForce RTX 4090', AMEM(2147483648))] })]),
+});
+const FIX_OWNED_NONE = report({
+  owned_support: 'supported',
+  devices: [gpu(0, 'nvidia', 'NVIDIA GeForce RTX 4090', '551.23', 'dedicated', 2147483648)],
+  processes: [PROC_A],
+  association: aassoc('none_observed', []),
+});
+const FIX_OWNED_UNAVAIL = report({
+  owned_support: 'unavailable',
+  devices: [gpu(0, 'nvidia', 'NVIDIA GeForce RTX 4090', '551.23', 'dedicated', 2147483648)],
+  processes: [Object.assign({}, PROC_A, {
+    owned: [{ pid: 4242, role: 'root', executable: 'C:\\runtimes\\llama-server.exe', memory: R(1073741824, 'bytes', 'measured', 'os') }],
+  })],
+  association: aassoc('observed', [AROW({ gpus: [aedge('gpu-0', 0, 'NVIDIA GeForce RTX 4090', AMEM(2147483648))] })]),
+});
+const FIX_OWNED_DESC_UNMEASURED = report({
+  owned_support: 'supported',
+  devices: [gpu(0, 'nvidia', 'NVIDIA GeForce RTX 4090', '551.23', 'dedicated', 2147483648)],
+  processes: [Object.assign({}, PROC_A, {
+    owned: [
+      { pid: 4242, role: 'root', executable: 'C:\\runtimes\\llama-server.exe', memory: R(1073741824, 'bytes', 'measured', 'os') },
+      { pid: 4243, role: 'descendant', executable: 'C:\\engines\\basalt-engine.exe', memory: R(null, 'bytes', 'unavailable', 'os', 'identity_unconfirmed') },
+    ],
+  })],
+  association: aassoc('observed', [AROW({ matched_pids: [4243], gpus: [aedge('gpu-0', 0, 'NVIDIA GeForce RTX 4090', AMEM(2147483648))] })]),
+});
+
+// R-3.1B process tree modal (Owner decision 2026-12-09): long Windows/Linux
+// executable paths and a long basename — the modal shows the basename with
+// ellipsis and the full path lives only in the canonical tooltip.
+const FIX_OWNED_LONGPATHS = report({
+  owned_support: 'supported',
+  devices: [gpu(0, 'nvidia', 'NVIDIA GeForce RTX 4090', '551.23', 'dedicated', 2147483648)],
+  processes: [Object.assign({}, PROC_A, {
+    owned: [
+      { pid: 4242, role: 'root', executable: 'C:\\Users\\dsdred\\AppData\\Local\\Programs\\Python\\Python312\\Lib\\site-packages\\torch\\lib\\python-base-win_amd64.exe', memory: R(1073741824, 'bytes', 'measured', 'os') },
+      { pid: 4243, role: 'descendant', executable: '/opt/goal/runtimes/basalt/engine-2.4.1/bin/basalt-engine-with-a-very-long-file-name-for-ellipsis-legs.exe', memory: R(2147483648, 'bytes', 'measured', 'os') },
+    ],
+  })],
+  association: aassoc('observed', [AROW({ matched_pids: [4243], gpus: [aedge('gpu-0', 0, 'NVIDIA GeForce RTX 4090', AMEM(2147483648))] })]),
+});
+// The same tree with the root RSS refreshed 1.0 GiB → 3.0 GiB: the update leg
+// swaps data WITHOUT a manual load (only the shipped 5 s poll applies it).
+const FIX_OWNED_UPDATED = report({
+  owned_support: 'supported',
+  devices: [gpu(0, 'nvidia', 'NVIDIA GeForce RTX 4090', '551.23', 'dedicated', 2147483648)],
+  processes: [Object.assign({}, PROC_A, {
+    owned: [
+      { pid: 4242, role: 'root', executable: 'C:\\runtimes\\llama-server.exe', memory: R(3221225472, 'bytes', 'measured', 'os') },
+      { pid: 4243, role: 'descendant', executable: 'C:\\engines\\basalt-engine.exe', memory: R(2147483648, 'bytes', 'measured', 'os') },
+    ],
+  })],
+  association: aassoc('observed', [AROW({ matched_pids: [4243], gpus: [aedge('gpu-0', 0, 'NVIDIA GeForce RTX 4090', AMEM(2147483648))] })]),
+});
+// 30 processes: vertical scroll in the open modal plus scroll preservation
+// across the shipped polls.
+const FIX_OWNED_MANY = report({
+  owned_support: 'supported',
+  devices: [],
+  processes: [Object.assign({}, PROC_A, {
+    owned: [
+      { pid: 4242, role: 'root', executable: 'C:\\runtimes\\llama-server.exe', memory: R(1073741824, 'bytes', 'measured', 'os') },
+    ].concat(Array.from({ length: 29 }, function (_, i) {
+      return { pid: 4243 + i, role: 'descendant', executable: 'C:\\engines\\child-' + String(i) + '.exe', memory: R(1048576, 'bytes', 'measured', 'os') };
+    })),
+  })],
+  association: aassoc('observed', []),
+});
+// The service stopped: the instance's process entries vanished.
+const FIX_OWNED_STOPPED = report({ owned_support: 'supported', devices: [], processes: [] });
+// Three processes mirroring the physical Basalt scenario (launcher → engine →
+// worker) with a long Windows root path: the "3 processes" dynamic leg.
+const FIX_OWNED_PHYS = report({
+  owned_support: 'supported',
+  devices: [gpu(0, 'nvidia', 'NVIDIA GeForce RTX 4090', '551.23', 'dedicated', 2147483648)],
+  processes: [Object.assign({}, PROC_A, {
+    owned: [
+      { pid: 4242, role: 'root', executable: 'C:\\Users\\dsdred\\AppData\\Local\\Programs\\Python\\Python312\\python.exe', memory: R(1073741824, 'bytes', 'measured', 'os') },
+      { pid: 4300, role: 'descendant', executable: 'C:\\engines\\basalt\\basalt-engine.exe', memory: R(2147483648, 'bytes', 'measured', 'os') },
+      { pid: 4301, role: 'descendant', executable: 'C:\\engines\\basalt\\engine-worker.exe', memory: R(536870912, 'bytes', 'measured', 'os') },
+    ],
+  })],
+  association: aassoc('observed', [AROW({ matched_pids: [4300, 4301], gpus: [aedge('gpu-0', 0, 'NVIDIA GeForce RTX 4090', AMEM(2147483648))] })]),
+});
+// One process (root only): the "1 process" dynamic leg.
+const FIX_OWNED_SINGLE = report({
+  owned_support: 'supported',
+  devices: [],
+  processes: [Object.assign({}, PROC_A, {
+    owned: [
+      { pid: 4242, role: 'root', executable: 'C:\\runtimes\\llama-server.exe', memory: R(1073741824, 'bytes', 'measured', 'os') },
+    ],
+  })],
+  association: aassoc('observed', []),
+});
+
 // A: single GPU / single process, one measured edge.
 const FIX_ASSOC_A = report({
   devices: [gpu(0, 'nvidia', 'NVIDIA GeForce RTX 4090', '551.23', 'dedicated', 2147483648)],
@@ -635,7 +745,7 @@ async function main() {
     suite.log('15.1 RU GiB value uses localized unit', t15ru.includes('1,5 ГиБ'));
     suite.log('15.2 RU GPU VRAM value uses localized unit', t15ru.includes('24,0 ГиБ'));
     suite.log('15.3 RU runtime label is Рантайм', t15ru.includes('Рантайм'));
-    suite.log('15.4 RU RSS label is ОЗУ процесса', t15ru.includes('ОЗУ процесса'));
+    suite.log('15.4 RU root RSS label is ОЗУ корневого процесса', t15ru.includes('ОЗУ корневого процесса'));
     // UI-FEEDBACK-01: the RSS explanation moved into the canonical info button's
     // tooltip (no standalone visible paragraph) — the verbatim RU text is
     // asserted in the tooltip contract and its absence from visible text.
@@ -676,7 +786,7 @@ async function main() {
     const t15en = await contentText();
     suite.log('15.9 EN GiB value keeps ASCII unit and dot', t15en.includes('1.5 GiB'));
     suite.log('15.10 EN GPU VRAM value keeps ASCII unit', t15en.includes('24.0 GiB'));
-    suite.log('15.11 EN labels unchanged (Runtime / Process RAM)', t15en.includes('Runtime') && t15en.includes('Process RAM'));
+    suite.log('15.11 EN labels (Runtime / Root process RAM)', t15en.includes('Runtime') && t15en.includes('Root process RAM'));
     const rssTip15en = await page.evaluate(() => {
       const b = document.querySelector('#resources-content .res-proc-note');
       return b ? b.getAttribute('data-tooltip') : '';
@@ -1059,7 +1169,10 @@ async function main() {
 
     // E: source OK, no association observed — neither a banner nor per-card edges.
     await setFixture(FIX_ASSOC_NONE, 'GoAl Processes');
-    suite.log('18.15 E: none_observed shows no unavailable banner', (await page.locator('.res-banner-muted').count()) === 0);
+    suite.log('18.15 E: none_observed renders the COMPACT healthy-empty explanation, never the unavailable banner',
+      (await contentText()).includes('No GPU associations observed; the source is healthy.') &&
+      !(await contentText()).includes('observed no GoAl process holding a GPU') &&
+      !(await contentText()).includes('Per-process GPU association is unavailable on this host'));
     suite.log('18.16 E: none_observed renders no per-card association edges', (await page.locator('.res-assoc').count()) === 0);
 
     // F: an edge whose GPU UUID is not among the enumerated devices — kept and
@@ -1429,6 +1542,576 @@ async function main() {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.waitForTimeout(200);
 
+    // ═══ SECTION 21: R-3.1B process tree modal (Owner decision 2026-12-09:
+    // the card keeps a compact open button; the tree lives in ONE modal over
+    // the existing modal system). Geometry legs assert ACTUAL bounding boxes
+    // relative to the modal/table, never mere DOM presence. Synthetic route
+    // fixtures throughout: no physical Linux acceptance is claimed here. ═══
+    await page.evaluate(() => { window.setLanguage('en'); window.setTheme('light'); });
+    await page.waitForTimeout(200);
+    await setFixture(FIX_OWNED, 'Process tree');
+    const ownedProc = page.locator('.res-proc').filter({ hasText: '4242' }).first();
+    const treeBtn = ownedProc.locator('.res-tree-btn').first();
+    const modal = page.locator('#res-tree-modal');
+    const modalBody = modal.locator('.modal-body').first();
+    const treeRows = modal.locator('#res-tree-wrap tbody tr');
+    const modalDisplay = async () => modal.evaluate(el => el.style.display);
+    const goaltipState = () => page.evaluate(() => {
+      const t = document.getElementById('goaltip');
+      return t && t.classList.contains('visible') ? t.textContent : null;
+    });
+
+    suite.log('21.1 the card keeps a compact open button «Process tree (2)», explicit root labels, no inline disclosure',
+      ((await treeBtn.textContent()) || '').includes('Process tree (2)') &&
+      (await ownedProc.locator('details.res-owned').count()) === 0 &&
+      ((await ownedProc.textContent()) || '').includes('Root process PID') &&
+      ((await ownedProc.textContent()) || '').includes('Root process RAM'));
+    await H.screenshot(page, ws, '21-tree-button-card');
+    await treeBtn.click();
+    await page.waitForTimeout(150);
+    suite.log('21.2 the button opens the modal: title + service/runtime subtitle',
+      (await modalDisplay()) === 'flex' &&
+      ((await modal.locator('.modal-header h2').textContent()) || '') === 'Process tree' &&
+      ((await modal.locator('#res-tree-sub').textContent()) || '').includes('Runtime'));
+    suite.log('21.3 rows: root first and highlighted, descendant marked, OWN basenames only, no visible path',
+      (await treeRows.count()) === 2 &&
+      ((await treeRows.nth(0).getAttribute('class')) || '').includes('res-tree-row-root') &&
+      ((await treeRows.nth(0).textContent()) || '').includes('root') &&
+      ((await treeRows.nth(1).textContent()) || '').includes('descendant') &&
+      ((await treeRows.nth(0).textContent()) || '').includes('llama-server.exe') &&
+      ((await treeRows.nth(1).textContent()) || '').includes('basalt-engine.exe') &&
+      !((await modal.locator('#res-tree-wrap').textContent()) || '').includes('C:\\'));
+    const memCells = modal.locator('.res-tree-td-mem');
+    suite.log('21.4 per-process RSS stays per-process: 1.0 GiB + 2.0 GiB cells, never a summed 3.0 GiB',
+      ((await memCells.nth(0).textContent()) || '').includes('1.0 GiB') &&
+      ((await memCells.nth(1).textContent()) || '').includes('2.0 GiB') &&
+      !((await modal.locator('#res-tree-wrap').textContent()) || '').includes('3.0 GiB'));
+    suite.log('21.5 the descendant GPU chip joins via matched_pids; the root row carries the compact no-association note',
+      (await treeRows.nth(1).locator('.res-gpu-chip').count()) === 1 &&
+      (await treeRows.nth(0).locator('.res-gpu-chip').count()) === 0 &&
+      ((await treeRows.nth(0).textContent()) || '').includes('No GPU associations observed.'));
+    await H.screenshot(page, ws, '21-tree-modal-en-light');
+    // Full path: canonical tooltip only (mouse hover, keyboard focus, click
+    // latch for touch), verbatim, on a real BUTTON (never a native title).
+    const pathBtn0 = treeRows.nth(0).locator('.res-tree-path').first();
+    const fullRootPath = 'C:\\runtimes\\llama-server.exe';
+    const btnTag0 = await pathBtn0.evaluate(el => el.tagName);
+    await pathBtn0.hover();
+    await page.waitForTimeout(250);
+    suite.log('21.6 hovering the path button shows the FULL path in #goaltip verbatim',
+      btnTag0 === 'BUTTON' && (await goaltipState()) === fullRootPath);
+    await page.mouse.move(5, 5);
+    await page.waitForTimeout(200);
+    await pathBtn0.focus();
+    await page.waitForTimeout(250);
+    let tip7 = await goaltipState();
+    let tries7 = 0;
+    // Hardened test-side (disclosed): the shipped 5 s poll rebuilds the row, so
+    // a ONE-SHOT focus can land on a detached node or be suppressed once by the
+    // system's re-render rebind path (intermittent: RED-2/RED-3 failed the
+    // one-shot assertion, GREEN and RED-1 passed). Bounded re-focus across
+    // rebuilds keeps the contract unchanged — focus must show the tooltip; the
+    // leg fails only when EVERY attempt fails.
+    while (tip7 !== fullRootPath && tries7 < 6) {
+      await page.waitForTimeout(300);
+      await pathBtn0.focus();
+      await page.waitForTimeout(200);
+      tip7 = await goaltipState();
+      tries7++;
+    }
+    suite.log('21.7 keyboard focus shows the same tooltip', tip7 === fullRootPath, `tries=${tries7}`);
+    // Escape hides the tooltip (system) AND closes the modal (its own handler);
+    // reopen for the click-latch leg so the click never targets a hidden node.
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(150);
+    await treeBtn.click();
+    await page.waitForTimeout(120);
+    await pathBtn0.click();
+    await page.waitForTimeout(250);
+    suite.log('21.8 click (touch path) latches the tooltip', (await goaltipState()) === fullRootPath);
+    await page.keyboard.press('Escape');
+    suite.log('21.9 Escape closes the modal', (await modalDisplay()) === 'none');
+    await treeBtn.click();
+    await page.waitForTimeout(120);
+    await modal.locator('.modal-close').click();
+    suite.log('21.10 the × button closes the modal', (await modalDisplay()) === 'none');
+    await treeBtn.click();
+    await page.waitForTimeout(120);
+    await modal.locator('.modal-actions .btn').click();
+    suite.log('21.11 the «Close» button closes the modal', (await modalDisplay()) === 'none');
+    // Long Windows + Linux paths and a long basename: ACTUAL geometry.
+    await setFixture(FIX_OWNED_LONGPATHS, 'Process tree (2)');
+    await treeBtn.click();
+    await page.waitForTimeout(150);
+    const geo = await modal.evaluate(() => {
+      const box = document.querySelector('#res-tree-modal .modal-box').getBoundingClientRect();
+      const wrap = document.getElementById('res-tree-wrap');
+      const cards = document.getElementById('res-tree-cards');
+      const wrapBox = wrap.getBoundingClientRect();
+      const inside = (sel) => Array.from(wrap.querySelectorAll(sel)).every(el => {
+        const r = el.getBoundingClientRect();
+        return r.right <= wrapBox.right + 1 && r.left >= wrapBox.left - 1;
+      });
+      const tdsInsideBox = Array.from(wrap.querySelectorAll('td')).every(el => {
+        const r = el.getBoundingClientRect();
+        return r.right <= box.right + 1;
+      });
+      const tipAttrs = Array.from(wrap.querySelectorAll('.res-tree-path')).map(el => el.getAttribute('data-tooltip'));
+      return {
+        pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
+        boxInsideViewport: box.left >= -1 && box.right <= window.innerWidth + 1,
+        tableMode: wrap.classList.contains('fit-table') && !cards.classList.contains('visible'),
+        exeInsideWrap: inside('.res-tree-exe'),
+        pathBtnInsideWrap: inside('.res-tree-path'),
+        tdsInsideBox,
+        tipAttrs,
+        rowText: wrap.textContent || '',
+      };
+    });
+    suite.log('21.12 long Windows/Linux paths: the desktop modal renders the TABLE (fit) mode, no element escapes the table/modal, page never overflows horizontally',
+      geo.tableMode && geo.pageOverflow <= 0 && geo.boxInsideViewport && geo.exeInsideWrap && geo.pathBtnInsideWrap && geo.tdsInsideBox,
+      `pageOverflow=${geo.pageOverflow} tableMode=${geo.tableMode}`);
+    suite.log('21.13 basenames render (ellipsis), full paths live ONLY in the tooltips',
+      geo.rowText.includes('python-base-win_amd64.exe') &&
+      geo.rowText.includes('basalt-engine-with-a-very-long-file-name-for-ellipsis-legs.exe') &&
+      !geo.rowText.includes('C:\\Users') && !geo.rowText.includes('/opt/goal') &&
+      geo.tipAttrs[0] === 'C:\\Users\\dsdred\\AppData\\Local\\Programs\\Python\\Python312\\Lib\\site-packages\\torch\\lib\\python-base-win_amd64.exe' &&
+      geo.tipAttrs[1] === '/opt/goal/runtimes/basalt/engine-2.4.1/bin/basalt-engine-with-a-very-long-file-name-for-ellipsis-legs.exe');
+    await H.screenshot(page, ws, '21-tree-modal-longpaths');
+    // Narrow viewport: page-level overflow is still zero (the table scrolls
+    // inside its wrapper, never the page).
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => window.loadResources());
+    await page.waitForTimeout(300);
+    const geoNarrow = await modal.evaluate(() => {
+      const box = document.querySelector('#res-tree-modal .modal-box').getBoundingClientRect();
+      const cards = document.getElementById('res-tree-cards');
+      const wrap = document.getElementById('res-tree-wrap');
+      const cardsBox = cards.getBoundingClientRect();
+      const cardsInside = Array.from(cards.querySelectorAll('.compact-row')).every(el => {
+        const r = el.getBoundingClientRect();
+        return r.right <= box.right + 1 && r.left >= box.left - 1;
+      });
+      return {
+        pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
+        boxInsideViewport: box.left >= -1 && box.right <= window.innerWidth + 1,
+        cardMode: cards.classList.contains('visible') && !wrap.classList.contains('fit-table'),
+        cardsInside,
+        cardText: cards.textContent || '',
+      };
+    });
+    suite.log('21.14 narrow 390px: the shared compact-card adaptation takes over (same data, no table scroll), no horizontal page overflow, cards inside the modal',
+      geoNarrow.pageOverflow <= 0 && geoNarrow.boxInsideViewport && geoNarrow.cardMode && geoNarrow.cardsInside &&
+      geoNarrow.cardText.includes('python-base-win_amd64.exe') && geoNarrow.cardText.includes('4242') &&
+      !geoNarrow.cardText.includes('C:\\Users'),
+      `pageOverflow=${geoNarrow.pageOverflow} cardMode=${geoNarrow.cardMode}`);
+    await H.screenshot(page, ws, '21-tree-modal-narrow');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.evaluate(() => window.loadResources());
+    await page.waitForTimeout(200);
+    // 30 processes: vertical scroll, and the shipped poll refreshes the OPEN
+    // modal in place without closing it and without losing the scroll position.
+    await page.keyboard.press('Escape');
+    await setFixture(FIX_OWNED_MANY, 'Process tree (30)');
+    await treeBtn.click();
+    await page.waitForTimeout(150);
+    const scrollable = await modalBody.evaluate(el => el.scrollHeight > el.clientHeight);
+    await modalBody.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    const scrollTop = await modalBody.evaluate(el => el.scrollTop);
+    await H.screenshot(page, ws, '21-tree-modal-many');
+    swapFixture(FIX_OWNED_MANY);
+    const pollsMany = await waitPolls(2);
+    const scrollAfter = await modalBody.evaluate(el => el.scrollTop);
+    suite.log('21.15 many descendants: modal body scrolls, ≥2 real polls refresh the open modal in place, scroll preserved, never closed',
+      (await treeRows.count()) === 30 && scrollable && scrollTop > 0 &&
+      pollsMany >= 2 && (await modalDisplay()) === 'flex' &&
+      Math.abs(scrollAfter - scrollTop) <= 2, `polls=${pollsMany} scroll ${scrollTop}->${scrollAfter}`);
+    // Update while open through the shipped poll cycle only (no manual load).
+    swapFixture(FIX_OWNED_UPDATED);
+    await waitPolls(1);
+    suite.log('21.16 the open modal updates from the poll: root RSS 1.0 GiB → 3.0 GiB, modal stays open',
+      (await modalDisplay()) === 'flex' &&
+      ((await memCells.nth(0).textContent()) || '').includes('3.0 GiB') &&
+      !((await modal.locator('#res-tree-wrap').textContent()) || '').includes('1.0 GiB'));
+    const reqBeforeIdle = reqCount;
+    await page.waitForTimeout(6000);
+    const idleDelta = reqCount - reqBeforeIdle;
+    suite.log('21.17 the open modal adds NO polling: one shipped 5 s refresh in 6 s',
+      idleDelta >= 1 && idleDelta <= 2, `delta=${idleDelta}`);
+    // Service stopped: the bounded fact, never fabricated rows, never zeros.
+    await setFixture(FIX_OWNED_STOPPED);
+    await page.waitForTimeout(300);
+    suite.log('21.18 stopped service: the open modal shows the bounded stopped fact with zero rows',
+      (await modalDisplay()) === 'flex' &&
+      (await treeRows.count()) === 0 &&
+      (await modal.locator('#res-tree-empty').evaluate(el => el.style.display !== 'none')) &&
+      ((await modal.locator('#res-tree-empty').textContent()) || '').includes('Service stopped — no processes.'));
+    await modal.locator('.modal-actions .btn').click();
+    // RU localization of every new surface.
+    await page.evaluate(() => window.setLanguage('ru'));
+    await page.waitForTimeout(200);
+    await setFixture(FIX_OWNED, 'Дерево процессов');
+    suite.log('21.19 RU: button, root labels and the modal localize',
+      ((await treeBtn.textContent()) || '').includes('Дерево процессов (2)') &&
+      ((await ownedProc.textContent()) || '').includes('PID корневого процесса') &&
+      ((await ownedProc.textContent()) || '').includes('ОЗУ корневого процесса'));
+    await treeBtn.click();
+    await page.waitForTimeout(150);
+    const ruModal = ((await modal.locator('#res-tree-wrap').textContent()) || '') +
+      ((await modal.locator('.modal-header h2').textContent()) || '') +
+      ((await modal.locator('.modal-actions .btn').textContent()) || '');
+    suite.log('21.20 RU modal: title, roles, column headers, note and close localize',
+      ruModal.includes('Дерево процессов') && ruModal.includes('корневой') && ruModal.includes('дочерний') &&
+      ruModal.includes('Процесс') && ruModal.includes('ОЗУ (RSS)') &&
+      ruModal.includes('Нет наблюдаемых ассоциаций с GPU.') && ruModal.includes('Закрыть'));
+    await H.screenshot(page, ws, '21-tree-modal-ru');
+    await page.keyboard.press('Escape');
+    // Root highlight in BOTH themes (computed backgrounds differ per row).
+    await page.evaluate(() => window.setTheme('dark'));
+    await page.waitForTimeout(150);
+    await treeBtn.click();
+    await page.waitForTimeout(150);
+    const bgDark = await modal.evaluate(() => {
+      const rows = document.querySelectorAll('#res-tree-wrap tbody tr');
+      return {
+        root: getComputedStyle(rows[0].querySelector('td')).backgroundColor,
+        desc: getComputedStyle(rows[1].querySelector('td')).backgroundColor,
+      };
+    });
+    await H.screenshot(page, ws, '21-tree-modal-dark');
+    await page.evaluate(() => window.setTheme('light'));
+    await page.waitForTimeout(150);
+    const bgLight = await modal.evaluate(() => {
+      const rows = document.querySelectorAll('#res-tree-wrap tbody tr');
+      return {
+        root: getComputedStyle(rows[0].querySelector('td')).backgroundColor,
+        desc: getComputedStyle(rows[1].querySelector('td')).backgroundColor,
+      };
+    });
+    await modal.locator('.modal-actions .btn').click();
+    suite.log('21.21 the root row is visually distinct in both themes',
+      bgDark.root !== bgDark.desc && bgLight.root !== bgLight.desc,
+      JSON.stringify({ bgDark, bgLight }));
+    await page.evaluate(() => { window.setTheme('system'); });
+    // The pre-existing availability facts keep their contract (EN restored
+    // first: the RU leg above must not leak into these EN-text assertions).
+    await page.evaluate(() => window.setLanguage('en'));
+    await page.waitForTimeout(250);
+    await setFixture(FIX_OWNED_UNAVAIL, '4242');
+    suite.log('21.22 owned_support unavailable renders the availability fact and NO tree button',
+      (await contentText()).includes('Descendant process attribution is unavailable on this platform.') &&
+      (await ownedProc.locator('.res-tree-btn').count()) === 0);
+    await setFixture(FIX_OWNED_NONE, '4242');
+    suite.log('21.23 none_observed renders the COMPACT explanation, never the unavailable banner',
+      (await contentText()).includes('No GPU associations observed; the source is healthy.') &&
+      !(await contentText()).includes('observed no GoAl process holding a GPU') &&
+      !(await contentText()).includes('Per-process GPU association is unavailable on this host'));
+    await setFixture(FIX_OWNED_DESC_UNMEASURED, '4242');
+    await treeBtn.click();
+    await page.waitForTimeout(150);
+    const unmeasuredMem = ((await modal.locator('.res-tree-td-mem').nth(1).textContent()) || '');
+    await modal.locator('.modal-actions .btn').click();
+    suite.log('21.24 unmeasured descendant RSS is an absence with the bounded reason, never 0',
+      unmeasuredMem.includes('identity_unconfirmed') && !unmeasuredMem.includes('0 B'));
+    await page.evaluate(() => { window.setLanguage('en'); });
+    await page.waitForTimeout(100);
+    // The dynamic section needs the modal OPEN (the 21.24 leg closed it).
+    await setFixture(FIX_OWNED, 'Process tree (2)');
+    await treeBtn.click();
+    await page.waitForTimeout(200);
+
+    // ═══ SECTION 21-DYNAMIC: adaptivity oscillation guard (Owner finding
+    // 2026-12-09: with the modal open, shrinking the window made it cycle
+    // table↔cards). The fit measurement must be MODE-INVARIANT: at an
+    // unchanged viewport the mode never re-switches; a smooth sweep switches
+    // at most once per direction. Counted by a MutationObserver on the wrap
+    // class — the toggle count is the recorded evidence. ═══
+    await page.evaluate(() => {
+      window.__oscToggles = 0;
+      const wrap = document.getElementById('res-tree-wrap');
+      if (wrap.__oscObs) wrap.__oscObs.disconnect();
+      const obs = new MutationObserver(function (muts) {
+        muts.forEach(function (m) { if (m.attributeName === 'class') window.__oscToggles++; });
+      });
+      obs.observe(wrap, { attributes: true, attributeFilter: ['class'] });
+      wrap.__oscObs = obs;
+    });
+    const oscReset = () => page.evaluate(() => { window.__oscToggles = 0; });
+    const oscGet = () => page.evaluate(() => window.__oscToggles);
+    const modalMode = () => page.evaluate(() => {
+      const w = document.getElementById('res-tree-wrap'), c = document.getElementById('res-tree-cards');
+      return w.classList.contains('fit-table') ? 'table' : (c.classList.contains('visible') ? 'cards' : 'none');
+    });
+    const holdStability = async (w, h, ms) => {
+      ms = ms || 900;
+      await page.setViewportSize({ width: w, height: h || 900 });
+      await page.waitForTimeout(300);
+      await oscReset();
+      const modes = [];
+      const deadline = Date.now() + ms;
+      while (Date.now() < deadline) { modes.push(await modalMode()); await page.waitForTimeout(110); }
+      return { w, toggles: await oscGet(), modes };
+    };
+
+    // Constant viewport at the historical oscillation widths and at minimum:
+    // the mode must NEVER cycle (RED before the fix: 87 toggles at w=520).
+    const h520 = await holdStability(520);
+    const h560 = await holdStability(560);
+    const h320 = await holdStability(320);
+    suite.log('21.25 constant viewport: 0 mode toggles at w=520/560/320 over ~0.9 s each',
+      [h520, h560, h320].every(h => h.toggles === 0 && new Set(h.modes).size === 1),
+      JSON.stringify([h520, h560, h320].map(h => ({ w: h.w, t: h.toggles, m: new Set(h.modes).size === 1 ? h.modes[0] : h.modes.join('>') }))));
+    // The fit basis is mode-invariant: the hidden/absolute wrap measures the
+    // MODAL BODY width in both modes, never the viewport width.
+    await page.setViewportSize({ width: 320, height: 900 });
+    await page.waitForTimeout(250);
+    const basis = await page.evaluate(() => {
+      const wrap = document.getElementById('res-tree-wrap');
+      const body = document.querySelector('#res-tree-modal .modal-body');
+      return { mode: wrap.classList.contains('fit-table') ? 'table' : 'cards', cw: wrap.clientWidth, bodyCw: body.clientWidth };
+    });
+    suite.log('21.26 the fit basis is mode-invariant (card-mode wrap clientWidth == modal body width, not the viewport)',
+      basis.mode === 'cards' && Math.abs(basis.cw - basis.bodyCw) <= 1 && basis.cw < 320, JSON.stringify(basis));
+    // Smooth sweeps: at most one legitimate switch per direction.
+    const sweepToggles = async (from, to, step) => {
+      await oscReset();
+      for (let w = from; step > 0 ? w <= to : w >= to; w += step) {
+        await page.setViewportSize({ width: w, height: 900 });
+        await page.waitForTimeout(160);
+      }
+      await page.waitForTimeout(400);
+      return oscGet();
+    };
+    const downT = await sweepToggles(900, 480, -60);
+    const upT = await sweepToggles(480, 900, 60);
+    suite.log('21.27 smooth down/up sweeps switch the mode at most twice per direction (no cycling)',
+      downT <= 2 && upT <= 2, `down=${downT} up=${upT}`);
+    // 30 processes: height changes (scrollbar appears/disappears) never
+    // re-switch the mode; vertical scroll is available.
+    await setFixture(FIX_OWNED_MANY, 'Process tree (30)');
+    await page.waitForTimeout(250);
+    await page.setViewportSize({ width: 700, height: 900 });
+    await page.waitForTimeout(250);
+    await oscReset();
+    for (const h of [500, 780, 500, 780]) {
+      await page.setViewportSize({ width: 700, height: h });
+      await page.waitForTimeout(250);
+    }
+    const scrollInfo = await modalBody.evaluate(el => ({ sh: el.scrollHeight, ch: el.clientHeight }));
+    suite.log('21.28 30 processes, height 500↔780: vertical scroll present, 0 mode toggles (scrollbar interaction)',
+      (await oscGet()) === 0 && scrollInfo.sh > scrollInfo.ch, JSON.stringify(scrollInfo));
+    // ≥2 real polls with the modal open at a fixed width switch the mode 0 times.
+    await setFixture(FIX_OWNED, 'Process tree');
+    await page.waitForTimeout(250);
+    await oscReset();
+    swapFixture(FIX_OWNED);
+    const pollsDyn = await waitPolls(2);
+    suite.log('21.29 ≥2 real polls with the open modal switch the mode 0 times (unchanged viewport+content)',
+      pollsDyn >= 2 && (await oscGet()) === 0, `polls=${pollsDyn} toggles=${await oscGet()}`);
+    // 3 processes (physical Basalt shape) at a critical width: stable mode,
+    // stable geometry over time.
+    await setFixture(FIX_OWNED_PHYS, 'Process tree (3)');
+    const physHold = await holdStability(560);
+    const physGeo = await modal.evaluate(() => {
+      const box = document.querySelector('#res-tree-modal .modal-box').getBoundingClientRect();
+      const tableMode = document.getElementById('res-tree-wrap').classList.contains('fit-table');
+      // Only the ACTIVE representation is counted: the hidden one stays in the
+      // DOM by the fit contract (`.table-fit:not(.fit-table)` hides it).
+      const rows = Array.from(document.querySelectorAll(tableMode ? '#res-tree-wrap tbody tr' : '#res-tree-cards .compact-row'));
+      return {
+        mode: tableMode ? 'table' : 'cards',
+        rows: rows.length,
+        allInside: rows.every(el => { const r = el.getBoundingClientRect(); return r.right <= box.right + 1 && r.left >= box.left - 1; }),
+        pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
+      };
+    });
+    suite.log('21.30 3 processes at critical width 560: stable mode, rows inside the modal, no page overflow',
+      physHold.toggles === 0 && new Set(physHold.modes).size === 1 && physGeo.rows === 3 && physGeo.allInside && physGeo.pageOverflow <= 0,
+      JSON.stringify({ toggles: physHold.toggles, mode: new Set(physHold.modes).size === 1 ? physHold.modes[0] : physHold.modes.join('>'), geo: physGeo }));
+    // RU re-render at the critical width settles to ONE stable mode; the dark
+    // theme switch changes no mode.
+    await page.evaluate(() => window.setLanguage('ru'));
+    await page.waitForTimeout(350);
+    await oscReset();
+    await page.waitForTimeout(900);
+    const ruToggles = await oscGet();
+    await page.evaluate(() => window.setTheme('dark'));
+    await page.waitForTimeout(300);
+    await oscReset();
+    await page.waitForTimeout(900);
+    const darkToggles = await oscGet();
+    const ruDarkMode = await modalMode();
+    suite.log('21.31 RU re-render then dark theme at the critical width: 0 further toggles, one stable mode',
+      ruToggles === 0 && darkToggles === 0 && ruDarkMode !== 'none', `ru=${ruToggles} dark=${darkToggles} mode=${ruDarkMode}`);
+    await modal.locator('.modal-actions .btn').click();
+    // 1 process at the minimum size: the root-only tree is stable and inside.
+    await page.evaluate(() => { window.setLanguage('en'); window.setTheme('light'); });
+    await page.waitForTimeout(300);
+    await setFixture(FIX_OWNED_SINGLE, 'Process tree (1)');
+    await page.waitForTimeout(200);
+    await treeBtn.click();
+    await page.waitForTimeout(200);
+    const singleHold = await holdStability(320);
+    suite.log('21.32 1 process at minimum width: stable mode, 0 toggles, row inside the modal',
+      singleHold.toggles === 0 && new Set(singleHold.modes).size === 1 && singleHold.modes[0] === 'cards' &&
+      (await modal.locator('#res-tree-wrap tbody tr').count()) === 1,
+      JSON.stringify({ t: singleHold.toggles, m: singleHold.modes.join('>') }));
+    await modal.locator('.modal-actions .btn').click();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.waitForTimeout(150);
+
+    // ═══ SECTION 22: unified Resources section headers (Owner 2026-12-09):
+    // name + info icon + counter form ONE compact row with a unified 6px gap;
+    // the header icon never inflates the heading row; the vertical rhythm
+    // references the GPU section. ACTUAL geometry (bounding boxes), EN then RU. ═══
+    await page.evaluate(() => { window.setLanguage('en'); window.setTheme('light'); });
+    await setFixture(FIX_GPU_PROCS, 'GoAl Processes');
+    await page.waitForTimeout(300);
+    const headerGeo = () => page.evaluate(() => {
+      const titles = Array.from(document.querySelectorAll('#resources-content .res-section-title'));
+      const byText = (re) => titles.find(el => re.test((el.textContent || ''))) || null;
+      const gpu = byText(/GPU/), proc = byText(/GoAl Processes|Процессы GoAl/), sys = byText(/System|Система/);
+      const box = el => el ? el.getBoundingClientRect() : null;
+      const gridGap = (title) => {
+        if (!title) return null;
+        let n = title.nextElementSibling;
+        while (n && !n.classList.contains('res-grid')) n = n.nextElementSibling;
+        const card = n ? n.firstElementChild : null;
+        return card ? Math.round((box(card).top - box(title).bottom) * 10) / 10 : null;
+      };
+      const name = proc ? proc.querySelector('.res-section-name') : null;
+      const note = proc ? proc.querySelector('.res-proc-note') : null;
+      const count = proc ? proc.querySelector('.res-count') : null;
+      const gpuName = gpu ? gpu.querySelector('.res-section-name') : null;
+      const gpuCount = gpu ? gpu.querySelector('.res-count') : null;
+      const gap = (a, b) => (a && b) ? Math.round((box(b).left - box(a).right) * 10) / 10 : null;
+      const cy = b => (b.top + b.bottom) / 2;
+      const centre = (a, b) => (a && b) ? Math.round(Math.abs(cy(a) - cy(b)) * 10) / 10 : null;
+      return {
+        gpuH: gpu ? Math.round(box(gpu).height) : null,
+        procH: proc ? Math.round(box(proc).height) : null,
+        sysH: sys ? Math.round(box(sys).height) : null,
+        noteH: note ? Math.round(box(note).height) : null,
+        gpuGap: gridGap(gpu), procGap: gridGap(proc), sysGap: gridGap(sys),
+        gapNameNote: gap(name, note), gapNoteCount: gap(note, count), gapGpuNameCount: gap(gpuName, gpuCount),
+        cNote: centre(box(note), box(name)), cCount: centre(box(count), box(name)),
+        gpuCCount: centre(box(gpuCount), box(gpuName)),
+        procHasCount: !!count,
+        overflow: Math.max.apply(null, titles.map(el => el.scrollWidth - el.clientWidth)),
+      };
+    });
+    const hdrEn = await headerGeo();
+    await H.screenshot(page, ws, '22-section-headers-en');
+    suite.log('22.1 heading rows are uniform: processes/system title height == GPU reference height (±2 px)',
+      hdrEn.gpuH !== null && Math.abs(hdrEn.procH - hdrEn.gpuH) <= 2 && Math.abs(hdrEn.sysH - hdrEn.gpuH) <= 2,
+      JSON.stringify(hdrEn));
+    suite.log('22.2 the header info icon is compact (≤20 px row, never the 44 px action size)',
+      hdrEn.noteH !== null && hdrEn.noteH <= 20, `noteH=${hdrEn.noteH}`);
+    suite.log('22.3 unified 6 px gaps: name↔icon and icon↔counter in the processes header, name↔counter in the GPU header',
+      hdrEn.gapNameNote !== null && Math.abs(hdrEn.gapNameNote - 6) <= 1 &&
+      hdrEn.gapNoteCount !== null && Math.abs(hdrEn.gapNoteCount - 6) <= 1 &&
+      hdrEn.gapGpuNameCount !== null && Math.abs(hdrEn.gapGpuNameCount - 6) <= 1,
+      JSON.stringify({ a: hdrEn.gapNameNote, b: hdrEn.gapNoteCount, c: hdrEn.gapGpuNameCount }));
+    suite.log('22.4 one vertical rhythm: heading→first-card gap equal across system/GPU/processes (±2 px)',
+      hdrEn.gpuGap !== null && Math.abs(hdrEn.procGap - hdrEn.gpuGap) <= 2 && Math.abs(hdrEn.sysGap - hdrEn.gpuGap) <= 2,
+      JSON.stringify({ gpu: hdrEn.gpuGap, proc: hdrEn.procGap, sys: hdrEn.sysGap }));
+    await page.evaluate(() => { window.setLanguage('ru'); window.setTheme('dark'); });
+    await page.waitForTimeout(300);
+    const hdrRu = await headerGeo();
+    await H.screenshot(page, ws, '22-section-headers-ru-dark');
+    suite.log('22.5 RU + dark: the same compact row contract holds (heights uniform, 6 px gaps, compact icon)',
+      Math.abs(hdrRu.procH - hdrRu.gpuH) <= 2 && hdrRu.noteH !== null && hdrRu.noteH <= 20 &&
+      Math.abs(hdrRu.gapNameNote - 6) <= 1 && Math.abs(hdrRu.gapNoteCount - 6) <= 1,
+      JSON.stringify(hdrRu));
+    await page.evaluate(() => { window.setLanguage('en'); window.setTheme('light'); });
+    await page.waitForTimeout(200);
+    // 22.6 vertical alignment + horizontal containment on the wide EN pass.
+    suite.log('22.6 vertical alignment: icon and counter centred on the name line (≤1 px); zero horizontal overflow in every heading',
+      hdrEn.cNote !== null && hdrEn.cNote <= 1 &&
+      hdrEn.cCount !== null && hdrEn.cCount <= 1 &&
+      hdrEn.gpuCCount !== null && hdrEn.gpuCCount <= 1 &&
+      hdrEn.overflow <= 0,
+      JSON.stringify({ cNote: hdrEn.cNote, cCount: hdrEn.cCount, gpuCCount: hdrEn.gpuCCount, overflow: hdrEn.overflow }));
+    // 22.7 narrow 390 (EN): the same compact-row contract holds, nothing overflows.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(400);
+    const hdrNarrow = await headerGeo();
+    suite.log('22.7 narrow 390 (EN): uniform heights, 6 px gaps, compact icon, zero overflow',
+      Math.abs(hdrNarrow.procH - hdrNarrow.gpuH) <= 2 && hdrNarrow.noteH !== null && hdrNarrow.noteH <= 20 &&
+      Math.abs(hdrNarrow.gapNameNote - 6) <= 1 && Math.abs(hdrNarrow.gapNoteCount - 6) <= 1 &&
+      hdrNarrow.overflow <= 0,
+      JSON.stringify(hdrNarrow));
+    await H.screenshot(page, ws, '22-section-headers-en-narrow');
+    // 22.8 a long title stays inside the heading container: it wraps between
+    // words at the narrow width and never overflows; the real dictionary
+    // titles return on the next render.
+    await page.evaluate(() => { window.setLanguage('ru'); });
+    await page.waitForTimeout(300);
+    await page.evaluate(() => {
+      const el = document.querySelector('#resources-content .res-section-title .res-section-name');
+      if (el) el.textContent = 'Очень длинный заголовок секции который должен переноситься внутри контейнера заголовка';
+    });
+    await page.waitForTimeout(150);
+    const longOverflow = await page.evaluate(() => {
+      const titles = Array.from(document.querySelectorAll('#resources-content .res-section-title'));
+      return Math.max.apply(null, titles.map(el => el.scrollWidth - el.clientWidth));
+    });
+    suite.log('22.8 RU narrow: an injected long title wraps inside the heading container (zero overflow)',
+      longOverflow <= 0, `overflow=${longOverflow}`);
+    await H.screenshot(page, ws, '22-section-headers-ru-narrow-longtitle');
+    await page.evaluate(() => window.loadResources());
+    await page.waitForTimeout(500);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.evaluate(() => { window.setLanguage('en'); });
+    await page.waitForTimeout(300);
+    // 22.9 absent optional elements: FIX_MULTI carries 3 GPUs and NO processes —
+    // the processes heading loses its counter (no empty gap left behind) and the
+    // GPU heading keeps the compact name→counter pair.
+    await setFixture(FIX_MULTI, 'Intel');
+    await page.waitForTimeout(300);
+    const hdrNoProc = await headerGeo();
+    suite.log('22.9 absent counter leaves no empty gap: processes heading without counter, name→icon still 6 px, GPU name→counter 6 px, heights uniform',
+      hdrNoProc.procHasCount === false && hdrNoProc.gapNoteCount === null &&
+      hdrNoProc.gapNameNote !== null && Math.abs(hdrNoProc.gapNameNote - 6) <= 1 &&
+      hdrNoProc.gapGpuNameCount !== null && Math.abs(hdrNoProc.gapGpuNameCount - 6) <= 1 &&
+      Math.abs(hdrNoProc.procH - hdrNoProc.gpuH) <= 2 && hdrNoProc.overflow <= 0,
+      JSON.stringify(hdrNoProc));
+    // 22.10 geometry survives a metrics refresh (the 5 s poll rebuilds the HTML).
+    await setFixture(FIX_GPU_PROCS, 'GoAl Processes');
+    const hdrRefreshA = await headerGeo();
+    await page.evaluate(() => window.loadResources());
+    await page.waitForTimeout(600);
+    const hdrRefreshB = await headerGeo();
+    const hdrDrift = Math.max(
+      Math.abs(hdrRefreshA.procH - hdrRefreshB.procH),
+      Math.abs(hdrRefreshA.gpuH - hdrRefreshB.gpuH),
+      Math.abs(hdrRefreshA.sysH - hdrRefreshB.sysH),
+      Math.abs((hdrRefreshA.gapNameNote || 0) - (hdrRefreshB.gapNameNote || 0)),
+      Math.abs((hdrRefreshA.gapNoteCount || 0) - (hdrRefreshB.gapNoteCount || 0)),
+      Math.abs((hdrRefreshA.gapGpuNameCount || 0) - (hdrRefreshB.gapGpuNameCount || 0)),
+      Math.abs((hdrRefreshA.gpuGap || 0) - (hdrRefreshB.gpuGap || 0)),
+      Math.abs((hdrRefreshA.procGap || 0) - (hdrRefreshB.procGap || 0)));
+    suite.log('22.10 geometry is stable across a metrics refresh (drift ≤ 0.5 px)', hdrDrift <= 0.5, `drift=${hdrDrift}`);
+    // 22.11 keyboard activation: focus on the header info icon shows the shared
+    // tooltip (focusin → tipShow); touch activation shares the click/latch path
+    // already covered by ui-feedback.cjs 4.6/4.7.
+    await page.evaluate(() => {
+      const btn = document.querySelector('#resources-content .res-section-title .ctx-info.res-proc-note');
+      if (btn) btn.focus();
+    });
+    await page.waitForTimeout(250);
+    const tipKb = await page.evaluate(() => {
+      const tip = document.getElementById('goaltip');
+      return tip && tip.classList.contains('visible') ? 'visible' : 'hidden';
+    });
+    suite.log('22.11 keyboard focus on the header info icon shows the shared tooltip', tipKb === 'visible', `tip=${tipKb}`);
+    await page.evaluate(() => {
+      const btn = document.querySelector('#resources-content .res-section-title .ctx-info.res-proc-note');
+      if (btn) btn.blur();
+      const tip = document.getElementById('goaltip');
+      if (tip) tip.classList.remove('visible');
+    });
+    await page.waitForTimeout(150);
     // ═══ SECTION 14: sanity ═══
     const unexpectedConsole = suite.consoleErrors.filter(e =>
       !/Failed to load resource[^\n]*401 \(Unauthorized\)/.test(e) &&

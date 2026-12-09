@@ -1000,7 +1000,7 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
 .res-error-prov { font-family: var(--font-mono); color: var(--accent); }
 .res-error-state { color: var(--text-muted); }
 .res-error-reason { font-family: var(--font-mono); color: var(--text-muted); overflow-wrap: anywhere; }
-.res-section-title { font-size: 0.95rem; font-weight: 600; color: var(--text-primary); margin: 1.2rem 0 0.6rem; }
+.res-section-title { font-size: 0.95rem; font-weight: 600; color: var(--text-primary); margin: 1.2rem 0 0.6rem; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .res-count { display: inline-block; padding: 1px 7px; border-radius: var(--radius-sm); background: var(--accent-subtle); color: var(--accent); font-size: 0.72rem; font-weight: 700; }
 .res-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
 .res-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
@@ -1030,7 +1030,11 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
 .res-prov-unavailable { background: rgba(154, 154, 180, 0.12); color: var(--text-muted); }
 .res-proc-reason { font-family: var(--font-mono); font-size: 0.62rem; color: var(--text-muted); overflow-wrap: anywhere; }
 /* RSS explanation line: canonical info button scaled to the text line. */
-.res-proc-note { margin-left: 6px; vertical-align: middle; }
+/* Owner 2026-12-09: the header info icon is COMPACT (18 px, never the 44 px
+   list-row action size) and rides the shared 6 px flex gap — the heading row
+   keeps the GPU-section vertical rhythm. */
+.res-proc-note { margin-left: 0; width: 18px; height: 18px; }
+.res-proc-note svg { width: 14px; height: 14px; fill: currentColor; }
 .res-proc-rss .res-row-val { font-size: 0.95rem; font-weight: 700; color: var(--text-primary); flex-wrap: wrap; }
 /* R-2 (G3-RES-04): the three R-1 optional GPU metrics (utilization / temperature /
    power), grouped as an extension block below the VRAM rows inside each GPU card. */
@@ -1083,6 +1087,47 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
 .res-view-note { margin: 0 0 6px; }
 .res-assoc-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .res-gpu-chip { display: inline-block; padding: 1px 8px; border-radius: var(--radius-sm); background: var(--accent-subtle); color: var(--accent); font-size: 0.72rem; font-weight: 600; white-space: nowrap; }
+
+/* R-3.1B process tree: compact card open button + modal (Owner decision
+   2026-12-09). The modal rides the ESTABLISHED adaptive contract: the shared
+   fitViews pair res-tree-wrap/res-tree-cards — the table is laid out at its
+   natural width inside the wide modal, and when it does not fit the shared
+   applyFit switches to the shared compact cards (no horizontal table
+   scrolling anywhere; the cell max-widths keep the natural width bounded). */
+/* The fit contract's measurement basis must be MODE-INVARIANT: `.table-fit`
+   hides the non-fitting table with `position:absolute; width:100%`, whose
+   percentage resolves against the nearest POSITIONED ancestor. Section wraps
+   have `.view{position:relative}`; the modal body had none, so the hidden
+   wrap measured the fixed overlay (viewport) while the visible table measured
+   the modal body — between those two bases the fit verdict flipped with every
+   toggle and the ResizeObserver re-fired the loop (Owner-measured oscillation
+   2026-12-09: 87 mode toggles in 1.5 s at one unchanged viewport). Anchoring
+   the modal body makes both bases the modal body width: one verdict per
+   width, no hysteresis needed. */
+#res-tree-modal .modal-body { position: relative; }
+.res-tree-open { margin-top: 8px; }
+.res-tree-btn { display: inline-flex; align-items: center; gap: 6px; }
+.res-tree-btn svg { width: 14px; height: 14px; fill: currentColor; }
+#res-tree-modal .modal-box { max-width: 860px; }
+.res-tree-sub { font-size: 0.78rem; color: var(--text-muted); margin-bottom: 8px; overflow-wrap: anywhere; }
+.res-tree-sub-svc { font-weight: 600; color: var(--text-primary); }
+.res-tree-table { font-size: 0.78rem; }
+.res-tree-table thead th { position: sticky; top: 0; z-index: 1; background: var(--bg-secondary); }
+.res-tree-table td { padding: 6px 10px; }
+.res-tree-row-root td { background: var(--accent-subtle); }
+.res-tree-td-name { max-width: 240px; }
+.res-tree-namecell { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.res-tree-role { flex: none; font-size: 0.66rem; font-weight: 600; color: var(--text-muted); white-space: nowrap; }
+.res-tree-row-root .res-tree-role { color: var(--accent); }
+.res-tree-exe { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 0.75rem; color: var(--text-primary); }
+.res-tree-table .res-tree-exe { max-width: 150px; }
+.res-tree-path { flex: none; width: 24px; height: 24px; }
+.res-tree-path svg { width: 14px; height: 14px; fill: currentColor; }
+.res-tree-td-pid { font-family: var(--font-mono); white-space: nowrap; }
+.res-tree-td-mem { max-width: 180px; }
+.res-tree-td-gpu { max-width: 200px; }
+.res-tree-td-gpu .res-assoc-note { overflow-wrap: anywhere; }
+.res-tree-card-root { background: var(--accent-subtle); }
 .res-metric-reason { display: inline-block; padding: 1px 5px; border-radius: var(--radius-sm); font-size: 0.62rem; font-family: var(--font); cursor: help; }
 .res-metric-reason-unavailable { background: rgba(154, 154, 180, 0.12); color: var(--text-muted); }
 .res-metric-reason-invalid { background: rgba(243, 156, 18, 0.15); color: var(--warning); }

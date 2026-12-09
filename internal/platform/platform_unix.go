@@ -87,3 +87,18 @@ func (u *unixControl) Close() error {
 	})
 	return nil
 }
+
+// OwnedProcessPIDs answers from the existing process group (PGID == root PID,
+// set by prepare's Setpgid): ONE bounded /proc pass for this single group.
+// Sampling code that owns several instances must use OwnedSetsForSample
+// instead, which performs one /proc pass for the whole sample. macOS has no
+// confirmed mechanism and answers ErrOwnershipUnsupported.
+func (u *unixControl) OwnedProcessPIDs() ([]int, error) {
+	u.mu.Lock()
+	pid := u.pid
+	u.mu.Unlock()
+	if pid <= 0 {
+		return nil, fmt.Errorf("owned process pids: process group not established")
+	}
+	return ownedGroupPIDs(pid)
+}

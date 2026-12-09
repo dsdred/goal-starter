@@ -246,7 +246,11 @@ Response `200` (`state=ok`, one NVIDIA GPU + system RAM/CPU; Windows sources sho
       "pid": 4242,
       "resources": {
         "process_rss": { "value": 872415232, "unit": "bytes", "provenance": "measured", "source": "K32GetProcessMemoryInfo.WorkingSetSize" }
-      }
+      },
+      "owned": [
+        { "pid": 4242, "role": "root", "executable": "C:\runtimes\llama-server.exe", "memory": { "value": 872415232, "unit": "bytes", "provenance": "measured", "source": "K32GetProcessMemoryInfo.WorkingSetSize" } },
+        { "pid": 4343, "role": "descendant", "executable": "C:\engines\basalt-engine.exe", "memory": { "value": 2147483648, "unit": "bytes", "provenance": "measured", "source": "K32GetProcessMemoryInfo.WorkingSetSize" } }
+      ]
     }
   ],
   "association": {
@@ -392,6 +396,7 @@ Top-level fields:
 | `capabilities` | object | Per provider, per metric: `supported` / `available` / `sampled` (see below). The R-3.1 association provider reports under `capabilities["gpu-association"]` with an **empty `metrics` map** — it contributes the relational `association` block, not a scalar metric (D-5 extensibility is not exercised for a relation). |
 | `sampled_at` | string | RFC3339Nano sweep-completion time; present **only** with `state` `ok`/`partial`. |
 | `errors` | array | Bounded `{provider, state, reason}` entries for non-`ok` providers; `[]` when all `ok`. Never raw process text. |
+| `owned_support` | string | **R-3.1B additive availability fact**: `supported` when the platform offers a confirmed process-ownership mechanism (Windows Job Object membership; Linux process group), `unavailable` when it does not (macOS). An availability fact, never a failure of an existing mechanism. |
 
 Per-device fields:
 
@@ -477,7 +482,9 @@ Per-OS RSS sources: Windows `K32GetProcessMemoryInfo.WorkingSetSize` (kernel32) 
 |-------|------|------|
 | `instance_id` / `model_id` / `runtime_id` | string | Always present — the same IDs as the Instances / `processes[]` APIs; **duplicate instances of one model are distinct rows**, never merged. |
 | `pipeline_id` / `pipeline_entry_id` | string | Present only for pipeline-launched instances (`omitempty`). |
+| `owned` | array | **R-3.1B additive, always present**: the instance's confirmed process tree — the root PID first (`role: "root"`), then every confirmed owned descendant (`role: "descendant"`) with its OWN observed `executable` path and its own per-process `memory` RSS reading (never summed into the model's RAM figure). A platform without a confirmed ownership mechanism lists the root only. |
 | `pid` | int | The PID the compute-apps source reported **and** that passed the identity check. |
+| `matched_pids` | array | **R-3.1B additive**: the OS PIDs the compute-apps source actually observed holding a GPU for this instance — the root PID and/or confirmed owned descendants. `pid` stays the instance root PID for compatibility with existing clients. |
 | `process_name` | string | The source-reported executable name, a **display hint only** — identity was decided by the kill-tier composition (executable path + start-time present both sides, bounded tolerance), **never by a bare PID or a process name**. |
 | `gpus` | array | **Non-empty** (≥1 GPU). One edge per (instance, GPU). |
 

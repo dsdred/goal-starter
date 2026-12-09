@@ -223,7 +223,32 @@ type ProcessReading struct {
 	PipelineEntryID string                   `json:"pipeline_entry_id,omitempty"`
 	PID             int                      `json:"pid"`
 	Resources       map[ResourceType]Reading `json:"resources"`
+	// Owned is the R-3.1B process tree of this instance: the root PID first
+	// (role "root"), then every confirmed owned descendant (role
+	// "descendant") with its OWN observed executable path, start-time-backed
+	// identity and per-process RSS reading. It is always present (never null):
+	// a platform without a confirmed ownership mechanism lists the root only.
+	Owned []OwnedProcessReading `json:"owned"`
 }
+
+// OwnedProcessReading is one process of an instance confirmed by the platform
+// ownership mechanism (R-3.1B, ADR 026 A-026-2). Role is "root" for the
+// instance's own PID and "descendant" for a confirmed owned child; a
+// descendant's executable path and start time are its own observations, never
+// inherited from the root, and its RSS is its own reading — a child's RSS is
+// never summed into the model's RAM figure.
+type OwnedProcessReading struct {
+	PID        int     `json:"pid"`
+	Role       string  `json:"role"`
+	Executable string  `json:"executable,omitempty"`
+	Memory     Reading `json:"memory"`
+}
+
+// Owned process roles on the R-3.1B wire.
+const (
+	OwnedRoleRoot       = "root"
+	OwnedRoleDescendant = "descendant"
+)
 
 // AssociationStatus distinguishes the three R-3.1 association outcomes
 // (D-9 / BACKLOG R-3.1): observed (≥1 verified association), none_observed
@@ -266,6 +291,11 @@ type ProcessGpuAssociation struct {
 	PID             int              `json:"pid"`
 	ProcessName     string           `json:"process_name,omitempty"`
 	Gpus            []GpuAssociation `json:"gpus"`
+	// MatchedPIDs is the additive R-3.1B field: the OS PIDs the source
+	// actually observed holding a GPU for this instance — the root PID and/or
+	// confirmed owned descendants. PID stays the instance root PID for
+	// compatibility with existing clients.
+	MatchedPIDs []int `json:"matched_pids,omitempty"`
 }
 
 // Association is the R-3.1 top-level block on ResourceReport: the observed
@@ -291,6 +321,11 @@ type ResourceReport struct {
 	Capabilities map[string]ProviderCapabilities `json:"capabilities"`
 	SampledAt    string                          `json:"sampled_at,omitempty"`
 	Errors       []ProviderError                 `json:"errors"`
+	// OwnedSupport is the additive R-3.1B availability fact for the process
+	// tree: "supported" when the platform offers a confirmed ownership
+	// mechanism, "unavailable" when it does not (macOS). It is an availability
+	// fact, never a failure of an existing mechanism.
+	OwnedSupport string `json:"owned_support"`
 }
 
 // ResourceProvider is the seam the aggregator consumes (D-3). Implementations

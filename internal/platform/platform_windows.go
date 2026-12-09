@@ -3,6 +3,7 @@
 package platform
 
 import (
+	"encoding/binary"
 	"fmt"
 	"os"
 	"os/exec"
@@ -184,4 +185,132 @@ func (w *windowsControl) Close() error {
 		}
 	})
 	return nil
+}
+
+// ── R-3.1B (ADR 026 A-026-2): read-only Job Object membership ──────────────
+// The membership answer comes from the EXISTING job handle held by this
+// control: no second global registry, no parallel ownership system, no new
+// job for monitoring, and no raw handle ever leaves internal/platform.
+
+const jobObjectBasicProcessIdList = 3
+
+// jobBasicProcessIdListHeader is the fixed size of the two DWORD counters
+// (NumberOfAssignedProcesses @0, NumberOfProcessIdsInList @4) that precede
+// the INLINE ULONG_PTR list at offset 8 in every architecture.
+const jobBasicProcessIdListHeader = 8
+
+const (
+	winErrMoreData     = 234
+	ownedPIDInitialCap = 256
+	ownedPIDMaxCap     = 4096
+	ownedPIDMaxRetries = 3
+)
+
+var procQueryInformationJobObject = windows.NewLazyDLL("kernel32.dll").NewProc("QueryInformationJobObject")
+
+// OwnedProcessPIDs returns the Job Object membership as a flat,
+// depth-unbounded PID list INCLUDING the root PID. Windows decides job
+// membership at process-CREATION time, so the list is whatever the existing
+// job actually holds — never a PPID-chain guess.
+//
+// JOBOBJECT_BASIC_PROCESS_ID_LIST (winnt.h) carries TWO DWORD counters:
+// NumberOfAssignedProcesses at offset 0 and NumberOfProcessIdsInList at
+// offset 4, followed by the ULONG_PTR ProcessIdList array INLINE at the
+// FIXED offset 8 on every architecture (the two counters are 8 bytes
+// regardless of pointer width). The parser reads the in-list counter; on a
+// successful answer both counters are equal (measured 2026-12-09), while a
+// truncated ERROR_MORE_DATA answer has assigned > in-list and is never
+// parsed — the bounded retry chain owns it. Entry width follows ULONG_PTR
+// (uintptr).
+//
+// The buffer is ONE contiguous allocation laid out [struct][ULONG array] with
+// ProcessIdList pointing into that same allocation: passing the struct plus a
+// separately allocated array makes the API report a correct count while
+// writing the PIDs past the end of the struct (measured in the P0 prototype).
+// A bounded ERROR_MORE_DATA retry chain grows the capacity; an exhausted or
+// failed query returns an error and a truncated list is never presented as
+// complete.
+func (w *windowsControl) OwnedProcessPIDs() ([]int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || w.job == 0 {
+		return nil, fmt.Errorf("owned process pids: job object closed")
+	}
+	capacity := ownedPIDInitialCap
+	var lastErr error
+	for attempt := 0; attempt <= ownedPIDMaxRetries; attempt++ {
+		list, errno, err := queryJobMemberPIDs(w.job, capacity)
+		if err == nil {
+			pids := make([]int, 0, len(list))
+			for _, v := range list {
+				pids = append(pids, int(v))
+			}
+			return pids, nil
+		}
+		lastErr = err
+		if errno != winErrMoreData {
+			return nil, err
+		}
+		if capacity >= ownedPIDMaxCap {
+			break
+		}
+		capacity *= 2
+		if capacity > ownedPIDMaxCap {
+			capacity = ownedPIDMaxCap
+		}
+	}
+	return nil, fmt.Errorf("owned process pids: bounded membership query exhausted: %w", lastErr)
+}
+
+// queryJobMemberPIDs performs one QueryInformationJobObject(JobObjectBasic-
+// ProcessIdList) call into a [struct][ULONG array] buffer of the given PID
+// capacity and returns the reported entries. The raw Win32 outcome is
+// returned separately so a failure is never silently read as an empty list.
+func queryJobMemberPIDs(job windows.Handle, capacity int) ([]uint32, syscall.Errno, error) {
+	ptrSize := unsafe.Sizeof(uintptr(0))
+	// SDK layout (winnt.h _JOBOBJECT_BASIC_PROCESS_ID_LIST): DWORD
+	// NumberOfAssignedProcesses @0, DWORD NumberOfProcessIdsInList @4, then
+	// the ULONG_PTR list INLINE at the FIXED offset 8. Measured 2026-12-09
+	// (buffer-variant matrix, cross-checked with IsProcessInJob): a truncated
+	// ERROR_MORE_DATA row reports assigned=3 with in-list=1/2 and
+	// retLen = 8 + assigned*ptrSize; a successful row reports both counters
+	// equal and retLen = 8 + n*ptrSize. There is no caller pointer field: the
+	// list lives inside the buffer.
+	header := jobBasicProcessIdListHeader
+	buf := make([]byte, header+capacity*int(ptrSize))
+	var retLen uint32
+	r, _, e := procQueryInformationJobObject.Call(
+		uintptr(job),
+		uintptr(jobObjectBasicProcessIdList),
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(len(buf)),
+		uintptr(unsafe.Pointer(&retLen)),
+	)
+	if r == 0 {
+		errno, ok := e.(syscall.Errno)
+		if !ok {
+			return nil, 0, e
+		}
+		return nil, errno, fmt.Errorf("QueryInformationJobObject: %w", errno)
+	}
+	n := int(binary.LittleEndian.Uint32(buf[4:8])) // NumberOfProcessIdsInList
+	if n > capacity {
+		// A count above the caller capacity is a truncated answer: the
+		// bounded retry chain in OwnedProcessPIDs owns the growth.
+		return nil, 0, fmt.Errorf("job member count %d exceeds capacity %d", n, capacity)
+	}
+	want := int(header) + n*int(ptrSize)
+	if int(retLen) != want {
+		return nil, 0, fmt.Errorf("job member retLen %d != header+entries %d", retLen, want)
+	}
+	out := make([]uint32, n)
+	for i := 0; i < n; i++ {
+		off := int(header) + i*int(ptrSize)
+		if ptrSize == 8 {
+			out[i] = uint32(binary.LittleEndian.Uint64(buf[off : off+8]))
+		} else {
+			out[i] = uint32(binary.LittleEndian.Uint32(buf[off : off+4]))
+		}
+	}
+	return out, 0, nil
 }

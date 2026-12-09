@@ -49,12 +49,21 @@ type GpuAssociationProvider struct {
 	sampler  platform.GpuAppsSampler
 	attrib   InstanceAttributor
 	verifier platform.IdentityVerifier
+	owned    OwnedAttributor
 }
 
 // NewGpuAssociationProvider wraps the compute-apps source, the tracked-instance
 // seam and the identity verifier.
 func NewGpuAssociationProvider(s platform.GpuAppsSampler, a InstanceAttributor, v platform.IdentityVerifier) *GpuAssociationProvider {
 	return &GpuAssociationProvider{sampler: s, attrib: a, verifier: v}
+}
+
+// NewGpuAssociationProviderWithOwned wraps the same seams plus the R-3.1B
+// confirmed-owned-process seam: a compute-apps PID may then match a confirmed
+// descendant of an instance, not only its root PID. A nil owned seam keeps the
+// root-only matching of the R-3.1 contract.
+func NewGpuAssociationProviderWithOwned(s platform.GpuAppsSampler, a InstanceAttributor, v platform.IdentityVerifier, o OwnedAttributor) *GpuAssociationProvider {
+	return &GpuAssociationProvider{sampler: s, attrib: a, verifier: v, owned: o}
 }
 
 func (p *GpuAssociationProvider) ID() string { return gpuAssociationProviderID }
@@ -114,9 +123,13 @@ func (p *GpuAssociationProvider) Sample(ctx context.Context) ProviderReport {
 // name) is never sufficient (D-9, PID reuse/exit/restart).
 func (p *GpuAssociationProvider) buildAssociation(ctx context.Context, rows []platform.GpuComputeAppsRow) *Association {
 	tracked := p.attrib.TrackedLiveInstances(ctx)
+	var ownedSnap []TrackedProcessSnapshot
+	if p.owned != nil {
+		ownedSnap = p.owned.TrackedOwnedProcesses(ctx)
+	}
 
 	byPID := make(map[int][]platform.TrackedProcess)
-	for _, s := range tracked {
+	for _, s := range append(append([]TrackedProcessSnapshot{}, tracked...), ownedSnap...) {
 		if s.PID <= 0 {
 			continue
 		}
@@ -133,6 +146,15 @@ func (p *GpuAssociationProvider) buildAssociation(ctx context.Context, rows []pl
 		})
 	}
 
+	// Ambiguity (R-3.1B, A-026-2 clause 1): a PID owned under more than one
+	// instance never becomes a confirmed association; it is dropped here so
+	// the kill-tier check below never sees it.
+	for pid, list := range byPID {
+		if len(list) > 1 {
+			delete(byPID, pid)
+		}
+	}
+
 	// procName records the source-reported executable name per PID (display
 	// hint only; identity was already decided by the kill-tier check above).
 	procName := make(map[int]string)
@@ -143,8 +165,9 @@ func (p *GpuAssociationProvider) buildAssociation(ctx context.Context, rows []pl
 	}
 
 	type instAssoc struct {
-		gpus  map[string]*GpuAssociation // gpuUUID → edge
-		order []string                   // first-seen gpuUUID order
+		gpus    map[string]*GpuAssociation // gpuUUID → edge
+		order   []string                   // first-seen gpuUUID order
+		matched []int                      // R-3.1B: OS PIDs actually observed
 	}
 	instances := make(map[string]*instAssoc)
 
@@ -165,6 +188,16 @@ func (p *GpuAssociationProvider) buildAssociation(ctx context.Context, rows []pl
 			}
 			if _, dup := ia.gpus[row.GPUUUID]; !dup {
 				ia.order = append(ia.order, row.GPUUUID)
+			}
+			seen := false
+			for _, mp := range ia.matched {
+				if mp == row.PID {
+					seen = true
+					break
+				}
+			}
+			if !seen {
+				ia.matched = append(ia.matched, row.PID)
 			}
 			// Prefer a measured value over an unavailable one; keep the first
 			// value otherwise, so duplicate source rows are deterministic.
@@ -191,6 +224,7 @@ func (p *GpuAssociationProvider) buildAssociation(ctx context.Context, rows []pl
 			RuntimeID:       s.RuntimeID,
 			PipelineID:      s.PipelineID,
 			PipelineEntryID: s.PipelineEntryID,
+			MatchedPIDs:     ia.matched,
 			PID:             s.PID,
 			ProcessName:     procName[s.PID],
 			Gpus:            gpus,

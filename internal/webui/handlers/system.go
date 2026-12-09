@@ -178,17 +178,32 @@ func (h *SystemHandler) Resources(w http.ResponseWriter, r *http.Request) {
 		resource.NewSystemAdapter(h.sys),
 	}
 	if h.attr != nil {
-		providers = append(providers, resource.NewProcessAdapter(h.proc, h.attr))
+		// The owned seam is the same application service (R-3.1B): it
+		// confirms descendant processes through the platform ownership
+		// mechanism; a nil seam keeps the root-only additive behaviour.
+		var owned resource.OwnedAttributor
+		if h.insSvc != nil {
+			owned = h.insSvc
+		}
+		providers = append(providers, resource.NewProcessAdapterWithOwned(h.proc, h.attr, owned))
 		// R-3.1 observed GPU↔process association, gated on the same
 		// tracked-instance seam as the process adapter: without tracked
 		// instances there is nothing to associate, and the extra nvidia-smi
 		// child is not spawned.
 		if h.gpuApps != nil && h.assocVerifier != nil {
-			providers = append(providers, resource.NewGpuAssociationProvider(h.gpuApps, h.attr, h.assocVerifier))
+			providers = append(providers, resource.NewGpuAssociationProviderWithOwned(h.gpuApps, h.attr, h.assocVerifier, owned))
 		}
 	}
 	agg := resource.NewAggregator(providers...)
-	writeJSON(w, http.StatusOK, agg.Report(r.Context()))
+	report := agg.Report(r.Context())
+	// Additive R-3.1B availability fact for the process tree: the owned tree
+	// is confirmed where the platform offers a mechanism, unavailable where
+	// it does not (macOS) — an availability fact, never a failure.
+	report.OwnedSupport = "unavailable"
+	if platform.ProcessOwnershipSupported() {
+		report.OwnedSupport = "supported"
+	}
+	writeJSON(w, http.StatusOK, report)
 }
 
 // adminConfigFields returns the configured admin username and whether a
