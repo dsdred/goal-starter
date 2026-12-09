@@ -17,7 +17,10 @@ import (
 // is not physical Linux acceptance.
 func TestProcStatOwnedRecordParse(t *testing.T) {
 	// After the comm: state(0) ppid(1) pgrp(2) session(3) ... starttime(19).
-	raw := []byte("1234 (my comm with ) parens) S 1234 5678 9012 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 424242 999")
+	// Token idx = field - 3, so starttime (field 22) sits at idx 19 with
+	// EXACTLY 15 padding zeros (idx 4..18); one zero too many shifts the value
+	// to field 23 and reds this assertion (CI run 48317211387, attempt 1).
+	raw := []byte("1234 (my comm with ) parens) S 1234 5678 9012 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 424242 999")
 	rec, err := procStatOwnedRecord(raw)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
@@ -69,8 +72,10 @@ func TestOwnedGroupSetsPureMatcher(t *testing.T) {
 	if got, ok := sets[404]; ok {
 		t.Fatalf("vanished root 404 attributed %v, want no attribution", got)
 	}
-	// Determinism: two evaluations of the same projection are identical.
-	if got := fmt.Sprint(ownedGroupSets(records, []int{100})); got != "[100 101 102]" {
+	// Determinism: two evaluations of the same projection are identical —
+	// compare the member slice itself (composition and order), never the whole
+	// map's string form.
+	if got := fmt.Sprint(ownedGroupSets(records, []int{100})[100]); got != "[100 101 102]" {
 		t.Fatalf("determinism re-evaluation = %s", got)
 	}
 	if got := ownedGroupSets(records, nil); len(got) != 0 {
