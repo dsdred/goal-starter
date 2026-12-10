@@ -292,23 +292,28 @@ After starting, GoAl is available at: **http://127.0.0.1:8088**
 - **Metrics** — built-in application metrics
 - **Resource Monitoring** — read-only CPU / RAM / GPU and per-process RAM observation (Resources page, advanced group)
 - **Saved Commands** — named, reusable control actions (start / stop / restart) for a Service or a Pipeline (Commands page, main sidebar)
-- **Theme** — System / Dark / Light (sidebar footer, persisted in browser localStorage)
-- **Language** — Russian / English (sidebar footer, persisted in browser localStorage)
+- **Theme** — Dark / Light (compact toggle button in the sidebar footer: sun icon while dark is applied, moon icon while light; persisted in browser localStorage)
+- **Language** — Russian / English (compact toggle button in the sidebar footer showing the current code RU / ENG; persisted in browser localStorage)
 - **Server connection status** — the sidebar "Server" dot reflects live reachability (green = reachable, red = unreachable). If the server becomes unreachable, a red banner appears at the top of the page; when the connection is restored, the banner disappears and a short "connection restored" notification is shown. Detection polls `GET /api/v1/health` every 5 seconds and reacts immediately to browser network offline/online events.
 
 ### Theme and Language
 
-The Web UI supports two themes (Dark, Light) and a System mode that follows the
-OS preference. The interface is available in Russian and English. Both choices
-are saved per-browser and restored on next visit.
+The Web UI supports two themes (Dark, Light). The sidebar footer carries ONE
+compact group of toggle buttons: the theme button shows the icon of the action
+its click performs (sun while dark is applied, moon while light is applied),
+and the language button shows the current code (RU / ENG). A previously stored
+System theme preference is resolved on the first press: the applied theme flips
+to the opposite and the explicit choice is persisted. The interface is available
+in Russian and English; both choices are saved per-browser and restored on next
+visit.
 
 Translation dictionaries live in:
 - `internal/webui/static/i18n/ru.json`
 - `internal/webui/static/i18n/en.json`
 
 To add a new language, create a new JSON file with the same key set in the
-`i18n/` directory and add a `<option>` entry to the language `<select>` in
-`index.html`.
+`i18n/` directory and extend the language toggle in `app.js`
+(`renderLangToggle` / `toggleLanguage`).
 
 ### Resource Monitoring
 
@@ -893,10 +898,33 @@ runner, and an instruction never executes an arbitrary command line: lifecycle s
 Open the **Instructions** page in the main sidebar, right after **Commands**. On wide screens it is
 a table; on narrow screens it reflows into compact cards automatically.
 
-> **The visual graph editor is not part of this release.** The management, run and result workflow
-> described here is complete, but the block editor itself (canvas, drag-and-drop, connections) is
-> the next stage, **I-5**. Creating an instruction therefore stores a **minimal safe template** —
-> `input → output`, with no side effects — which you can run immediately.
+> **The visual graph editor is a technical prototype (stage I-5A).** Every instruction row carries an
+> **Editor** action: a full-screen graph editor with a block catalog (built from the GoAl block
+> registry), a canvas, drag-and-drop, connections, zoom and pan. A block is added by dragging it
+> from the catalog onto the canvas (a ghost block follows the pointer; releasing outside the canvas
+> or Escape cancels) or by a single click on the type followed by the **Add block** button — the
+> click alone only previews the type description in the right panel and creates nothing. Block
+> positions on the canvas are visual metadata: they never affect instruction execution and never
+> increment its revision. Graph changes are stored only through **Save**; leaving with unsaved
+> changes asks what to do. A comment or color draft follows the same guard: it marks the editor
+> unsaved, **Save** persists it, «Stay» keeps the draft in the editor, and «Leave without saving» reverts the
+> draft to the stored value — block coordinates and the view position are still saved on close in every
+> case. Escape closes one effect per press: an open information hint first, then the selection, then the
+> editor. The «Blocks» and «Properties» panels, like the main menu, collapse
+> independently (the state is stored in the browser). Next to a block name an info button appears
+> **only** when the block carries a user comment, and its hint shows that comment — the block type
+> description lives in the catalog's own hints and is never mixed with the user text; a block
+> without a comment shows no icon and no empty placeholder. The properties panel of a selected
+> block carries an optional multiline **Comment** field: the comment belongs to the instance
+> (stored with the instruction, survives reopen and reload), it is never an execution parameter
+> and never part of the block parameters. The properties panel of a selected connection carries a
+> compact **color palette** (standard, gray, green, red, yellow, blue, purple, teal, orange) plus
+> **Reset color**: a user color restyles that ONE connection — line, rounded corners and arrow
+> head together — without touching the graph semantics, the «Да»/«Нет» branch labels or the route
+> geometry; reset restores the semantic branch color. The block delete control is anchored to the
+> block's top-right corner, and deleting a block or a connection deletes its comment / color
+> metadata with it. The prototype does not replace the full I-5 editor and does not carry all of
+> its capabilities.
 
 ### The list
 

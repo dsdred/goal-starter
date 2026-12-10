@@ -525,7 +525,7 @@ async function main() {
     suite.log('A.7 Row carries title, machine name, block count, revision, agent badge, run cell and actions',
       !!plainRow && plainRow.title === 'Plain Instruction' && plainRow.machine === 'ins-plain' &&
       plainRow.blocks === '2' && plainRow.agent === 'Visible' && plainRow.run === '—' &&
-      sameJson(plainRow.btns, ['Run', 'Runs', 'Edit', 'Copy', 'Delete']),
+      sameJson(plainRow.btns, ['Run', 'Runs', 'Edit', 'Editor', 'Copy', 'Delete']),
       JSON.stringify(plainRow));
 
     // Search: title, name and description match; the query survives a refresh.

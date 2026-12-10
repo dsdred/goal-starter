@@ -309,7 +309,9 @@ async function main() {
     await page.reload({ waitUntil: 'networkidle' });
     await page.waitForTimeout(600);
     const afterF5 = await page.evaluate(() => ({
-      lang: document.getElementById('set-lang').value,
+      // FIX-19-R2: the language control is now a toggle button (no select to
+      // read), so the stored preference is the observable.
+      lang: localStorage.getItem('goal_lang'),
       runtimesHeader: (document.querySelector('#view-adv-runtimes h1') || {}).textContent.trim(),
     }));
     suite.log('11.4 language choice survives F5 (RU after reload)',

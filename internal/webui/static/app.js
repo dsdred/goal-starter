@@ -98,8 +98,7 @@ async function loadI18n(lang) {
 async function setLanguage(lang) {
     currentLang = lang;
     localStorage.setItem('goal_lang', lang);
-    const setLang = document.getElementById('set-lang');
-    if (setLang) setLang.value = lang;
+    renderLangToggle();
     await loadI18n(lang);
     // Re-render the JS-generated views (lists, menus, chips, badges) so they
     // follow the new language too; applyI18n above only refreshes static
@@ -121,6 +120,12 @@ async function setLanguage(lang) {
     // without a navigation or a /metrics refetch.
     if (currentView === 'adv-settings') renderSettings();
     if (isPipelineModalOpen()) renderPlBuilder();
+    // The visual editor prototype (I-5A) renders its own localized shell while
+    // open; re-render it in place so a language switch never leaves the open
+    // editor in the previous locale.
+    if (typeof window.__insEditorRelocalize === 'function') window.__insEditorRelocalize();
+    // The open list re-renders so the new language reaches the row actions too.
+    if (currentView === 'instructions') renderInstructions();
     if (document.getElementById('pipeline-modal').style.display === 'flex') {
         document.getElementById('pipeline-modal-title').textContent =
             document.getElementById('pipeline-form').id.value ? t('pipelines.edit.title') : t('pipelines.create.title');
@@ -172,19 +177,71 @@ function setTheme(theme) {
     currentTheme = theme;
     localStorage.setItem('goal_theme', theme);
     applyTheme();
-    const setThemeEl = document.getElementById('set-theme');
-    if (setThemeEl) setThemeEl.value = theme;
+    renderThemeToggle();
+}
+
+// ─── Footer toggles (I-5A FIX-19-R2, Owner re-fix 2026-12-10) ───────────────
+// The theme and language controls are compact toggle BUTTONS, never dropdowns.
+// The theme icon names the action the click performs: the sun while dark is
+// applied (the click goes light), the moon while light is applied (the click
+// goes dark); the tooltip names the target theme. A stored "system" preference
+// is never an error and never reset silently: the first press resolves the
+// ACTUALLY applied theme and flips it to the opposite, then persists that
+// explicit choice. The language button shows the current code (RU / ENG) and
+// its tooltip names the target language. Both render functions are dictionary-
+// safe: before loadI18n resolves they set the visible state only, because a t()
+// call with an empty dictionary would poison the session i18nMissing set.
+
+function effectiveTheme() {
+    return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+}
+
+function toggleTheme() {
+    setTheme(effectiveTheme() === 'dark' ? 'light' : 'dark');
+}
+
+function toggleLanguage() {
+    setLanguage(currentLang === 'ru' ? 'en' : 'ru');
+}
+
+function renderThemeToggle() {
+    const btn = document.getElementById('theme-toggle-btn');
+    if (!btn) return;
+    const dark = effectiveTheme() === 'dark';
+    btn.innerHTML = dark ? ICONS.sun : ICONS.moon;
+    if (!Object.keys(i18nDict).length) return;
+    const key = dark ? 'sidebar.theme.to_light' : 'sidebar.theme.to_dark';
+    btn.setAttribute('data-i18n-tooltip', key);
+    btn.setAttribute('data-i18n-aria', key);
+    applyI18n();
+    refreshActiveTooltip(btn);
+}
+
+function renderLangToggle() {
+    const btn = document.getElementById('lang-toggle-btn');
+    if (!btn) return;
+    btn.textContent = currentLang === 'ru' ? 'RU' : 'ENG';
+    if (!Object.keys(i18nDict).length) return;
+    const key = 'settings.interface.language.' + (currentLang === 'ru' ? 'en' : 'ru');
+    btn.setAttribute('data-i18n-tooltip', key);
+    btn.setAttribute('data-i18n-aria', key);
+    applyI18n();
+    refreshActiveTooltip(btn);
 }
 
 // ─── Init ───────────────────────────────────────────────────────────────────
 
 async function init() {
     applyTheme();
-    const setThemeEl = document.getElementById('set-theme');
-    if (setThemeEl) setThemeEl.value = currentTheme;
-    const setLangEl = document.getElementById('set-lang');
-    if (setLangEl) setLangEl.value = currentLang;
     await loadI18n(currentLang);
+    // FIX-19-R2: the theme is applied above before the dictionary loads; the
+    // footer toggles are rendered here so their localized tooltip/aria text is
+    // available (a t() call before loadI18n would poison i18nMissing).
+    renderThemeToggle();
+    renderLangToggle();
+    // FIX-14: the menu-collapse state is applied after the dictionary loads,
+    // so the toggle button's icon, tooltip and aria-label are localized.
+    initNavCollapse();
     startHealthMonitor();
     bindTooltipSystem();
     bindTooltipModalGuard();
@@ -193,6 +250,12 @@ async function init() {
     document.getElementById('wiz-autostart').addEventListener('change', function () {
         document.getElementById('wiz-delay-group').style.display = this.checked ? '' : 'none';
     });
+    // The visual editor prototype (ADR 029 I-5A) is a separate script over the
+    // shared application primitives; it is injected before the first auth
+    // check so every surface (including a post-login view) can open it.
+    if (typeof window.__insEditorInit === 'function') {
+        window.__insEditorInit({ api: api, t: t, showToast: showToast, friendlyError: friendlyError });
+    }
     await getCSRFToken();
     const auth = await checkAuth();
     if (!auth) {
@@ -203,6 +266,20 @@ async function init() {
     await reloadAllData();
     renderAll();
     startRefresh();
+    // FIX-18: restore the last active section after the data is on the page.
+    restoreInitialView();
+}
+
+// Restore the stored active section (FIX-18). An unknown or missing value is
+// ignored and the default section stays; the restore runs through the same
+// navigate() so the section's data load and page-scoped polling behave
+// exactly as a manual click.
+function restoreInitialView() {
+    let v = null;
+    try { v = localStorage.getItem(ACTIVE_VIEW_KEY); } catch (e) { v = null; }
+    if (!v || v === currentView) return;
+    if (!document.querySelector('.nav-item[data-view="' + v + '"]')) return;
+    navigate(v);
 }
 
 // ─── Auth ───────────────────────────────────────────────────────────────────
@@ -504,9 +581,32 @@ var ICONS = {
     kill: '<svg viewBox="0 0 24 24"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>',
     drag: '<svg viewBox="0 0 24 24"><path d="M11 18c0 1.1-.9 2-2 2s-2-.9-2-2 .9-2 2-2 2 .9 2 2zm-2-8c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0-6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm6 4c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 6c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 6c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2z"/></svg>',
     info: '<svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg>',
+    zoom_in: '<svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/><path d="M12 10h-2v2H9v-2H7V9h2V7h1v2h2v1z"/></svg>',
+    zoom_out: '<svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14zM7 9h5v1H7z"/></svg>',
     temp: '<svg viewBox="0 0 24 24"><path d="M14 14.76V3.5a2.5 2.5 0 00-5 0v11.26a4.5 4.5 0 105 0z"/></svg>',
     power: '<svg viewBox="0 0 24 24"><path d="M7 2v11h3v9l7-12h-4l4-8z"/></svg>',
-    tree: '<svg viewBox="0 0 24 24"><path d="M22 11V3h-7v3H9V3H2v8h7V8h2v10h4v3h7v-8h-7v3h-2V8h2v3h7zM7 9H4V5h3v4zm10 6h3v4h-3v-4zm0-10h3v4h-3V5z"/></svg>'
+    tree: '<svg viewBox="0 0 24 24"><path d="M22 11V3h-7v3H9V3H2v8h7V8h2v10h4v3h7v-8h-7v3h-2V8h2v3h7zM7 9H4V5h3v4zm10 6h3v4h-3v-4zm0-10h3v4h-3V5z"/></svg>',
+    // Visual-editor block categories (I-5A-UI-POLISH): one monochrome glyph
+    // per category, shared by the catalog, the canvas blocks and the
+    // properties panel. No emoji, no per-surface copies.
+    ed_input: '<svg viewBox="0 0 24 24"><path d="M11 7L9.59 8.41 12.17 11H3v2h9.17l-2.58 2.58L11 17l5-5-5-5zm10 12V5a2 2 0 00-2-2h-7v2h7v14h-7v2h7a2 2 0 002-2z"/></svg>',
+    ed_query: '<svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>',
+    ed_command: '<svg viewBox="0 0 24 24"><path d="M9.4 16.6L4.8 12l4.6-4.6L8 6l-6 6 6 6 1.4-1.4zm5.2 0l4.6-4.6-4.6-4.6L16 6l6 6-6 6-1.4-1.4z"/></svg>',
+    ed_logic: '<svg viewBox="0 0 24 24"><path d="M14 4l2.29 2.29-2.88 2.88 1.42 1.42 2.88-2.88L20 10V4h-6zm-4 0H4v6l2.29-2.29 4.71 4.7V20h2v-8.41l-5.29-5.3L10 4z"/></svg>',
+    ed_output: '<svg viewBox="0 0 24 24"><path d="M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5-5-5zM4 5h8V3H4a2 2 0 00-2 2v14a2 2 0 002 2h8v-2H4V5z"/></svg>',
+    // Connection glyph for the editor's edge properties header (same link
+    // icon language as the canvas edges).
+    ed_link: '<svg viewBox="0 0 24 24"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg>',
+    // Main-menu collapse / expand (I-5A FIX-14, Owner clarification 2026-12-10):
+    // one chevron pair from the shared icon language, never emoji, never a
+    // per-surface copy.
+    nav_collapse: '<svg viewBox="0 0 24 24"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>',
+    nav_expand: '<svg viewBox="0 0 24 24"><path d="M8.59 16.59L10 18l6-6-6-6-1.41 1.41L13.17 12z"/></svg>',
+    // Theme toggle pair (I-5A FIX-19-R2): the icon names the action the click
+    // performs — the sun while the dark theme is applied (click goes light),
+    // the moon while the light theme is applied (click goes dark).
+    sun: '<svg viewBox="0 0 24 24"><path d="M12 7c-2.76 0-5 2.24-5 5s2.24 5 5 5 5-2.24 5-5-2.24-5-5-5zM2 13h2c.55 0 1-.45 1-1s-.45-1-1-1H2c-.55 0-1 .45-1 1s.45 1 1 1zm18 0h2c.55 0 1-.45 1-1s-.45-1-1-1h-2c-.55 0-1 .45-1 1s.45 1 1 1zM11 2v2c0 .55.45 1 1 1s1-.45 1-1V2c0-.55-.45-1-1-1s-1 .45-1 1zm0 18v2c0 .55.45 1 1 1s1-.45 1-1v-2c0-.55-.45-1-1-1s-1 .45-1 1zM5.99 4.58a.996.996 0 00-1.41 0 .996.996 0 000 1.41l1.06 1.06c.39.39 1.03.39 1.41 0s.39-1.03 0-1.41L5.99 4.58zm12.37 12.37a.996.996 0 00-1.41 0 .996.996 0 000 1.41l1.06 1.06c.39.39 1.03.39 1.41 0a.996.996 0 000-1.41l-1.06-1.06zm1.06-10.96a.996.996 0 000-1.41.996.996 0 00-1.41 0l-1.06 1.06c-.39.39-.39 1.03 0 1.41s1.03.39 1.41 0l1.06-1.06zM7.05 18.36a.996.996 0 000-1.41.996.996 0 00-1.41 0l-1.06 1.06c-.39.39-.39 1.03 0 1.41s1.03.39 1.41 0l1.06-1.06z"/></svg>',
+    moon: '<svg viewBox="0 0 24 24"><path d="M12 3c-4.97 0-9 4.03-9 9s4.03 9 9 9 9-4.03 9-9c0-.46-.04-.92-.1-1.36-.98 1.37-2.58 2.26-4.4 2.26-2.98 0-5.4-2.42-5.4-5.4 0-1.81.89-3.42 2.26-4.4-.44-.06-.9-.1-1.36-.1z"/></svg>'
 };
 
 // parseArgs splits a launch-args string into argv tokens (ADR 013 D7). Shared by
@@ -1426,8 +1526,16 @@ function viewInstanceLogs(instanceId) {
 
 // ─── Navigation ─────────────────────────────────────────────────────────────
 
+// FIX-18 (I-5A round 5, Owner 2026-12-10): the active section is a pure local
+// view preference (like the menu-collapse and editor-panel states): it is
+// stored in the browser and restored on the next open/reload, so a refresh
+// returns the user to the section they were in. The preference never changes
+// any data, poll or contract.
+const ACTIVE_VIEW_KEY = 'goal_active_view';
+
 function navigate(view) {
     currentView = view;
+    try { localStorage.setItem(ACTIVE_VIEW_KEY, view); } catch (e) { /* storage unavailable */ }
     document.querySelectorAll('.view').forEach(function (v) { v.classList.remove('active'); });
     const target = document.getElementById('view-' + view);
     if (target) target.classList.add('active');
@@ -2494,12 +2602,44 @@ document.addEventListener('pointermove', function (e) {
 }, true);
 
 
+// The full-screen instruction editor is a background surface like a modal:
+// while it is open, no tooltip of an element behind it may show or survive
+// (I-5A-UI-POLISH FIX-01, Owner 2026-12-10). The guard lives inside the one
+// canonical tooltip system — tipHide()/the latch state are the single
+// cleanup, never a second manager, a z-index trick or a synthetic event.
+function instructionEditorOpen() {
+    const h = document.getElementById('ins-editor-host');
+    return !!(h && h.style.display === 'flex');
+}
+
+// A toggle changes its OWN tooltip text under the pointer that just clicked
+// it: refresh the visible #goaltip from the same attribute source instead of
+// leaving the pre-click text latched until the next hover.
+function refreshActiveTooltip(target) {
+    const tipEl = document.getElementById('goaltip');
+    if (!tipEl || !tipEl.classList.contains('visible')) return;
+    if (tipActiveEl !== target) return;
+    const text = target.getAttribute('data-tooltip');
+    if (text) tipEl.textContent = text;
+}
+
 function tipShow(target) {
     const tipEl = document.getElementById('goaltip');
     if (!tipEl) return;
+    // A tooltip behind an open full-screen surface must never (re)appear: the
+    // list keeps polling under the editor, and the re-render survival path
+    // below must not resurrect the hint of the detached trigger node.
+    if (instructionEditorOpen() && !(target.closest && target.closest('.ins-editor-host'))) return;
     const text = target.getAttribute('data-tooltip');
     if (!text) return;
     tipEl.textContent = text;
+    // FIX-23 (Owner 2026-12-10): a hint trigger marked data-tip-scroll (the
+    // block user comment) gets the bounded, scrollable variant of the SAME
+    // single tooltip element — wrapped text, capped height and pointer access
+    // to the full content. Every other trigger keeps the plain
+    // pointer-events-none hint contract.
+    tipEl.classList.toggle('is-scrollable', target.hasAttribute('data-tip-scroll'));
+    if (target.hasAttribute('data-tip-scroll')) tipEl.scrollTop = 0;
     tipEl.classList.add('visible');
     tipEl.setAttribute('aria-hidden', 'false');
     const r = target.getBoundingClientRect();
@@ -2530,6 +2670,15 @@ function tipHide() {
         tipActiveEl = null;
     }
 }
+
+// FIX-22 (I-5A round 5): the visual editor's Escape contract closes an open
+// information hint FIRST (one Escape per effect), so it needs to ask and act
+// on the shared manager without re-implementing it.
+window.tooltipHintVisible = function () {
+    const tipEl = document.getElementById('goaltip');
+    return !!(tipEl && tipEl.classList.contains('visible'));
+};
+window.tooltipHintHide = function () { tipHide(); };
 
 function toggleHint(el) {
     const fromTouch = tipTouchActivation;
@@ -2581,6 +2730,14 @@ function bindTooltipSystem() {
         // though the finger never left the control. A touch-activated hint
         // therefore outlives a hover-leave; a second touch activation hides it.
         if (!tipActiveEl || tipHintLatched) return;
+        // The editor opening (or any open background surface) dismisses the
+        // hint outright — the re-render survival rebinding below must not run.
+        if (instructionEditorOpen()) { tipHide(); return; }
+        // The scrollable comment hint is pointer-interactive: moving the
+        // pointer INTO it (reading or scrolling the full comment) must not
+        // dismiss it.
+        const tipElNow = document.getElementById('goaltip');
+        if (e.relatedTarget && tipElNow && tipElNow.contains(e.relatedTarget)) return;
         const related = tipTargetFromEvent({ target: e.relatedTarget });
         if (related !== tipActiveEl) {
             // Re-render survival (I-4 UI consistency, Owner: no regression
@@ -2692,6 +2849,11 @@ function bindTooltipModalGuard() {
     document.querySelectorAll('.modal-overlay').forEach(function (el) {
         mo.observe(el, { attributes: true, attributeFilter: ['style'] });
     });
+    // The editor host opens asynchronously (two API calls after the click),
+    // so the opening click's own latch survives the synchronous check above;
+    // the visibility transition of the host runs the same single tipHide().
+    const editorHost = document.getElementById('ins-editor-host');
+    if (editorHost) mo.observe(editorHost, { attributes: true, attributeFilter: ['style'] });
 }
 
 // ─── Shared responsive contract: TABLE iff it fits, otherwise CARDS ─────────
@@ -2907,6 +3069,64 @@ function toggleDrawer() {
 function closeDrawer() {
     document.getElementById('sidebar').classList.remove('open');
     document.getElementById('drawer-overlay').classList.remove('open');
+}
+
+// ─── Main-menu collapse (I-5A FIX-14, Owner clarification 2026-12-10) ───────
+// A pure view preference: one body class plus the --sidebar-w CSS variable.
+// It never touches the Definition, the layout, any server contract or the
+// mobile drawer; the preference itself lives in localStorage only. The button
+// keeps ONE vertical position in both states (the logo row is a fixed-height
+// anchor) and the compact panel never widens to fit it — collapsed, the
+// button straddles the panel boundary from app.js-side CSS, not by resizing.
+const NAV_COLLAPSE_KEY = 'goal_nav_collapsed';
+
+function navCollapsed() {
+    return document.body.classList.contains('nav-collapsed');
+}
+
+function applyNavCollapse() {
+    const btn = document.getElementById('nav-collapse-btn');
+    if (!btn) return;
+    const collapsed = navCollapsed();
+    const key = collapsed ? 'nav.expand' : 'nav.collapse';
+    btn.setAttribute('data-i18n-tooltip', key);
+    btn.setAttribute('data-i18n-aria', key);
+    btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    btn.innerHTML = collapsed ? ICONS.nav_expand : ICONS.nav_collapse;
+    // Collapsed, the section labels are hidden: every item keeps its
+    // accessible name and the shared tooltip from its OWN i18n key. Expanded,
+    // both are removed — the visible text stays the only label (no duplicate
+    // tooltip on a visible name).
+    document.querySelectorAll('.sidebar-nav .nav-item').forEach(function (item) {
+        const label = item.querySelector('span[data-i18n]');
+        if (!label) return;
+        if (collapsed) {
+            item.setAttribute('data-i18n-tooltip', label.dataset.i18n);
+            item.setAttribute('data-i18n-aria', label.dataset.i18n);
+        } else {
+            item.removeAttribute('data-i18n-tooltip');
+            item.removeAttribute('data-i18n-aria');
+            item.removeAttribute('data-tooltip');
+        }
+    });
+    applyI18n();
+    // The button's own tooltip text just changed under the pointer that
+    // clicked it: refresh the visible #goaltip from the same attribute.
+    refreshActiveTooltip(btn);
+}
+
+function toggleNavCollapse() {
+    const next = !navCollapsed();
+    document.body.classList.toggle('nav-collapsed', next);
+    try { localStorage.setItem(NAV_COLLAPSE_KEY, next ? '1' : '0'); } catch (e) { /* storage unavailable */ }
+    applyNavCollapse();
+}
+
+function initNavCollapse() {
+    let collapsed = false;
+    try { collapsed = localStorage.getItem(NAV_COLLAPSE_KEY) === '1'; } catch (e) { collapsed = false; }
+    document.body.classList.toggle('nav-collapsed', collapsed);
+    applyNavCollapse();
 }
 
 if (window.matchMedia) {
@@ -4379,6 +4599,7 @@ function instructionActionButtons(e) {
     return iconBtn(ICONS.start, t('instructions.action.run'), 'success', 'openInstructionRunModal', e.id) +
         iconBtn(ICONS.logs, t('instructions.action.runs'), 'ghost', 'openRunsModal', e.id) +
         iconBtn(ICONS.edit, t('instructions.action.edit'), 'ghost', 'openInstructionModal', e.id) +
+        iconBtn(ICONS.tree, t('instructions.action.editor'), 'ghost', 'openInstructionEditor', e.id) +
         iconBtn(ICONS.copy, t('instructions.action.copy'), 'ghost', 'copyInstruction', e.id) +
         iconBtn(ICONS.del, t('instructions.action.delete'), 'danger', 'deleteInstruction', e.id);
 }
@@ -5122,9 +5343,12 @@ window.rtDropdownKeydown = rtDropdownKeydown;
 window.selectRtItem = selectRtItem;
 window.setTheme = setTheme;
 window.setLanguage = setLanguage;
+window.toggleTheme = toggleTheme;
+window.toggleLanguage = toggleLanguage;
 window.friendlyError = friendlyError;
 window.translateServerMessage = translateServerMessage;
 window.t = t;
+window.ICONS = ICONS;
 window.parseArgs = parseArgs;
 window.renderModels = renderModels;
 window.renderHistory = renderHistory;
@@ -5142,6 +5366,8 @@ window.openResTreeModal = openResTreeModal;
 window.closeResTreeModal = closeResTreeModal;
 window.toggleDrawer = toggleDrawer;
 window.closeDrawer = closeDrawer;
+window.toggleNavCollapse = toggleNavCollapse;
+window.refreshActiveTooltip = refreshActiveTooltip;
 window.toggleHint = toggleHint;
 window.openSettingsEdit = openSettingsEdit;
 window.closeSettingsEdit = closeSettingsEdit;

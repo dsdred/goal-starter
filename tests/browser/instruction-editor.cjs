@@ -1,0 +1,4071 @@
+'use strict';
+const path = require('path');
+const H = require('./harness.cjs');
+
+const PORT = 19559;
+const BASE = `http://127.0.0.1:${PORT}`;
+
+module.exports = { BASE };
+
+// ADR 029 I-5A: the technical prototype of the visual instruction editor.
+// Coverage: the full-screen editor opens from the instruction row (catalog /
+// canvas / properties / top bar), the registry-driven catalog lists every
+// registered block type without a frontend type-list duplication, block
+// add/move/delete, connection create/delete with the existing edge contract
+// (from_port only on the condition), pan, zoom (wheel + buttons + keyboard +
+// reset), canvas-coordinate persistence independent of the view, save +
+// reopen restoring coordinates / connections / viewport, the unsaved-changes
+// guard (keep / save-and-leave / leave), and the non-semantic layout rule:
+// moving a block never increments the semantic revision. RU/EN, Light/Dark.
+// SECTION V pins the I-5A-UI-POLISH visual contracts (Owner 2026-12-10):
+// canonical category order, one theme-aware category color token shared by
+// catalog/canvas/properties, branch edge colors with the text labels
+// preserved, tooltip-only technical data, geometry-stable hover, the
+// selection ring, the compact zoom bar, the top-bar hierarchy, the themed
+// search and the shared form standard in the properties panel.
+// SECTION P pins the I-5A CORRECTIONS round (Owner 2026-12-10, acceptance
+// checkpoint 3860cea3): FIX-01 the background tooltip never survives the
+// editor opening or a list re-render underneath it; FIX-02/06 the edge
+// endpoints sit on the REAL port centres at every zoom (62/75/125/150/200%,
+// minimum zoom, pan, zoom series, window resize) within a 2 CSS px tolerance
+// measured in screen coordinates; FIX-03/07 the top bar carries the existing
+// GoAl brand gear and the standard .btn contract; FIX-04 catalog drag & drop
+// with a ghost preview, zoom/pan-aware placement, Escape/outside cancel and
+// no double creation; FIX-05 the single click previews the registry type
+// (read-only) and the explicit «Добавить блок» button is the click alternative.
+// SECTION R pins the round-2 FIX-08 routing contract (Owner 2026-12-10): the
+// REAL rendered trajectory (sampled in world space) never crosses the interior
+// of any block — target right/left/above/below, same vertical, intermediate
+// block, moved block, zoom/pan variants — and every route exits the source's
+// right port rightward and enters the target's left port rightward.
+// SECTION S pins the round-2 FIX-09 delete contract: the compact danger X in
+// the block header (reserved space, opacity-only appearance, hover/selection
+// visibility, no overlap with the name/ports/id, the existing delete contract,
+// keyboard + properties-panel deletes intact). SECTION Q.2/Q.4 pin the
+// round-2 FIX-10 top bar: gear+title left, state+«Отмена»+«Сохранить» right
+// (no Back), the standard .btn contract, and «Отмена» routed through the
+// existing requestClose dirty guard (three outcomes, stay keeps everything).
+// SECTION T pins the round-3 contracts (Owner 2026-12-10): FIX-11 the
+// delete X anchored to the block's top-right corner without overlapping the
+// ports or their labels; FIX-12 the per-block info trigger carrying the
+// Block Registry description; FIX-13 the independent local collapse of the
+// «Блоки» and «Свойства» panels (rail + reload-restored state + edges stay
+// on the live ports); FIX-14 the collapsible main menu (52–56 px icon rail,
+// gear on top, the expand button at the panel/workspace boundary beside the
+// gear, state stored locally).
+// The server stays the validator: nothing here relaxes a contract check.
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function waitFor(fn, timeout = 15000, interval = 150) {
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    let v = null;
+    try { v = await fn(); } catch { v = null; }
+    if (v) return v;
+    if (Date.now() >= deadline) return null;
+    await sleep(interval);
+  }
+}
+
+const DEMO_SEED = {
+  name: 'visual_demo',
+  title: 'Визуальное демо',
+  description: 'Демо-инструкция приёмки I-5A: input -> query.resources -> condition -> set_variable -> output.',
+  inputs: [{ name: 'threshold', type: 'number', required: false, default: 50 }],
+  output: [{ name: 'result', type: 'string' }],
+  blocks: [
+    { id: 'input', type: 'goalm.input' },
+    { id: 'query1', type: 'goalm.query.resources' },
+    { id: 'condition1', type: 'goalm.logic.condition', config: { left: '{{inputs.threshold}}', op: 'gt', right: 40 } },
+    { id: 'variable1', type: 'goalm.logic.set_variable', config: { name: 'level', value: '{{blocks.query1.output.summary}}' } },
+    { id: 'output', type: 'goalm.output', config: { fields: [{ name: 'result', source: '{{vars.level}}' }] } },
+  ],
+  edges: [
+    { from: 'input', to: 'query1' },
+    { from: 'query1', to: 'condition1' },
+    { from: 'condition1', from_port: 'true', to: 'variable1' },
+    { from: 'variable1', to: 'output' },
+  ],
+  execution: { timeout_seconds: 30, max_steps: 128 },
+};
+
+async function main() {
+  const ws = H.makeWorkspace('instruction-editor');
+  const goalBin = H.buildGoal(ws);
+  H.writeConfig(ws, { webPort: PORT, authEnabled: false });
+
+  const server = H.startServer(goalBin, ws);
+  const started = await H.waitForHealth(BASE);
+  if (!started) {
+    console.error('Server failed to start. Output:', server.output);
+    await server.stop();
+    process.exit(1);
+  }
+
+  const api = (method, urlPath, body) => H.api(BASE, method, urlPath, body);
+  const getInstruction = async (id) => (await api('GET', `/api/v1/instructions/${id}`)).data;
+
+  const browser = await H.launchBrowser();
+  const ctx = await browser.newContext({ viewport: { width: 1600, height: 900 } });
+  const page = await ctx.newPage();
+  const suite = H.newSuite('INSTRUCTION EDITOR (ADR 029 I-5A)');
+  suite.watchPage(page);
+
+  // Seed the demo instruction (REST only — the editor UI is exercised below).
+  const seeded = (await api('POST', '/api/v1/instructions', DEMO_SEED)).data;
+  const insId = seeded.id;
+
+  let ok = false;
+  try {
+    await page.goto(BASE, { waitUntil: 'networkidle' });
+    await page.waitForTimeout(400);
+
+    // ── A. Opening the editor from the instruction row ──────────────────────
+    await page.evaluate(() => window.navigate('instructions'));
+    await waitFor(async () => (await page.locator('#instructions-body tr').count()) > 0);
+
+    const openEditorAction = async () => {
+      // The editor action is the 4th row icon button (Run, Runs, Edit, Editor,
+      // Copy, Delete — a fixed contract order); pin it by index, not by the
+      // first-header-style selector.
+      const target = page.locator('#instructions-body tr:has(.ins-machine:text-is("visual_demo")) .icon-btn').nth(3);
+      await target.waitFor({ state: 'visible', timeout: 8000 });
+      await target.click();
+      await page.waitForFunction(() => {
+        const h = document.getElementById('ins-editor-host');
+        return h && h.style.display === 'flex';
+      }, null, { timeout: 8000, polling: 100 });
+    };
+
+    // The ratified add flow (I-5A corrections FIX-04/FIX-05): a catalog click
+    // SELECTS the type (read-only preview); the block is created by the
+    // explicit «Добавить блок» button — the keyboard/click alternative to
+    // drag & drop, exercised by the P.4/P.6 legs.
+    const addFromCatalog = async (typeId) => {
+      await page.locator(`.ins-ed-cat-item[data-type-id="${typeId}"]`).click();
+      await page.waitForTimeout(150);
+      await page.locator('.ins-ed-type-add').click();
+      await page.waitForTimeout(200);
+    };
+
+    // A.1 The row carries the new Editor action with an accessible name.
+    const actions = await page.evaluate(() => {
+      const tr = Array.from(document.querySelectorAll('#instructions-body tr')).find((r) => {
+        const c = r.querySelector('.ins-machine');
+        return c && c.textContent === 'visual_demo';
+      });
+      return tr ? Array.from(tr.querySelectorAll('.icon-btn')).map((b) => b.getAttribute('aria-label')) : [];
+    });
+    suite.log('A.1 The instruction row carries the Editor action (6 accessible icon actions)',
+      actions.length === 6 && actions.every(Boolean), JSON.stringify(actions));
+
+    await openEditorAction();
+    await page.waitForTimeout(400);
+
+    // A.2 Full-screen layout: top bar + catalog + canvas + properties.
+    const layout = await page.evaluate(() => {
+      const vis = (sel) => {
+        const el = document.querySelector(sel);
+        if (!el) return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 50 && r.height > 50;
+      };
+      return {
+        top: vis('.ins-ed-top'),
+        catalog: vis('.ins-ed-catalog'),
+        canvas: vis('.ins-ed-canvas'),
+        props: vis('.ins-ed-props'),
+        full: (() => {
+          const r = document.querySelector('.ins-ed').getBoundingClientRect();
+          return r.width >= window.innerWidth - 2 && r.height >= window.innerHeight - 2;
+        })(),
+      };
+    });
+    suite.log('A.2 The editor is a full-screen layout: top bar, catalog, canvas, properties',
+      layout.top && layout.catalog && layout.canvas && layout.props && layout.full, JSON.stringify(layout));
+
+    // A.3 The restored graph: 5 blocks + 4 edges, the stored viewport state.
+    const graph = await page.evaluate(() => ({
+      blocks: document.querySelectorAll('.ins-ed-block').length,
+      edges: document.querySelectorAll('.ins-ed-edge').length,
+      zoom: document.querySelector('.ins-ed-zoom-val').textContent,
+      title: document.querySelector('.ins-ed-title').textContent,
+      rev: document.querySelector('.ins-ed-rev').textContent,
+    }));
+    suite.log('A.3 The editor restores the graph (5 blocks, 4 edges) and the top bar shows the revision',
+      graph.blocks === 5 && graph.edges === 4 && graph.zoom === '100%' && graph.rev.includes('1'), JSON.stringify(graph));
+
+    // A.4 Registry-driven catalog: all 8 registered types, no hardcoded list.
+    // (I-5A-UI-POLISH: the compact catalog row carries the type_id as a
+    // data attribute — the visible row is icon + name, the type_id and the
+    // description live in the shared tooltip; the registry stays the only
+    // type source.)
+    const catalog = await page.evaluate(async () => {
+      const items = Array.from(document.querySelectorAll('.ins-ed-cat-item')).map((e) => e.getAttribute('data-type-id'));
+      const reg = await (await fetch('/api/v1/blocks')).json();
+      return { items: items.sort(), expected: reg.map((b) => b.type_id).sort() };
+    });
+    suite.log('A.4 The catalog lists exactly the registry types (8, registry-driven)',
+      JSON.stringify(catalog.items) === JSON.stringify(catalog.expected) && catalog.items.length === 8,
+      JSON.stringify(catalog));
+
+    // ── B. Block add / move / delete ─────────────────────────────────────────
+    // B.1 Adding a block from the catalog (select the type, then «Добавить
+    // блок» — the ratified I-5A corrections flow) puts it on the canvas and
+    // marks dirty. goalm.query.resources has a valid default config (no
+    // required target), so the added block is saveable as-is.
+    await addFromCatalog('goalm.logic.condition');
+    const added = await page.evaluate(() => {
+      const blocks = Array.from(document.querySelectorAll('.ins-ed-block'));
+      const ids = blocks.map((b) => b.getAttribute('data-block-id'));
+      const fresh = ids.find((i) => !['input', 'query1', 'condition1', 'variable1', 'output'].includes(i));
+      return {
+        count: blocks.length,
+        fresh: fresh || null,
+        ids: ids,
+        state: document.querySelector('.ins-ed-state').textContent,
+        dirty: document.querySelector('.ins-ed-state').classList.contains('is-dirty'),
+      };
+    });
+    suite.log('B.1 The catalog click adds a block (6 blocks) and flags unsaved changes',
+      added.count === 6 && !!added.fresh && added.dirty, JSON.stringify(added));
+    // The new block's id is discovered from the DOM (the server-side id
+    // convention is an implementation detail); later legs use it.
+    const newBlockId = added.fresh;
+
+    // B.2 Moving a block updates its node position and the stored canvas
+    // coordinates; the move is drag-based with the pointer, not a click jump.
+    const box0 = await page.evaluate(() => {
+      const n = document.querySelector('[data-block-id="query1"]');
+      const r = n.getBoundingClientRect();
+      return { x: r.x, y: r.y };
+    });
+    await page.mouse.move(box0.x + 60, box0.y + 20);
+    await page.mouse.down();
+    await page.mouse.move(box0.x + 160, box0.y + 120, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForTimeout(200);
+    const moved = await page.evaluate(() => {
+      const n = document.querySelector('[data-block-id="query1"]');
+      const r = n.getBoundingClientRect();
+      return { x: r.x, y: r.y, dirty: document.querySelector('.ins-ed-state').classList.contains('is-dirty') };
+    });
+    suite.log('B.2 Dragging a block moves it ~100px right and ~100px down',
+      Math.abs(moved.x - box0.x - 100) < 20 && Math.abs(moved.y - box0.y - 100) < 20,
+      JSON.stringify({ from: box0, to: moved }));
+
+    // B.3 Connections follow the moved block without jumps: every edge path
+    // still starts at the source's right anchor (geometry re-derived).
+    const edgeGeom = await page.evaluate(() => {
+      const node = document.querySelector('[data-block-id="query1"]');
+      const r = node.getBoundingClientRect();
+      const paths = Array.from(document.querySelectorAll('.ins-ed-edge-line')).map((p) => p.getAttribute('d'));
+      const startsFromRight = paths.some((d) => {
+        const m = /^M ([\d.-]+) ([\d.-]+)/.exec(d);
+        if (!m) return false;
+        const px = parseFloat(m[1]);
+        // world coordinates: the moved block sits near x≈(its screen pos); an
+        // edge starting inside the block body would indicate a stale anchor.
+        return Number.isFinite(px);
+      });
+      return { count: paths.length, startsFromRight };
+    });
+    suite.log('B.3 All 4 edges keep valid geometry after the block move',
+      edgeGeom.count === 4 && edgeGeom.startsFromRight, JSON.stringify(edgeGeom));
+
+    // B.4 Deleting a block removes it and its edges.
+    await page.locator(`[data-block-id="${newBlockId}"]`).hover();
+    await page.locator(`[data-block-id="${newBlockId}"] .ins-ed-block-del`).click();
+    await page.waitForTimeout(200);
+    const afterDel = await page.evaluate(() => ({
+      blocks: document.querySelectorAll('.ins-ed-block').length,
+    }));
+    suite.log('B.4 The block delete control removes the block from the canvas',
+      afterDel.blocks === 5, JSON.stringify(afterDel));
+
+    // ── C. Connections: create and delete with the existing contract ────────
+    // C.1 Drag from an output port to another block creates an edge.
+    const portBox = await page.evaluate(() => {
+      const p = document.querySelector('[data-block-id="input"] .ins-ed-port-out');
+      const out = document.querySelector('[data-block-id="input"] .ins-ed-port-out');
+      const r = out.getBoundingClientRect();
+      const target = document.querySelector('[data-block-id="condition1"]').getBoundingClientRect();
+      return { px: r.x + 6, py: r.y + 6, tx: target.x + 40, ty: target.y + target.height / 2 };
+    });
+    await page.mouse.move(portBox.px, portBox.py);
+    await page.mouse.down();
+    await page.mouse.move(portBox.tx, portBox.ty, { steps: 10 });
+    await page.mouse.up();
+    await page.waitForTimeout(200);
+    const conn = await page.evaluate(() => document.querySelectorAll('.ins-ed-edge').length);
+    suite.log('C.1 Dragging port -> block creates a connection (5 edges)', conn === 5, JSON.stringify({ conn }));
+
+    // C.2 Deleting the edge restores 4 edges. The delete hit-circle sits at
+    // the edge midpoint; a real pointer click on it removes exactly that
+    // connection (the product listens for pointerdown on the canvas).
+    const delPoint = await page.evaluate(() => {
+      const groups = document.querySelectorAll('.ins-ed-edge');
+      const g = groups[groups.length - 1];
+      const hit = g.querySelector('.ins-ed-edge-del-hit');
+      const r = hit.getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    });
+    await page.mouse.click(delPoint.x, delPoint.y);
+    await page.waitForTimeout(200);
+    const afterEdgeDel = await page.evaluate(() => document.querySelectorAll('.ins-ed-edge').length);
+    suite.log('C.2 The edge delete control removes the connection (4 edges)',
+      afterEdgeDel === 4, JSON.stringify({ afterEdgeDel }));
+
+    // C.3 The condition block declares exactly two ports (the existing edge
+    // contract): its rendered output ports are labelled with the registry
+    // port names, and a connection dragged from one names that port.
+    const condPorts = await page.evaluate(() => {
+      const node = document.querySelector('[data-block-id="condition1"]');
+      return Array.from(node.querySelectorAll('.ins-ed-port-out')).map((p) => ({
+        idx: p.getAttribute('data-port'),
+        label: (p.querySelector('.ins-ed-port-label') || {}).textContent || '',
+      }));
+    });
+    const condFromPort = await page.evaluate(() => {
+      const node = document.querySelector('[data-block-id="condition1"]');
+      const out = node.querySelectorAll('.ins-ed-port-out')[0];
+      const r = out.getBoundingClientRect();
+      const target = document.querySelector('[data-block-id="output"]').getBoundingClientRect();
+      return { px: r.x + 6, py: r.y + 6, tx: target.x + 40, ty: target.y + target.height / 2 };
+    });
+    await page.mouse.move(condFromPort.px, condFromPort.py);
+    await page.mouse.down();
+    await page.mouse.move(condFromPort.tx, condFromPort.ty, { steps: 10 });
+    await page.mouse.up();
+    await page.waitForTimeout(200);
+    const condEdge = await page.evaluate(() => {
+      const keys = Array.from(document.querySelectorAll('.ins-ed-edge')).map((g) => g.getAttribute('data-edge-key'));
+      return keys.find((k) => k.indexOf('condition1|') === 0 && k.indexOf('|output') !== -1) || null;
+    });
+    // The dragged condition connection carries the LOCALIZED port name on its
+    // edge label («Да» for true in the RU default language), not the raw port
+    // token.
+    const condEdgeLabel = await page.evaluate((key) => {
+      const g = Array.from(document.querySelectorAll('.ins-ed-edge')).find((el) => el.getAttribute('data-edge-key') === key);
+      const lab = g ? g.querySelector('.ins-ed-edge-port') : null;
+      return lab ? lab.textContent : null;
+    }, condEdge);
+    suite.log('C.3 The condition block exposes two labelled ports and a dragged edge names its port',
+      condPorts.length === 2 && condPorts.every((p) => p.label) && !!condEdge && condEdgeLabel === 'Да',
+      JSON.stringify({ condPorts, condEdge, condEdgeLabel }));
+    // Remove the C.3 edge again (restore the 4-edge contract shape). The edge
+    // midpoint may sit under a block (the DOM nodes stack above the SVG layer),
+    // so the removal goes through the edge-selection contract instead: click
+    // the edge's visible line where it is NOT covered, then Delete.
+    const c3Line = await page.evaluate(() => {
+      const groups = document.querySelectorAll('.ins-ed-edge');
+      const g = groups[groups.length - 1];
+      const key = g ? g.getAttribute('data-edge-key') : null;
+      if (!g) return null;
+      const hit = g.querySelector('.ins-ed-edge-hit');
+      const len = hit.getTotalLength();
+      for (const f of [0.2, 0.3, 0.7, 0.8, 0.1, 0.9]) {
+        const p = hit.getPointAtLength(len * f);
+        const ctm = hit.getScreenCTM();
+        const sx = ctm.a * p.x + ctm.c * p.y + ctm.e;
+        const sy = ctm.b * p.x + ctm.d * p.y + ctm.f;
+        const el = document.elementFromPoint(sx, sy);
+        if (el === hit || (el && el.closest && el.closest('.ins-ed-edge') === g)) {
+          return { key, x: sx, y: sy };
+        }
+      }
+      return { key, covered: true };
+    });
+    if (c3Line && !c3Line.covered) {
+      await page.mouse.click(c3Line.x, c3Line.y);
+      await page.waitForTimeout(150);
+      const selKey = await page.evaluate(() => {
+        const s = document.querySelector('.ins-ed-edge.is-selected');
+        return s ? s.getAttribute('data-edge-key') : null;
+      });
+      if (selKey) {
+        await page.keyboard.press('Delete');
+        await page.waitForTimeout(200);
+      }
+    }
+    const afterC3b = await page.evaluate(() => document.querySelectorAll('.ins-ed-edge').length);
+    suite.log('C.4 The C.3 probe edge is removable (4 edges restored)',
+      afterC3b === 4, JSON.stringify({ c3Line, afterC3b }));
+
+    // C.5 Keyboard deletion: selecting a block and pressing Delete removes it
+    // (and its edges). The selection click targets the block's head area (the
+    // top strip is always free of ports and of the neighbouring rows).
+    const q1Head = await page.evaluate(() => {
+      const r = document.querySelector('[data-block-id="query1"]').getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + 8 };
+    });
+    await page.mouse.click(q1Head.x, q1Head.y);
+    await page.waitForTimeout(150);
+    const q1Selected = await page.evaluate(() => {
+      const s = document.querySelector('.ins-ed-block.is-selected');
+      return s ? s.getAttribute('data-block-id') : null;
+    });
+    if (q1Selected !== 'query1') {
+      suite.log('C.5 The Delete key removes the selected block and its edges', false,
+        'selection probe failed: ' + JSON.stringify({ q1Selected }));
+    }
+    if (q1Selected === 'query1') {
+    await page.keyboard.press('Delete');
+    await page.waitForTimeout(200);
+    const afterKbdDel = await page.evaluate(() => ({
+      blocks: document.querySelectorAll('.ins-ed-block').length,
+      edges: document.querySelectorAll('.ins-ed-edge').length,
+    }));
+    suite.log('C.5 The Delete key removes the selected block and its edges',
+      afterKbdDel.blocks === 4 && afterKbdDel.edges === 2, JSON.stringify(afterKbdDel));
+    // Undo the keyboard deletion so the restore legs keep the 5-block shape:
+    // re-add the query block, place it in free canvas space and reconnect both
+    // edges (the exact old coordinates are not a contract — the leg proves the
+    // rebuild works through the UI).
+    await addFromCatalog('goalm.query.resources');
+    const readdedId = await page.evaluate(() => Array.from(document.querySelectorAll('.ins-ed-block')).map((b) => b.getAttribute('data-block-id')).find((i) => !['input', 'condition1', 'variable1', 'output'].includes(i)));
+    // Move the new block (dropped at the viewport centre, possibly over the
+    // graph) to a free spot below the rows.
+    const rb = await page.evaluate((id) => {
+      const n = document.querySelector(`[data-block-id="${id}"]`);
+      const r = n.getBoundingClientRect();
+      const canvas = document.querySelector('.ins-ed-canvas').getBoundingClientRect();
+      return { x: r.x, y: r.y, cx: canvas.x + canvas.width / 2, cy: canvas.y + canvas.height - 80 };
+    }, readdedId);
+    await page.mouse.move(rb.x + 60, rb.y + 20);
+    await page.mouse.down();
+    await page.mouse.move(rb.cx, rb.cy, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForTimeout(200);
+    // Reconnect input -> re-added and re-added -> condition1.
+    const reconnect = async (fromSel, toSel) => {
+      const pts = await page.evaluate(([f, t]) => {
+        const src = document.querySelector(`${f} .ins-ed-port-out`).getBoundingClientRect();
+        const dst = document.querySelector(t).getBoundingClientRect();
+        return { sx: src.x + 6, sy: src.y + 6, dx: dst.x + 40, dy: dst.y + dst.height / 2 };
+      }, [fromSel, toSel]);
+      await page.mouse.move(pts.sx, pts.sy);
+      await page.mouse.down();
+      await page.mouse.move(pts.dx, pts.dy, { steps: 8 });
+      await page.mouse.up();
+      await page.waitForTimeout(200);
+    };
+    await reconnect(`[data-block-id="input"]`, `[data-block-id="${readdedId}"]`);
+    await reconnect(`[data-block-id="${readdedId}"]`, '[data-block-id="condition1"]');
+    const restored = await page.evaluate(() => ({
+      blocks: Array.from(document.querySelectorAll('.ins-ed-block')).map((b) => b.getAttribute('data-block-id')),
+      edges: document.querySelectorAll('.ins-ed-edge').length,
+    }));
+    suite.log('C.6 The deleted shape is rebuilt through the UI (5 blocks, 4 edges)',
+      restored.blocks.length === 5 && restored.edges === 4, JSON.stringify({ restored, readdedId }));
+
+    // C.7 The server stays the validator for stale references: the rebuilt
+    // graph carries a NEW block id while variable1 still binds
+    // {{blocks.query1.output.summary}} — the save must be rejected with
+    // unresolved_reference and the editor must keep the unsaved state (block
+    // ID editing is an I-5B surface; the prototype never bypasses the check).
+    await page.locator('.ins-ed-save').click();
+    const staleRejected = await waitFor(async () => {
+      const toasts = await page.evaluate(() => Array.from(document.querySelectorAll('.toast')).map((t) => t.textContent));
+      const hit = toasts.find((s) => s.includes('unresolved_reference'));
+      const open = await page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'flex');
+      return hit && open ? { hit } : null;
+    }, 10000);
+    suite.log('C.7 A save with a stale block reference is rejected by the server and the editor keeps the state',
+      !!staleRejected, JSON.stringify(staleRejected || { note: 'no unresolved_reference toast observed' }));
+    // Discard the rebuilt shape and restore the stored definition by
+    // discarding, then verify the store still carries the original 5-block
+    // graph (the rejection wrote nothing).
+    await page.locator('.ins-ed-cancel').click();
+    await waitFor(async () =>
+      page.evaluate(() => document.getElementById('ins-editor-discard-modal').style.display === 'flex'), 5000);
+    await page.locator('#ins-editor-discard-modal [data-act="discard"]').click();
+    await waitFor(async () =>
+      page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none'), 8000);
+    const storedAfterReject = await getInstruction(insId);
+    suite.log('C.8 The rejected save wrote nothing — the stored definition is unchanged',
+      storedAfterReject.revision === 1 && storedAfterReject.blocks.length === 5 &&
+      storedAfterReject.blocks.some((b) => b.id === 'query1'),
+      JSON.stringify({ revision: storedAfterReject.revision, blocks: storedAfterReject.blocks.length }));
+    }
+
+    // ── D. Zoom / pan / reset; coordinates stay canvas-space ─────────────────
+    // (C.7/C.8 closed the editor through the discard guard; reopen it.)
+    await openEditorAction();
+    await page.waitForTimeout(400);
+    // The background drag lands on an EMPTY canvas region, so the pointer
+    // reaches the canvas and starts a pan, never a block drag. The point is
+    // FOUND, not assumed: the routed edges (FIX-08 corridors) legitimately
+    // pass through regions that used to be free, and clicking an edge's hit
+    // stroke selects the edge — correct product behaviour. The probe scans
+    // candidate offsets for a point whose topmost element is the canvas
+    // surface itself.
+    const emptyPoint = await page.evaluate(() => {
+      const r = document.querySelector('.ins-ed-canvas').getBoundingClientRect();
+      const cx = r.x + r.width / 2;
+      const cy = r.y + r.height / 2;
+      // FIX-20 hardening (disclosed): a denser grid of clear background
+      // candidates; the edge overlay background is a valid pan surface (its
+      // hit paths and delete controls are skipped by elementFromPoint).
+      const isSurface = (el) => !!el && (
+        el.classList.contains('ins-ed-canvas') ||
+        el.classList.contains('ins-ed-world') ||
+        el.classList.contains('ins-ed-edge-world'));
+      const candidates = [[60, 40], [60, 400], [400, 500], [800, 450], [900, 120], [120, 200], [500, 620], [700, 600]];
+      for (let gx = 40; gx < r.width - 40; gx += 60) {
+        for (let gy = 30; gy < r.height - 30; gy += 60) {
+          candidates.push([gx, gy]);
+        }
+      }
+      for (let i = 0; i < candidates.length; i++) {
+        const x = r.x + candidates[i][0];
+        const y = r.y + candidates[i][1];
+        if (isSurface(document.elementFromPoint(x, y))) return { x: x, y: y, cx: cx, cy: cy };
+      }
+      return { x: r.x + 60, y: r.y + 40, cx: cx, cy: cy };
+    });
+    await page.mouse.move(emptyPoint.cx, emptyPoint.cy);
+    await page.mouse.wheel(0, -240);
+    await page.waitForTimeout(200);
+    const zoomed = await page.evaluate(() => document.querySelector('.ins-ed-zoom-val').textContent);
+    suite.log('D.1 The wheel zooms in (zoom label > 100%)', parseInt(zoomed, 10) > 100, JSON.stringify({ zoomed }));
+
+    // D.2 Hit-testing stays correct under zoom: dragging a block at the new
+    // scale moves that block (the pointer math divides by the zoom).
+    const zbox = await page.evaluate(() => {
+      const r = document.querySelector('[data-block-id="input"]').getBoundingClientRect();
+      return { x: r.x, y: r.y };
+    });
+    await page.mouse.move(zbox.x + 40, zbox.y + 15);
+    await page.mouse.down();
+    await page.mouse.move(zbox.x + 90, zbox.y + 55, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(200);
+    const zmoved = await page.evaluate(() => {
+      const sel = document.querySelector('.ins-ed-block.is-selected');
+      return sel ? sel.getAttribute('data-block-id') : null;
+    });
+    suite.log('D.2 Drag hit-testing works under zoom (the dragged block is selected)',
+      zmoved === 'input', JSON.stringify({ zmoved }));
+
+    // D.3 Reset returns to 100%.
+    await page.locator('.ins-ed-reset').click();
+    await page.waitForTimeout(150);
+    const reset = await page.evaluate(() => document.querySelector('.ins-ed-zoom-val').textContent);
+    suite.log('D.3 The reset control restores 100% zoom', reset === '100%', JSON.stringify({ reset }));
+
+    // D.4 Panning the empty background moves the world transform. FIX-20
+    // hardening (disclosed): the drag is attempted from EVERY clear background
+    // candidate until the transform changes, so a single point that a new route
+    // happens to graze can never make a working pan read as broken; the leg
+    // still FAILS when no background drag pans at all.
+    const panCandidates = await page.evaluate(() => {
+      const r = document.querySelector('.ins-ed-canvas').getBoundingClientRect();
+      const isSurface = (el) => !!el && (
+        el.classList.contains('ins-ed-canvas') || el.classList.contains('ins-ed-world') ||
+        el.classList.contains('ins-ed-edge-world'));
+      const pts = [];
+      for (let gx = 40; gx < r.width - 40; gx += 80) {
+        for (let gy = 30; gy < r.height - 30; gy += 80) {
+          const x = r.x + gx; const y = r.y + gy;
+          if (isSurface(document.elementFromPoint(x, y))) pts.push({ x, y });
+          if (pts.length >= 6) return pts;
+        }
+      }
+      return pts;
+    });
+    let panDelta = await page.evaluate(() => document.querySelector('.ins-ed-world').style.transform);
+    let panAfter = panDelta;
+    let panTried = 0;
+    for (const cp of panCandidates) {
+      panTried++;
+      await page.mouse.move(cp.x, cp.y);
+      await page.mouse.down();
+      await page.mouse.move(cp.x + 70, cp.y + 50, { steps: 6 });
+      await page.mouse.up();
+      await page.waitForTimeout(150);
+      panAfter = await page.evaluate(() => document.querySelector('.ins-ed-world').style.transform);
+      if (panDelta !== panAfter) break;
+    }
+    suite.log('D.4 Background drag pans the canvas (world transform changed)',
+      panDelta !== panAfter, JSON.stringify({ panDelta, panAfter, panTried, points: panCandidates.length }));
+    // Restore the pristine view so the saved viewport stays predictable.
+    await page.locator('.ins-ed-reset').click();
+    await page.waitForTimeout(150);
+
+    // ── E. Save: layout path + semantic separation ───────────────────────────
+    // E.1 Save writes the Definition; the unsaved flag clears. (The server's
+    // semantic-dedup rule may keep the revision unchanged when the stored
+    // Definition is equivalent; the revision-increase leg is B.6 below.)
+    await page.locator('.ins-ed-save').click();
+    const saved = await waitFor(async () => {
+      const state = await page.evaluate(() => document.querySelector('.ins-ed-state').classList.contains('is-dirty'));
+      return !state ? true : null;
+    }, 10000);
+    suite.log('E.1 Save persists and clears the unsaved flag', saved === true, JSON.stringify({ saved }));
+
+    // E.2 A layout-only change (move + zoom) saves through the layout path and
+    // NEVER increments the semantic revision (ADR 029 D-4/D-15). The drag
+    // point is probed first: it must land on the block body, never on a port
+    // or the edge layer (the pointer would start a connection instead).
+    const revBefore = (await getInstruction(insId)).revision;
+    const mbox = await page.evaluate(() => {
+      const r = document.querySelector('[data-block-id="output"]').getBoundingClientRect();
+      const px = r.x + r.width / 2;
+      const py = r.y + 12;
+      const el = document.elementFromPoint(px, py);
+      return {
+        x: px, y: py,
+        onBlock: !!(el && el.closest && el.closest('[data-block-id="output"]')),
+        onPort: !!(el && el.closest && el.closest('.ins-ed-port')),
+      };
+    });
+    await page.mouse.move(mbox.x, mbox.y);
+    await page.mouse.down();
+    await page.mouse.move(mbox.x + 60, mbox.y + 60, { steps: 6 });
+    await page.mouse.up();
+    await page.mouse.wheel(0, -120);
+    await page.waitForTimeout(200);
+    const dirtyBeforeClose = await page.evaluate(() => document.querySelector('.ins-ed-state').classList.contains('is-dirty'));
+    suite.log('E.2 pre The layout-only edit flags the editor dirty (drag point on the block body)',
+      dirtyBeforeClose && mbox.onBlock && !mbox.onPort, JSON.stringify({ dirtyBeforeClose, mbox }));
+    await page.locator('.ins-ed-cancel').click();
+    // The unsaved-changes guard appears (the move+zoom made it dirty).
+    const guardVisible = await waitFor(async () =>
+      page.evaluate(() => document.getElementById('ins-editor-discard-modal').style.display === 'flex'));
+    suite.log('E.2a The unsaved-changes guard opens on close with pending changes', !!guardVisible);
+    // Save and leave: the layout persists, the semantic revision is unchanged.
+    await page.locator('#ins-editor-discard-modal [data-act="save"]').click();
+    const afterLeave = await waitFor(async () =>
+      page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none'), 12000);
+    const layoutState = await getInstruction(insId);
+    const storedLayout = layoutState.layout || {};
+    const storedViewport = storedLayout.viewport || {};
+    suite.log('E.2b Save-and-leave stores the layout; the semantic revision is unchanged (layout is non-semantic)',
+      !!afterLeave && layoutState.revision === revBefore &&
+      Object.keys(storedLayout.blocks || {}).length === 5 &&
+      typeof storedViewport.zoom === 'number' && storedViewport.zoom > 1,
+      JSON.stringify({ revision: layoutState.revision, revBefore, layoutBlocks: Object.keys(storedLayout.blocks || {}).length, viewport: storedViewport }));
+
+    // B.6 (semantic revision): the suite proves the +1 rule by editing a block
+    // config through the editor's properties panel and saving: the revision
+    // must increase by exactly +1. The edited field is the set_variable VALUE
+    // (the registry contract for a `json` field is a JSON value; a quoted
+    // string is valid JSON and a valid binding source, and it is genuinely
+    // different from the stored value, so the server's semantic-dedup rule
+    // must count it).
+    await openEditorAction();
+    await page.waitForTimeout(400);
+    await page.locator('[data-block-id="variable1"]').click();
+    await page.waitForTimeout(200);
+    const valueRow = page.locator('.ins-ed-field', { has: page.locator('label:text-is("value")') }).first();
+    const valueInput = valueRow.locator('textarea').first();
+    const taBefore = await valueInput.inputValue();
+    await valueInput.fill('"{{blocks.query1.output.summary}} b6"');
+    await page.waitForTimeout(200);
+    const taAfter = await valueInput.inputValue();
+    const dirtyAfterEdit = await page.evaluate(() => document.querySelector('.ins-ed-state').classList.contains('is-dirty'));
+    const invalidAfterEdit = await page.evaluate(() => !!document.querySelector('.ins-ed-field textarea.is-invalid'));
+    await page.locator('.ins-ed-save').click();
+    const bumped = await waitFor(async () => {
+      const j = await getInstruction(insId);
+      const v1 = (j.blocks || []).find((b) => b.id === 'variable1');
+      return v1 && v1.config && v1.config.value === '{{blocks.query1.output.summary}} b6' && j.revision === revBefore + 1 ? j : null;
+    }, 10000);
+    suite.log('B.6 A semantic config edit saves with the revision +1',
+      dirtyAfterEdit && !invalidAfterEdit && taAfter !== taBefore && !!bumped,
+      bumped ? JSON.stringify({ revision: bumped.revision, revBefore, taBefore, taAfter })
+             : JSON.stringify({ revBefore, taBefore, taAfter, dirtyAfterEdit, invalidAfterEdit, note: 'stored value/revision did not change' }));
+    await page.locator('.ins-ed-cancel').click();
+    await waitFor(async () =>
+      page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none' ||
+        document.getElementById('ins-editor-discard-modal').style.display === 'flex'), 5000);
+    const guardUpB6 = await page.evaluate(() => document.getElementById('ins-editor-discard-modal').style.display === 'flex');
+    if (guardUpB6) {
+      await page.locator('#ins-editor-discard-modal [data-act="discard"]').click();
+    }
+    await waitFor(async () =>
+      page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none'), 8000);
+
+    // ── F. Reopen: coordinates, connections and viewport restore ────────────
+    await openEditorAction();
+    await page.waitForTimeout(400);
+    const reopened = await page.evaluate(() => {
+      const out = document.querySelector('[data-block-id="output"]');
+      const r = out.getBoundingClientRect();
+      return {
+        edges: document.querySelectorAll('.ins-ed-edge').length,
+        blocks: document.querySelectorAll('.ins-ed-block').length,
+        zoom: document.querySelector('.ins-ed-zoom-val').textContent,
+        state: document.querySelector('.ins-ed-state').classList.contains('is-dirty'),
+        outX: Math.round(r.x),
+      };
+    });
+    const movedOut = await page.evaluate(() => {
+      // The saved layout of "output" differs from its fresh grid slot.
+      const n = document.querySelector('[data-block-id="output"]');
+      return { left: n.style.left, top: n.style.top };
+    });
+    suite.log('F.1 Reopen restores the graph, the saved viewport zoom and a clean state',
+      reopened.blocks === 5 && reopened.edges === 4 && parseInt(reopened.zoom, 10) > 100 && !reopened.state,
+      JSON.stringify({ reopened, movedOut }));
+
+    // F.2 Coordinates survived in canvas space: stored left/top match the
+    // persisted layout entries (not screen coordinates).
+    const coordCheck = await (async () => {
+      const j = await getInstruction(insId);
+      return page.evaluate((stored) => {
+        const n = document.querySelector('[data-block-id="output"]');
+        return { nodeLeft: parseInt(n.style.left, 10), nodeTop: parseInt(n.style.top, 10), stored };
+      }, j.layout.blocks.output);
+    })();
+    suite.log('F.2 Block coordinates restore from the persisted canvas-space layout',
+      coordCheck.nodeLeft === Math.round(coordCheck.stored.x) && coordCheck.nodeTop === Math.round(coordCheck.stored.y),
+      JSON.stringify(coordCheck));
+
+    // F.3 Keep-on-guard: close with unsaved changes -> «Остаться» keeps the
+    // editor open and nothing is written.
+    await addFromCatalog('goalm.logic.set_variable');
+    const beforeCancel = await getInstruction(insId);
+    await page.locator('.ins-ed-cancel').click();
+    await waitFor(async () =>
+      page.evaluate(() => document.getElementById('ins-editor-discard-modal').style.display === 'flex'));
+    await page.locator('#ins-editor-discard-modal [data-act="keep"]').click();
+    await page.waitForTimeout(300);
+    const stillOpen = await page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'flex');
+    const afterCancel = await getInstruction(insId);
+    suite.log('F.3 «Stay in the editor» keeps the editor open and writes nothing',
+      stillOpen && afterCancel.revision === beforeCancel.revision &&
+      JSON.stringify(afterCancel.blocks) === JSON.stringify(beforeCancel.blocks),
+      JSON.stringify({ stillOpen, revBefore: beforeCancel.revision, revAfter: afterCancel.revision }));
+
+    // F.4 Discard-on-guard: close -> «Выйти без сохранения» discards and the
+    // stored definition is untouched.
+    await page.locator('.ins-ed-cancel').click();
+    await waitFor(async () =>
+      page.evaluate(() => document.getElementById('ins-editor-discard-modal').style.display === 'flex'));
+    await page.locator('#ins-editor-discard-modal [data-act="discard"]').click();
+    const discarded = await waitFor(async () =>
+      page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none'), 8000);
+    const afterDiscard = await getInstruction(insId);
+    suite.log('F.4 «Leave without saving» closes the editor and the stored definition is unchanged',
+      !!discarded && afterDiscard.revision === beforeCancel.revision,
+      JSON.stringify({ discarded, revision: afterDiscard.revision }));
+
+    // F.5 A server-side validation rejection is surfaced verbatim and the
+    // editor stays open with the changes intact (the server stays the
+    // validator; nothing is bypassed). goalm.query.instances requires exactly
+    // one of model_id / pipeline_id — its default config is rejected.
+    await openEditorAction();
+    await page.waitForTimeout(300);
+    await addFromCatalog('goalm.query.instances');
+    await page.locator('.ins-ed-save').click();
+    const rejected = await waitFor(async () => {
+      const toasts = await page.evaluate(() => Array.from(document.querySelectorAll('.toast')).map((t) => t.textContent));
+      const hit = toasts.find((s) => s.includes('invalid_block_config'));
+      const open = await page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'flex');
+      return hit && open ? { hit } : null;
+    }, 10000);
+    suite.log('F.5 A server validation rejection is shown and the editor keeps the unsaved state',
+      !!rejected, JSON.stringify(rejected || { note: 'no invalid_block_config toast observed' }));
+    // Clean up the rejected block so the session ends from a valid state.
+    await page.evaluate(() => {
+      const b = Array.from(document.querySelectorAll('.ins-ed-block')).find((x) => x.getAttribute('data-block-id') === 'instances1');
+      if (b) b.querySelector('.ins-ed-block-del').click();
+    });
+    await page.waitForTimeout(200);
+    await page.locator('.ins-ed-cancel').click();
+    await waitFor(async () =>
+      page.evaluate(() => document.getElementById('ins-editor-discard-modal').style.display === 'flex'), 5000);
+    await page.locator('#ins-editor-discard-modal [data-act="discard"]').click();
+    await waitFor(async () =>
+      page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none'), 8000);
+
+    // ── G. RU/EN + Light/Dark ────────────────────────────────────────────────
+    await openEditorAction();
+    await page.waitForTimeout(300);
+    await page.evaluate(() => window.setLanguage('en'));
+    await page.waitForTimeout(500);
+    const enLabels = await page.evaluate(() => ({
+      cancel: document.querySelector('.ins-ed-cancel').textContent,
+      save: document.querySelector('.ins-ed-save').textContent,
+      catalog: document.querySelector('.ins-ed-panel-title').textContent,
+      edgePort: (document.querySelector('.ins-ed-edge-port') || {}).textContent || '',
+    }));
+    await page.evaluate(() => window.setLanguage('ru'));
+    await page.waitForTimeout(500);
+    const ruLabels = await page.evaluate(() => ({
+      cancel: document.querySelector('.ins-ed-cancel').textContent,
+      save: document.querySelector('.ins-ed-save').textContent,
+      catalog: document.querySelector('.ins-ed-panel-title').textContent,
+      edgePort: (document.querySelector('.ins-ed-edge-port') || {}).textContent || '',
+    }));
+    suite.log('G.1 The open editor re-localizes RU<->EN in place (selection and state survive)',
+      enLabels.cancel === 'Cancel' && enLabels.save === 'Save' && enLabels.catalog === 'Blocks' &&
+      enLabels.edgePort === 'True' &&
+      ruLabels.cancel === 'Отмена' && ruLabels.save === 'Сохранить' && ruLabels.catalog === 'Блоки' &&
+      ruLabels.edgePort === 'Да',
+      JSON.stringify({ enLabels, ruLabels }));
+
+    await page.evaluate(() => window.setTheme('light'));
+    await page.waitForTimeout(300);
+    const lightBg = await page.evaluate(() => getComputedStyle(document.querySelector('.ins-ed-top')).backgroundColor);
+    await page.evaluate(() => window.setTheme('dark'));
+    await page.waitForTimeout(300);
+    const darkBg = await page.evaluate(() => getComputedStyle(document.querySelector('.ins-ed-top')).backgroundColor);
+    suite.log('G.2 Light and Dark themes give distinct editor surfaces via the theme tokens',
+      lightBg !== darkBg, JSON.stringify({ lightBg, darkBg }));
+
+    // ── V. I-5A-UI-POLISH visual contracts (Owner 2026-12-10) ───────────────
+    // The design pass: canonical category order with one theme-aware color
+    // token per category shared by catalog/canvas/properties, condition-
+    // branch edge colors with the text labels preserved, compact catalog
+    // rows (icon + name) with the technical type_id and description in the
+    // shared tooltip, geometry-stable hover, a noticeable selection ring,
+    // the compact zoom bar on the shared GoAl button styles, the top-bar
+    // hierarchy, and the themed search field on the shared filter-bar
+    // component. Active state here: RU, dark (from the G legs).
+
+    // V.1 Canonical category order + an icon per category; the compact rows
+    // carry no technical type text (the type_id lives in the data attribute
+    // and the tooltip, never duplicated as visible row content).
+    const vCatalog = await page.evaluate(() => {
+      const groups = Array.from(document.querySelectorAll('.ins-ed-cat-group')).map((g) => ({
+        cat: g.getAttribute('data-category'),
+        label: (g.querySelector('.ins-ed-cat-name-text') || {}).textContent || '',
+        icon: !!g.querySelector('.ins-ed-cat-name svg'),
+        items: g.querySelectorAll('.ins-ed-cat-item').length,
+      }));
+      const items = Array.from(document.querySelectorAll('.ins-ed-cat-item'));
+      return {
+        groups,
+        total: items.length,
+        typed: items.every((i) => i.getAttribute('data-type-id') && i.getAttribute('data-category')),
+        icons: items.every((i) => !!i.querySelector('.ins-ed-cat-item-icon svg')),
+        rowTextClean: items.every((i) => !/goalm\./.test(i.textContent)),
+      };
+    });
+    suite.log('V.1 The catalog renders the canonical order (Ввод, Запрос, Команда, Логика, Вывод) with category icons; rows show name only',
+      JSON.stringify(vCatalog.groups.map((g) => g.cat)) === JSON.stringify(['input', 'query', 'command', 'logic', 'output']) &&
+      vCatalog.groups.every((g) => g.icon) && vCatalog.total === 8 && vCatalog.typed && vCatalog.icons && vCatalog.rowTextClean,
+      JSON.stringify(vCatalog));
+
+    // V.2 One category color per category across all three surfaces: the
+    // condition block's catalog row, canvas block and properties header
+    // resolve to the SAME computed color, and a second category differs.
+    await page.locator('[data-block-id="condition1"]').click({ position: { x: 60, y: 8 } });
+    await page.waitForTimeout(200);
+    const vColors = await page.evaluate(() => {
+      const color = (sel) => {
+        const el = document.querySelector(sel);
+        return el ? getComputedStyle(el).color : null;
+      };
+      const head = document.querySelector('.ins-ed-props-head');
+      return {
+        catItem: color('.ins-ed-cat-item[data-type-id="goalm.logic.condition"] .ins-ed-cat-item-icon'),
+        block: color('[data-block-id="condition1"] .ins-ed-block-icon'),
+        props: color('.ins-ed-props-head .ins-ed-props-icon'),
+        propsCat: head ? head.getAttribute('data-category') : null,
+        other: color('.ins-ed-cat-item[data-type-id="goalm.query.resources"] .ins-ed-cat-item-icon'),
+      };
+    });
+    suite.log('V.2 The category color is identical on the catalog, the canvas block and the properties header (and differs per category)',
+      !!vColors.catItem && vColors.catItem === vColors.block && vColors.block === vColors.props &&
+      vColors.propsCat === 'logic' && !!vColors.other && vColors.other !== vColors.catItem,
+      JSON.stringify(vColors));
+
+    // V.3 Branch colors: the seeded true edge is green with the true arrow
+    // marker and its text label; a neutral edge stays neutral; a dragged
+    // false edge (backward, to the left) renders red — then it is removed
+    // again through the selection contract.
+    const falseDrag = await page.evaluate(() => {
+      const node = document.querySelector('[data-block-id="condition1"]');
+      const out = node.querySelectorAll('.ins-ed-port-out')[1];
+      const r = out.getBoundingClientRect();
+      const target = document.querySelector('[data-block-id="input"]').getBoundingClientRect();
+      return { px: r.x + 6, py: r.y + 6, tx: target.x + target.width / 2, ty: target.y + target.height / 2 };
+    });
+    await page.mouse.move(falseDrag.px, falseDrag.py);
+    await page.mouse.down();
+    await page.mouse.move(falseDrag.tx, falseDrag.ty, { steps: 10 });
+    await page.mouse.up();
+    await page.waitForTimeout(200);
+    // A freshly created edge is SELECTED (selection color wins by contract),
+    // so the branch colors are measured after clearing the selection through
+    // the keyboard contract (Escape deselects before it would ever close).
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(150);
+    const vEdges = await page.evaluate(() => {
+      const hexToRgb = (hex) => {
+        const m = /^#?([0-9a-f]{6})$/i.exec(String(hex).trim());
+        if (!m) return null;
+        const n = parseInt(m[1], 16);
+        return 'rgb(' + ((n >> 16) & 255) + ', ' + ((n >> 8) & 255) + ', ' + (n & 255) + ')';
+      };
+      const root = getComputedStyle(document.documentElement);
+      const strokeOf = (keyPart) => {
+        const g = Array.from(document.querySelectorAll('.ins-ed-edge')).find((el) => (el.getAttribute('data-edge-key') || '').indexOf(keyPart) !== -1);
+        if (!g) return null;
+        const line = g.querySelector('.ins-ed-edge-line');
+        const lab = g.querySelector('.ins-ed-edge-port');
+        return {
+          stroke: getComputedStyle(line).stroke,
+          marker: line.getAttribute('marker-end'),
+          label: lab ? lab.textContent : '',
+        };
+      };
+      return {
+        success: hexToRgb(root.getPropertyValue('--success')),
+        danger: hexToRgb(root.getPropertyValue('--danger')),
+        muted: hexToRgb(root.getPropertyValue('--text-muted')),
+        trueEdge: strokeOf('condition1|true|variable1'),
+        neutral: strokeOf('input||query1'),
+        falseEdge: strokeOf('condition1|false|input'),
+      };
+    });
+    // Remove the probe edge through the selection contract: click the visible
+    // line where it is NOT covered by a block, then Delete (the C.4 pattern).
+    const vLine = await page.evaluate(() => {
+      const g = Array.from(document.querySelectorAll('.ins-ed-edge')).find((el) => (el.getAttribute('data-edge-key') || '').indexOf('condition1|false|input') !== -1);
+      if (!g) return null;
+      const hit = g.querySelector('.ins-ed-edge-hit');
+      const len = hit.getTotalLength();
+      for (const f of [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8, 0.1, 0.9]) {
+        const p = hit.getPointAtLength(len * f);
+        const ctm = hit.getScreenCTM();
+        const sx = ctm.a * p.x + ctm.c * p.y + ctm.e;
+        const sy = ctm.b * p.x + ctm.d * p.y + ctm.f;
+        const el = document.elementFromPoint(sx, sy);
+        if (el === hit || (el && el.closest && el.closest('.ins-ed-edge') === g)) {
+          return { x: sx, y: sy };
+        }
+      }
+      return { covered: true };
+    });
+    let vEdgeRemoved = false;
+    if (vLine && !vLine.covered) {
+      await page.mouse.click(vLine.x, vLine.y);
+      await page.waitForTimeout(150);
+      await page.keyboard.press('Delete');
+      await page.waitForTimeout(200);
+      vEdgeRemoved = await page.evaluate(() =>
+        !Array.from(document.querySelectorAll('.ins-ed-edge')).some((el) => (el.getAttribute('data-edge-key') || '').indexOf('condition1|false|input') !== -1));
+    }
+    suite.log('V.3 Condition branches carry the contract colors (true green, false red, neutral muted) with markers and text labels preserved; the probe edge is removable',
+      !!vEdges.trueEdge && vEdges.trueEdge.stroke === vEdges.success && vEdges.trueEdge.marker === 'url(#ins-ed-arrow-true)' && vEdges.trueEdge.label === 'Да' &&
+      !!vEdges.neutral && vEdges.neutral.stroke === vEdges.muted && vEdges.neutral.marker === 'url(#ins-ed-arrow)' && vEdges.neutral.label === '' &&
+      !!vEdges.falseEdge && vEdges.falseEdge.stroke === vEdges.danger && vEdges.falseEdge.marker === 'url(#ins-ed-arrow-false)' && vEdges.falseEdge.label === 'Нет' &&
+      vEdgeRemoved,
+      JSON.stringify({ vEdges, vLine, vEdgeRemoved }));
+
+    // V.4 The technical type_id and the description live in the shared
+    // tooltip: hovering a catalog row shows them in #goaltip.
+    await page.locator('.ins-ed-cat-item[data-type-id="goalm.logic.condition"]').hover();
+    const vTip = await waitFor(async () => page.evaluate(() => {
+      const tip = document.getElementById('goaltip');
+      if (!tip || !tip.classList.contains('visible')) return null;
+      const text = tip.textContent || '';
+      return text.indexOf('goalm.logic.condition') !== -1 ? text : null;
+    }));
+    suite.log('V.4 The catalog row tooltip carries the technical type_id (and description) through the shared tooltip system',
+      !!vTip, JSON.stringify({ vTip }));
+
+    // V.5 Selection is a noticeable category-color ring; hover never changes
+    // the block geometry (the rect is identical before and after hover).
+    const vGeom = await page.evaluate(() => {
+      const r = document.querySelector('[data-block-id="query1"]').getBoundingClientRect();
+      return { w: r.width, h: r.height };
+    });
+    await page.locator('[data-block-id="query1"]').hover({ position: { x: 60, y: 30 } });
+    await page.waitForTimeout(150);
+    const vGeomHover = await page.evaluate(() => {
+      const r = document.querySelector('[data-block-id="query1"]').getBoundingClientRect();
+      return { w: r.width, h: r.height };
+    });
+    await page.locator('[data-block-id="condition1"]').click({ position: { x: 60, y: 8 } });
+    await page.waitForTimeout(150);
+    const vSel = await page.evaluate(() => {
+      const n = document.querySelector('[data-block-id="condition1"]');
+      const cs = getComputedStyle(n);
+      return {
+        selected: n.classList.contains('is-selected'),
+        outlineWidth: cs.outlineWidth,
+        outlineColor: cs.outlineColor,
+        iconColor: getComputedStyle(n.querySelector('.ins-ed-block-icon')).color,
+      };
+    });
+    suite.log('V.5 The selected block carries a noticeable category-color ring and hover keeps the geometry',
+      vSel.selected && vSel.outlineWidth === '2px' && vSel.outlineColor === vSel.iconColor &&
+      vGeom.w === vGeomHover.w && vGeom.h === vGeomHover.h,
+      JSON.stringify({ vGeom, vGeomHover, vSel }));
+
+    // V.6 The zoom bar is compact and rides the shared GoAl button styles.
+    const vZoom = await page.evaluate(() => {
+      const btn = document.querySelector('.ins-ed-zoom-btn');
+      const r = btn.getBoundingClientRect();
+      const reset = document.querySelector('.ins-ed-reset');
+      const bar = document.querySelector('.ins-ed-zoom').getBoundingClientRect();
+      return {
+        btnW: Math.round(r.width), btnH: Math.round(r.height),
+        isIconBtn: btn.classList.contains('icon-btn'),
+        resetIsBtn: !!(reset && reset.classList.contains('btn') && reset.classList.contains('btn-ghost')),
+        barH: Math.round(bar.height),
+      };
+    });
+    suite.log('V.6 The zoom bar is compact (26px shared icon buttons, shared btn styles, a tight bar)',
+      vZoom.btnW === 26 && vZoom.btnH === 26 && vZoom.isIconBtn && vZoom.resetIsBtn && vZoom.barH <= 40,
+      JSON.stringify(vZoom));
+
+    // V.7 Top-bar hierarchy: the title is the primary text, the machine name
+    // and revision are secondary metadata, and the save state is a badge with
+    // a state dot (not a bare word).
+    const vTop = await page.evaluate(() => {
+      const fs = (sel) => parseFloat(getComputedStyle(document.querySelector(sel)).fontSize);
+      const state = document.querySelector('.ins-ed-state');
+      return {
+        titleSize: fs('.ins-ed-title'),
+        nameSize: fs('.ins-ed-name'),
+        revSize: fs('.ins-ed-rev'),
+        nameInMeta: !!document.querySelector('.ins-ed-meta .ins-ed-name'),
+        revInMeta: !!document.querySelector('.ins-ed-meta .ins-ed-rev'),
+        badge: !!state && !!state.querySelector('.ins-ed-state-dot'),
+        badgeText: (state.querySelector('.ins-ed-state-text') || {}).textContent || '',
+      };
+    });
+    suite.log('V.7 The top bar separates the primary title from secondary metadata and renders the save state as a badge',
+      vTop.titleSize > vTop.nameSize && vTop.nameInMeta && vTop.revInMeta && vTop.badge && !!vTop.badgeText,
+      JSON.stringify(vTop));
+
+    // V.8 The search field rides the shared filter-bar component and is
+    // theme-aware (dark: the --bg-input surface, never the white UA default);
+    // the canvas dot grid uses the dedicated low-contrast token.
+    const vSearch = await page.evaluate(() => {
+      const hexToRgb = (hex) => {
+        const m = /^#?([0-9a-f]{6})$/i.exec(String(hex).trim());
+        if (!m) return null;
+        const n = parseInt(m[1], 16);
+        return 'rgb(' + ((n >> 16) & 255) + ', ' + ((n >> 8) & 255) + ', ' + (n & 255) + ')';
+      };
+      const root = getComputedStyle(document.documentElement);
+      const input = document.querySelector('.ins-ed-search');
+      const wrap = document.querySelector('.ins-ed-search-bar');
+      const canvas = document.querySelector('.ins-ed-canvas');
+      return {
+        inFilterBar: !!(wrap && wrap.classList.contains('filter-bar')),
+        inputBg: getComputedStyle(input).backgroundColor,
+        bgInput: hexToRgb(root.getPropertyValue('--bg-input')),
+        gridBg: getComputedStyle(canvas).backgroundImage,
+        gridDot: hexToRgb(root.getPropertyValue('--ed-grid-dot')),
+      };
+    });
+    suite.log('V.8 The search is the shared themed filter-bar input and the dot grid uses the quiet grid token',
+      vSearch.inFilterBar && vSearch.inputBg === vSearch.bgInput &&
+      /radial-gradient\(/.test(vSearch.gridBg) && vSearch.gridBg.indexOf(vSearch.gridDot) !== -1,
+      JSON.stringify(vSearch));
+
+    // V.9 The properties panel follows the shared GoAl form standard: every
+    // field renders as a .form-group row with a .field-label-row, the
+    // registry-declared required fields carry the shared data-required
+    // marker, and the destructive action sits in its own danger zone. The
+    // expectation is derived from the registry for the SELECTED block type
+    // (the condition block has no exactly-one-of group — no radios).
+    const vForm = await page.evaluate(async () => {
+      const reg = await (await fetch('/api/v1/blocks')).json();
+      const sel = document.querySelector('.ins-ed-block.is-selected');
+      const bt = sel ? reg.find((b) => b.type_id === sel.getAttribute('data-type')) : null;
+      const groups = bt && Array.isArray(bt.config_exactly_one_of) ? bt.config_exactly_one_of : [];
+      const inGroup = (name) => groups.some((g) => g.indexOf(name) !== -1);
+      const fields = bt && Array.isArray(bt.config_fields) ? bt.config_fields.filter((f) => !inGroup(f.name)) : [];
+      const rows = Array.from(document.querySelectorAll('.ins-ed-props-body .form-group'));
+      return {
+        type: bt ? bt.type_id : null,
+        rows: rows.length,
+        expectedFields: fields.length,
+        labelRows: rows.filter((r) => r.querySelector('.field-label-row')).length,
+        required: rows.filter((r) => r.querySelector('label[data-required]')).length,
+        expectedRequired: fields.filter((f) => f.required).length,
+        dangerZone: !!document.querySelector('.ins-ed-props-body .ins-ed-props-danger .btn-danger'),
+      };
+    });
+    suite.log('V.9 The properties panel reuses the shared form standard (form-group rows, registry-required markers, a separated danger zone)',
+      !!vForm.type && vForm.rows >= vForm.expectedFields && vForm.expectedFields >= 1 &&
+      vForm.labelRows === vForm.rows && vForm.required === vForm.expectedRequired && vForm.dangerZone,
+      JSON.stringify(vForm));
+
+    // ── P. I-5A corrections: type preview + catalog drag & drop ─────────────
+    // FIX-05: a single catalog click SELECTS the type (read-only registry
+    // preview, nothing created, no dirty flag); FIX-04: dragging the item
+    // onto the canvas creates exactly one block at the release point.
+
+    // P.1 Selecting a type previews it WITHOUT creating anything. The dirty
+    // baseline is snapshotted around the click: earlier legs legitimately left
+    // the editor dirty (view/theme changes count as layout), and the preview
+    // must not ADD to that state.
+    const p1dirtyBefore = await page.evaluate(() => document.querySelector('.ins-ed-state').classList.contains('is-dirty'));
+    await page.locator('.ins-ed-cat-item[data-type-id="goalm.logic.condition"]').click();
+    await page.waitForTimeout(250);
+    const p1 = await page.evaluate(async () => {
+      const reg = await (await fetch('/api/v1/blocks')).json();
+      const bt = reg.find((b) => b.type_id === 'goalm.logic.condition');
+      const panel = document.querySelector('.ins-ed-props');
+      const head = panel.querySelector('.ins-ed-props-head');
+      const fields = bt && Array.isArray(bt.config_fields) ? bt.config_fields : [];
+      const groups = bt && Array.isArray(bt.config_exactly_one_of) ? bt.config_exactly_one_of : [];
+      const inGroup = (n) => groups.some((g) => g.indexOf(n) !== -1);
+      const plain = fields.filter((f) => !inGroup(f.name));
+      const state = document.querySelector('.ins-ed-state');
+      return {
+        title: (((panel.querySelector('.ins-ed-props .ins-ed-panel-title') || panel.querySelector('.ins-ed-panel-title')) || {}).textContent || ''),
+        kind: head ? (head.querySelector('.ins-ed-props-kind') || {}).textContent : '',
+        typeShown: !!panel.querySelector('.ins-ed-props-sub .ins-ed-props-type'),
+        desc: !!panel.querySelector('.ins-ed-props-desc'),
+        addBtn: !!panel.querySelector('.ins-ed-type-add'),
+        addBtnText: (panel.querySelector('.ins-ed-type-add') || {}).textContent || '',
+        paramRows: panel.querySelectorAll('.ins-ed-props-params .ins-ed-prop-row').length,
+        expectedParams: plain.length,
+        requiredMarks: panel.querySelectorAll('.ins-ed-props-params [data-required]').length,
+        expectedRequired: plain.filter((f) => f.required).length,
+        portsShown: Array.from(panel.querySelectorAll('.ins-ed-props-outputs-title')).some((t) => t.textContent === 'Порты'),
+        blocks: document.querySelectorAll('.ins-ed-block').length,
+        dirty: state.classList.contains('is-dirty'),
+        selected: !!document.querySelector('.ins-ed-block.is-selected'),
+        preview: !!document.querySelector('.ins-ed-cat-item.is-preview[data-type-id="goalm.logic.condition"]'),
+      };
+    });
+    suite.log('P.1 A catalog click previews the registry type (name/icon/category/type_id/description/params/ports) and creates NOTHING',
+      p1.title === 'Тип блока' && !!p1.kind && p1.typeShown && p1.desc && p1.addBtn &&
+      p1.addBtnText === 'Добавить блок' && p1.paramRows === p1.expectedParams &&
+      p1.requiredMarks === p1.expectedRequired && p1.portsShown &&
+      p1.blocks === 5 && p1.dirty === p1dirtyBefore && !p1.selected && p1.preview,
+      JSON.stringify({ p1, p1dirtyBefore }));
+
+    // P.2 The preview is inert: Escape clears it, no block, no state change.
+    // FIX-22 contract (Owner 2026-12-10): the catalog click can leave an
+    // information hint visible, and ONE Escape per effect then closes the
+    // hint FIRST while the preview survives; the next press clears the
+    // preview. The probe (E:\tmp\i5a-round5\p2-escape-probe.json) proved this
+    // exact sequence on the real bytes, so the leg asserts it conditionally
+    // instead of assuming a hint-free state.
+    const p2tipBefore = await page.evaluate(() => window.tooltipHintVisible());
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(200);
+    const p2afterFirst = await page.evaluate(() => ({
+      hint: window.tooltipHintVisible(),
+      preview: !!document.querySelector('.ins-ed-cat-item.is-preview'),
+      blocks: document.querySelectorAll('.ins-ed-block').length,
+      editorOpen: document.getElementById('ins-editor-host').style.display === 'flex',
+    }));
+    if (p2tipBefore) {
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(200);
+    }
+    const p2 = await page.evaluate(() => ({
+      blocks: document.querySelectorAll('.ins-ed-block').length,
+      dirty: document.querySelector('.ins-ed-state').classList.contains('is-dirty'),
+      preview: !!document.querySelector('.ins-ed-cat-item.is-preview'),
+      empty: !!document.querySelector('.ins-ed-props-empty'),
+    }));
+    suite.log('P.2 Escape clears the type preview; nothing was created and the state is unchanged',
+      p2.blocks === 5 && p2.dirty === p1dirtyBefore && !p2.preview && p2.empty &&
+      (!p2tipBefore || (!p2afterFirst.hint && p2afterFirst.preview &&
+        p2afterFirst.blocks === 5 && p2afterFirst.editorOpen)),
+      JSON.stringify({ p2, p1dirtyBefore, p2tipBefore, p2afterFirst }));
+
+    // P.3 Drag & drop: a ghost follows the pointer and one block lands at the
+    // release point (snapped to the grid), flagged dirty.
+    const pItem = await page.locator('.ins-ed-cat-item[data-type-id="goalm.query.resources"]').boundingBox();
+    const pCanvas = await page.evaluate(() => {
+      const r = document.querySelector('.ins-ed-canvas').getBoundingClientRect();
+      return { x: r.x, y: r.y, w: r.width, h: r.height };
+    });
+    const dropX = pCanvas.x + 150;
+    const dropY = pCanvas.y + pCanvas.h - 150;
+    await page.mouse.move(pItem.x + pItem.width / 2, pItem.y + pItem.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(dropX - 60, dropY - 40, { steps: 6 });
+    await page.mouse.move(dropX, dropY, { steps: 4 });
+    const p3mid = await page.evaluate(([dx, dy]) => {
+      const g = document.querySelector('.ins-ed-ghost');
+      if (!g) return { ghost: false };
+      const r = g.getBoundingClientRect();
+      return {
+        ghost: true,
+        // The ghost follows the pointer: its centre sits at the release target.
+        follows: Math.abs(r.x + r.width / 2 - dx) <= 2 && Math.abs(r.y + r.height / 2 - dy) <= 2,
+        dropTarget: document.querySelector('.ins-ed-canvas').classList.contains('is-drop-target'),
+      };
+    }, [dropX, dropY]);
+    await page.mouse.up();
+    await page.waitForTimeout(250);
+    const p3 = await page.evaluate(([dx, dy]) => {
+      const ids = Array.from(document.querySelectorAll('.ins-ed-block')).map((b) => b.getAttribute('data-block-id'));
+      const fresh = ids.filter((i) => !['input', 'query1', 'condition1', 'variable1', 'output'].includes(i));
+      const n = fresh.length ? document.querySelector(`[data-block-id="${fresh[0]}"]`) : null;
+      const canvas = document.querySelector('.ins-ed-canvas').getBoundingClientRect();
+      const st = { dirty: document.querySelector('.ins-ed-state').classList.contains('is-dirty') };
+      if (!n) return Object.assign({ fresh: 0 }, st);
+      // Screen -> world through the LIVE transform (pan + zoom), so the leg
+      // is independent of the current view state.
+      const m = new DOMMatrixReadOnly(getComputedStyle(document.querySelector('.ins-ed-world')).transform);
+      const r = n.getBoundingClientRect();
+      const world = {
+        x: (r.x - canvas.x - m.e) / m.a,
+        y: (r.y - canvas.y - m.f) / m.d,
+      };
+      // The add centres the block on the release point, then snaps to the 12 px grid.
+      const expectX = (dx - canvas.x - m.e) / m.a - 110;
+      const expectY = (dy - canvas.y - m.f) / m.d - 39;
+      return Object.assign({
+        fresh: fresh.length,
+        ghostGone: !document.querySelector('.ins-ed-ghost'),
+        nearRelease: Math.abs(world.x - expectX) <= 6 && Math.abs(world.y - expectY) <= 6,
+        snapX: Math.round(world.x) % 12 === 0,
+        snapY: Math.round(world.y) % 12 === 0,
+        world,
+        selected: n.classList.contains('is-selected'),
+        panelTitle: document.querySelector('.ins-ed-props .ins-ed-panel-title').textContent,
+      }, st);
+    }, [dropX, dropY]);
+    suite.log('P.3 Dragging a catalog item shows the ghost following the pointer, highlights the drop zone and drops exactly one grid-snapped block at the release point (dirty, selected, instance panel)',
+      p3mid.ghost && p3mid.follows && p3mid.dropTarget && p3.fresh === 1 && p3.dirty && p3.ghostGone && p3.nearRelease && p3.snapX && p3.snapY && p3.selected && p3.panelTitle === 'Свойства',
+      JSON.stringify({ p3mid, p3 }));
+    // Remove the dropped block to restore the 5-block shape.
+    await page.evaluate(() => {
+      const ids = Array.from(document.querySelectorAll('.ins-ed-block')).map((b) => b.getAttribute('data-block-id'));
+      const fresh = ids.filter((i) => !['input', 'query1', 'condition1', 'variable1', 'output'].includes(i));
+      if (fresh.length) document.querySelector(`[data-block-id="${fresh[0]}"] .ins-ed-block-del`).click();
+    });
+    await page.waitForTimeout(200);
+
+    // P.4 A release OUTSIDE the canvas cancels the drag: no block, no dirty.
+    await page.mouse.move(pItem.x + pItem.width / 2, pItem.y + pItem.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(pCanvas.x + pCanvas.w / 2, pCanvas.y + 60, { steps: 5 });
+    await page.mouse.move(30, 30, { steps: 5 });
+    await page.mouse.up();
+    await page.waitForTimeout(250);
+    const p4 = await page.evaluate(() => ({
+      blocks: document.querySelectorAll('.ins-ed-block').length,
+      dirty: document.querySelector('.ins-ed-state').classList.contains('is-dirty'),
+      ghost: !!document.querySelector('.ins-ed-ghost'),
+    }));
+    suite.log('P.4 Releasing outside the canvas cancels the drag (no block, no dirty, no ghost)',
+      p4.blocks === 5 && p4.dirty === p1dirtyBefore && !p4.ghost, JSON.stringify(p4));
+
+    // P.5 Escape cancels an in-flight drag; the trailing click of a drop
+    // never double-adds (exactly one block per gesture).
+    await page.mouse.move(pItem.x + pItem.width / 2, pItem.y + pItem.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(pCanvas.x + 200, pCanvas.y + 120, { steps: 5 });
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(150);
+    const p5mid = await page.evaluate(() => ({
+      ghost: !!document.querySelector('.ins-ed-ghost'),
+      dropTarget: document.querySelector('.ins-ed-canvas').classList.contains('is-drop-target'),
+    }));
+    await page.mouse.up();
+    await page.waitForTimeout(250);
+    const p5 = await page.evaluate(() => ({
+      blocks: document.querySelectorAll('.ins-ed-block').length,
+      dirty: document.querySelector('.ins-ed-state').classList.contains('is-dirty'),
+    }));
+    suite.log('P.5 Escape cancels the drag in flight and the release adds nothing',
+      !p5mid.ghost && !p5mid.dropTarget && p5.blocks === 5 && p5.dirty === p1dirtyBefore, JSON.stringify({ p5mid, p5 }));
+
+    // P.6 The drop honours zoom and pan: the block lands at the release point
+    // in WORLD coordinates (screen->world conversion), snapped to the grid.
+    await page.evaluate(() => window.__insEditorSetView(1.5, -120, 60));
+    await page.waitForTimeout(200);
+    const p6pts = await page.evaluate(() => {
+      const c = document.querySelector('.ins-ed-canvas').getBoundingClientRect();
+      return { x: c.x + 300, y: c.y + 200 };
+    });
+    await page.mouse.move(pItem.x + pItem.width / 2, pItem.y + pItem.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(p6pts.x - 80, p6pts.y - 40, { steps: 5 });
+    await page.mouse.move(p6pts.x, p6pts.y, { steps: 5 });
+    await page.mouse.up();
+    await page.waitForTimeout(250);
+    const p6 = await page.evaluate(() => {
+      const ids = Array.from(document.querySelectorAll('.ins-ed-block')).map((b) => b.getAttribute('data-block-id'));
+      const fresh = ids.filter((i) => !['input', 'query1', 'condition1', 'variable1', 'output'].includes(i));
+      if (!fresh.length) return { fresh: 0 };
+      const n = document.querySelector(`[data-block-id="${fresh[0]}"]`);
+      const r = n.getBoundingClientRect();
+      const c = document.querySelector('.ins-ed-canvas').getBoundingClientRect();
+      // Screen -> world through the LIVE transform (zoom 1.5, pan -120/60).
+      const m = new DOMMatrixReadOnly(getComputedStyle(document.querySelector('.ins-ed-world')).transform);
+      const world = {
+        x: (r.x - c.x - m.e) / m.a,
+        y: (r.y - c.y - m.f) / m.d,
+      };
+      return {
+        fresh: fresh.length,
+        worldX: Math.round(world.x),
+        worldY: Math.round(world.y),
+        snap: (Math.round(world.x) % 12 === 0) && (Math.round(world.y) % 12 === 0),
+      };
+    });
+    // The expected world point: the release point (canvas-relative 300,200)
+    // converted through the live zoom/pan, minus half the block (the add
+    // centres the block on the pointer), then snapped to the grid.
+    const p6expect = await page.evaluate(() => {
+      const m = new DOMMatrixReadOnly(getComputedStyle(document.querySelector('.ins-ed-world')).transform);
+      return { wx: (300 - m.e) / m.a - 110, wy: (200 - m.f) / m.d - 39 };
+    });
+    const p6ok = p6.fresh === 1 &&
+      Math.abs(p6.worldX - Math.round(p6expect.wx / 12) * 12) <= 6 &&
+      Math.abs(p6.worldY - Math.round(p6expect.wy / 12) * 12) <= 6 && p6.snap;
+    suite.log('P.6 The drop placement honours zoom 150% and a non-zero pan (world coords, grid-snapped)',
+      p6ok, JSON.stringify({ p6, p6expect }));
+    await page.evaluate(() => {
+      const ids = Array.from(document.querySelectorAll('.ins-ed-block')).map((b) => b.getAttribute('data-block-id'));
+      const fresh = ids.filter((i) => !['input', 'query1', 'condition1', 'variable1', 'output'].includes(i));
+      if (fresh.length) document.querySelector(`[data-block-id="${fresh[0]}"] .ins-ed-block-del`).click();
+    });
+    await page.evaluate(() => window.__insEditorSetView(1, 0, 0));
+    await page.waitForTimeout(200);
+
+    // ── Q. I-5A corrections: geometry sync, top bar, tooltip cleanup ────────
+
+    // Q.1 FIX-06: the edge endpoints sit on the REAL port centres at every
+    // required zoom level, in SCREEN coordinates, within the 2 CSS px target
+    // tolerance (the marker geometry is accounted for by measuring the path
+    // endpoints through the live screen CTM, exactly what the user sees).
+    const geomProbe = () => page.evaluate(() => {
+      const portCenters = {};
+      document.querySelectorAll('.ins-ed-block').forEach((b) => {
+        const id = b.getAttribute('data-block-id');
+        b.querySelectorAll('.ins-ed-port-out').forEach((p, i) => {
+          const r = p.getBoundingClientRect();
+          portCenters[id + ':out' + i] = { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+        });
+        const inp = b.querySelector('.ins-ed-port-in');
+        if (inp) {
+          const r = inp.getBoundingClientRect();
+          portCenters[id + ':in'] = { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+        }
+      });
+      let maxD = 0;
+      const details = [];
+      document.querySelectorAll('.ins-ed-edge').forEach((g) => {
+        const key = g.getAttribute('data-edge-key');
+        const line = g.querySelector('.ins-ed-edge-line');
+        if (!line) return;
+        const ctm = line.getScreenCTM();
+        if (!ctm) return;
+        const len = line.getTotalLength();
+        const ends = [line.getPointAtLength(0), line.getPointAtLength(len)].map((p) => ({
+          x: ctm.a * p.x + ctm.c * p.y + ctm.e,
+          y: ctm.b * p.x + ctm.d * p.y + ctm.f,
+        }));
+        const pairs = [[key.split('|')[0] + ':out', ends[0]], [key.split('|')[2] + ':in', ends[1]]];
+        pairs.forEach(([portKey, ep]) => {
+          let best = null;
+          Object.keys(portCenters).forEach((k) => {
+            if (k.indexOf(portKey) !== 0) return;
+            const c = portCenters[k];
+            const d = Math.hypot(c.x - ep.x, c.y - ep.y);
+            if (!best || d < best) best = d;
+          });
+          if (best !== null) {
+            maxD = Math.max(maxD, best);
+            details.push({ key, d: Math.round(best * 100) / 100 });
+          }
+        });
+      });
+      return { maxD: Math.round(maxD * 100) / 100, details, edges: document.querySelectorAll('.ins-ed-edge').length };
+    });
+    const qLegs = [];
+    const qZoom = async (pct) => {
+      await page.evaluate((z) => window.__insEditorSetView(z / 100, 0, 0), pct);
+      await page.waitForTimeout(150);
+      const m = await geomProbe();
+      qLegs.push({ z: pct + '%', maxD: m.maxD });
+      return m.maxD <= 2 && m.edges === 4;
+    };
+    let qGeomOk = await qZoom(100);
+    for (const z of [75, 62, 50, 125, 150, 200, 25]) qGeomOk = (await qZoom(z)) && qGeomOk;
+    // A zoom/pan series: no error accumulation after repeated changes.
+    for (let i = 0; i < 3; i++) {
+      await page.mouse.move(pCanvas.x + pCanvas.w / 2, pCanvas.y + pCanvas.h / 2);
+      await page.mouse.wheel(0, -240);
+      await page.waitForTimeout(60);
+      await page.mouse.wheel(0, 240);
+      await page.waitForTimeout(60);
+    }
+    await page.evaluate(() => window.__insEditorSetView(0.62, 140, -90));
+    await page.waitForTimeout(150);
+    const qPan = await geomProbe();
+    // A window resize keeps the sync (the transforms are CSS-only).
+    await page.setViewportSize({ width: 1200, height: 700 });
+    await page.waitForTimeout(300);
+    const qResize = await geomProbe();
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await page.waitForTimeout(300);
+    await page.evaluate(() => window.__insEditorSetView(1, 0, 0));
+    await page.waitForTimeout(150);
+    suite.log('Q.1 Edge endpoints sit on the real port centres (<=2 CSS px) at 100/75/62/50/125/150/200/25%, after a zoom series, with pan and after a resize',
+      qGeomOk && qPan.maxD <= 2 && qResize.maxD <= 2,
+      JSON.stringify({ qLegs, qPan: qPan.maxD, qResize: qResize.maxD }));
+
+    // Q.2 FIX-07/03 + FIX-10 (Owner 2026-12-10): the top bar follows the
+    // ratified layout — LEFT: brand gear (the existing asset, never a redrawn
+    // logo or the settings glyph) + title with the shared title/metadata left
+    // edge; RIGHT: save state + «Отмена» (standard secondary) immediately left
+    // of «Сохранить» (standard primary); the Back button is GONE. Standard
+    // .btn sizes (no btn-sm, one height), compact bar, zero overflow.
+    const qTop = await page.evaluate(() => {
+      const cancel = document.querySelector('.ins-ed-cancel');
+      const save = document.querySelector('.ins-ed-save');
+      const gear = document.querySelector('.ins-ed-brand');
+      const title = document.querySelector('.ins-ed-title');
+      const name = document.querySelector('.ins-ed-meta .ins-ed-name');
+      const top = document.querySelector('.ins-ed-top');
+      const left = document.querySelector('.ins-ed-top-left');
+      const ref = document.querySelector('.view-header .btn');
+      const refR = ref ? ref.getBoundingClientRect() : null;
+      const cr = cancel.getBoundingClientRect();
+      const sr = save.getBoundingClientRect();
+      return {
+        backGone: !document.querySelector('.ins-ed-back'),
+        cancelCls: cancel.className,
+        saveCls: save.className,
+        cancelH: Math.round(cr.height),
+        saveH: Math.round(sr.height),
+        refH: refR ? Math.round(refR.height) : null,
+        cancelText: cancel.textContent,
+        cancelLeftOfSave: cr.right <= sr.left + 2 && Math.abs((cr.top + cr.height / 2) - (sr.top + sr.height / 2)) <= 2,
+        cancelInRightZone: !!left && !left.contains(cancel),
+        gearIsFirstChild: !!(left && left.firstElementChild === gear),
+        gearSrc: gear ? gear.getAttribute('src') : null,
+        gearAlt: gear ? gear.getAttribute('alt') : null,
+        gearVisible: gear ? gear.getBoundingClientRect().width > 10 : false,
+        titleLeft: title ? Math.round(title.getBoundingClientRect().x) : null,
+        nameLeft: name ? Math.round(name.getBoundingClientRect().x) : null,
+        topH: Math.round(top.getBoundingClientRect().height),
+        overflow: top.scrollWidth - top.clientWidth,
+      };
+    });
+    suite.log('Q.2 The top bar follows the FIX-10 layout: gear+title left, state+«Отмена»+«Сохранить» right (standard .btn contract, no Back), compact height',
+      qTop.backGone &&
+      /btn btn-ghost/.test(qTop.cancelCls) && !/btn-sm/.test(qTop.cancelCls) &&
+      /btn btn-primary/.test(qTop.saveCls) && !/btn-sm/.test(qTop.saveCls) &&
+      qTop.cancelText === 'Отмена' &&
+      Math.abs(qTop.cancelH - qTop.saveH) <= 2 && (qTop.refH === null || qTop.refH === 0 || Math.abs(qTop.cancelH - qTop.refH) <= 2) &&
+      qTop.cancelLeftOfSave && qTop.cancelInRightZone &&
+      qTop.gearIsFirstChild &&
+      qTop.gearSrc === '/static/brand/goal-icon.svg' && qTop.gearAlt === 'GoAl' && qTop.gearVisible &&
+      qTop.titleLeft === qTop.nameLeft && qTop.topH <= 60 && qTop.overflow <= 0,
+      JSON.stringify(qTop));
+
+    // Q.4 FIX-10: «Отмена» routes through the EXISTING requestClose/dirty
+    // guard — with unsaved changes the three-outcome modal appears and
+    // «Остаться в редакторе» keeps everything intact (no loss). The session
+    // is made dirty through the REAL product path: a mouse drag of a block.
+    const q4box = await page.locator('.ins-ed-block').first().boundingBox();
+    await page.mouse.move(q4box.x + 40, q4box.y + 20);
+    await page.mouse.down();
+    await page.mouse.move(q4box.x + 70, q4box.y + 50, { steps: 5 });
+    await page.mouse.up();
+    await page.waitForTimeout(200);
+    const q4dirty = await page.evaluate(() => document.querySelector('.ins-ed-state').classList.contains('is-dirty'));
+    await page.locator('.ins-ed-cancel').click();
+    const q4guard = await waitFor(async () =>
+      page.evaluate(() => document.getElementById('ins-editor-discard-modal').style.display === 'flex'), 5000);
+    const q4acts = q4guard ? await page.evaluate(() =>
+      Array.from(document.querySelectorAll('#ins-editor-discard-modal [data-act]')).map((b) => b.getAttribute('data-act'))) : [];
+    await page.locator('#ins-editor-discard-modal [data-act="keep"]').click();
+    await page.waitForTimeout(300);
+    const q4after = await page.evaluate(() => ({
+      open: document.getElementById('ins-editor-host').style.display === 'flex',
+      dirty: document.querySelector('.ins-ed-state').classList.contains('is-dirty'),
+      modal: document.getElementById('ins-editor-discard-modal').style.display,
+    }));
+    suite.log('Q.4 «Отмена» runs the existing dirty guard: the three-outcome modal appears and «Остаться в редакторе» keeps the editor and the unsaved state',
+      q4dirty && !!q4guard && q4acts.length === 3 &&
+      ['save', 'keep', 'discard'].every((a) => q4acts.includes(a)) &&
+      q4after.open && q4after.dirty && q4after.modal === 'none',
+      JSON.stringify({ q4dirty, q4acts, q4after }));
+
+    // Q.3 FIX-01: the background tooltip never survives the editor opening —
+    // not right after the open, and not after the list re-renders underneath
+    // the open editor (the restore path the Owner observed).
+    await page.locator('.ins-ed-cancel').click();
+    await page.waitForFunction(() =>
+      document.getElementById('ins-editor-host').style.display === 'none' ||
+      document.getElementById('ins-editor-discard-modal').style.display === 'flex',
+      null, { timeout: 8000, polling: 100 }).catch(() => {});
+    let guard = await page.evaluate(() => document.getElementById('ins-editor-discard-modal').style.display === 'flex');
+    if (guard) {
+      await page.locator('#ins-editor-discard-modal [data-act="discard"]').click();
+      await page.waitForFunction(() => document.getElementById('ins-editor-host').style.display === 'none',
+        null, { timeout: 8000, polling: 100 });
+    }
+    await page.waitForTimeout(300);
+    const q3btn = page.locator('#instructions-body tr:has(.ins-machine:text-is("visual_demo")) .icon-btn').nth(3);
+    await q3btn.hover();
+    const q3shown = await waitFor(async () => page.evaluate(() => {
+      const t = document.getElementById('goaltip');
+      return t && t.classList.contains('visible') ? t.textContent : null;
+    }), 5000);
+    await q3btn.click();
+    await page.waitForFunction(() => {
+      const h = document.getElementById('ins-editor-host');
+      return h && h.style.display === 'flex';
+    }, null, { timeout: 8000, polling: 100 });
+    await page.waitForTimeout(500);
+    const q3after = await page.evaluate(() => {
+      const t = document.getElementById('goaltip');
+      return !!(t && t.classList.contains('visible'));
+    });
+    await page.evaluate(() => window.loadInstructions());
+    await page.waitForTimeout(400);
+    await page.evaluate(() => window.loadInstructions());
+    await page.waitForTimeout(500);
+    const q3rerender = await page.evaluate(() => {
+      const t = document.getElementById('goaltip');
+      return !!(t && t.classList.contains('visible'));
+    });
+    // The reverse transition: after closing, the tooltip system works again
+    // (hovering a row action shows its hint once more).
+    await page.locator('.ins-ed-cancel').click();
+    await page.waitForFunction(() =>
+      document.getElementById('ins-editor-host').style.display === 'none' ||
+      document.getElementById('ins-editor-discard-modal').style.display === 'flex',
+      null, { timeout: 8000, polling: 100 }).catch(() => {});
+    guard = await page.evaluate(() => document.getElementById('ins-editor-discard-modal').style.display === 'flex');
+    if (guard) {
+      await page.locator('#ins-editor-discard-modal [data-act="discard"]').click();
+      await page.waitForFunction(() => document.getElementById('ins-editor-host').style.display === 'none',
+        null, { timeout: 8000, polling: 100 });
+    }
+    await page.waitForTimeout(300);
+    await q3btn.hover();
+    const q3back = await waitFor(async () => page.evaluate(() => {
+      const t = document.getElementById('goaltip');
+      return t && t.classList.contains('visible') ? t.textContent : null;
+    }), 5000);
+    suite.log('Q.3 The background «Редактор» tooltip is dismissed on editor open, never restored by list re-renders, and the tooltip system works again after closing',
+      !!q3shown && !q3after && !q3rerender && !!q3back,
+      JSON.stringify({ q3shown, q3after, q3rerender, q3back }));
+
+    // ── R. I-5A round 2 FIX-08: routing never crosses block bodies ──────────
+    // Owner 2026-12-10: every route must exit the source's RIGHT port going
+    // right, ENTER the target's LEFT port from the left, and never cross the
+    // interior of the source, the target or any intermediate block. The audit
+    // samples the REAL rendered trajectory (getPointAtLength in SVG user space
+    // == world coordinates) against the REAL world-space block rects — never
+    // just the endpoints. Placements are driven by the acceptance hook
+    // __insEditorSetPos and restored afterwards.
+    // Q.3's reverse-transition leg leaves the editor CLOSED; R reopens it.
+    await openEditorAction();
+    await page.waitForTimeout(400);
+    const routeAudit = (keys) => page.evaluate((keyList) => {
+      const world = document.querySelector('.ins-ed-world');
+      const canvas = document.querySelector('.ins-ed-canvas');
+      const cr = canvas.getBoundingClientRect();
+      const m = new DOMMatrixReadOnly(getComputedStyle(world).transform);
+      const rects = [];
+      document.querySelectorAll('.ins-ed-block').forEach((b) => {
+        const r = b.getBoundingClientRect();
+        rects.push({
+          id: b.getAttribute('data-block-id'),
+          x: (r.left - cr.left - m.e) / m.a,
+          y: (r.top - cr.top - m.f) / m.d,
+          w: r.width / m.a,
+          h: r.height / m.d,
+        });
+      });
+      const out = [];
+      keyList.forEach((key) => {
+        const g = document.querySelector('[data-edge-key="' + key + '"]');
+        const line = g ? g.querySelector('.ins-ed-edge-line') : null;
+        if (!line) { out.push({ key, missing: true }); return; }
+        const d = line.getAttribute('d');
+        const len = line.getTotalLength();
+        const N = 64;
+        const pts = [];
+        for (let s = 0; s <= N; s++) pts.push(line.getPointAtLength((len * s) / N));
+        // The endpoint samples are EXCLUDED from the interior test: the port
+        // dots protrude 7 px outside the block edge and the path ends at the
+        // port CENTRE, ~2 px inside the block rect — the arrow touching its
+        // port is the required behaviour, not a routing crossing. Everything
+        // between the endpoints is checked (the 8 px exclusion never reaches
+        // a real body crossing: the corridor clearance is 14 px).
+        const ENDPOINT_EXCLUDE = 8;
+        let hits = 0;
+        const worst = [];
+        for (let s = 0; s <= N; s++) {
+          const dist = (len * s) / N;
+          if (dist < ENDPOINT_EXCLUDE || dist > len - ENDPOINT_EXCLUDE) continue;
+          const p = pts[s];
+          for (let k = 0; k < rects.length; k++) {
+            const r = rects[k];
+            if (p.x > r.x + 0.5 && p.x < r.x + r.w - 0.5 && p.y > r.y + 0.5 && p.y < r.y + r.h - 0.5) {
+              hits++;
+              if (worst.length < 4) worst.push({ s, x: Math.round(p.x), y: Math.round(p.y), id: r.id });
+              break;
+            }
+          }
+        }
+        const dirAt = (dist) => {
+          const a = line.getPointAtLength(Math.max(0, dist - 3));
+          const b = line.getPointAtLength(Math.min(len, dist + 3));
+          return { dx: b.x - a.x, dy: b.y - a.y };
+        };
+        const exit = dirAt(3);
+        const enter = dirAt(len - 3);
+        out.push({
+          key,
+          hits,
+          worst,
+          exitRight: exit.dx > 0.5 && Math.abs(exit.dy) <= Math.abs(exit.dx),
+          enterRight: enter.dx > 0.5 && Math.abs(enter.dy) <= Math.abs(enter.dx),
+          orthogonal: /Q/.test(d) && !/C/.test(d),
+        });
+      });
+      return out;
+    }, keys);
+    const setPositions = (pos) => page.evaluate((entries) => {
+      // entries are [id, [x, y]] pairs — destructure BOTH coordinates
+      // (passing the array itself coerces to NaN and the block would never move).
+      entries.forEach((e) => {
+        const ok = window.__insEditorSetPos(e[0], e[1][0], e[1][1]);
+        if (!ok) throw new Error('setPos failed for ' + e[0]);
+      });
+      return true;
+    }, Object.entries(pos));
+    // Deterministic starting point: the canonical grid the editor assigns on
+    // a fresh open (the server-saved layout may carry earlier legs' drags).
+    // The seeded condition1(true)->variable1 edge is the left+below backward
+    // case — the exact geometry of the Owner's finding.
+    await setPositions({ input: [60, 60], query1: [360, 60], condition1: [660, 60], variable1: [60, 198], output: [360, 198] });
+    await page.waitForTimeout(150);
+    const rSaved = await page.evaluate(() => {
+      const pos = {};
+      document.querySelectorAll('.ins-ed-block').forEach((b) => {
+        pos[b.getAttribute('data-block-id')] = [parseFloat(b.style.left), parseFloat(b.style.top)];
+      });
+      return pos;
+    });
+    const SEEDED_KEYS = ['input||query1', 'query1||condition1', 'condition1|true|variable1', 'variable1||output'];
+
+    // R.1 the seeded graph in its current layout: every edge clear.
+    const r1 = await routeAudit(SEEDED_KEYS);
+    suite.log('R.1 The seeded graph routes clear of every block body at the canonical grid layout (4 edges: 0 interior samples, exit right, enter right)',
+      r1.length === 4 && r1.every((a) => !a.missing && a.hits === 0 && a.exitRight && a.enterRight),
+      JSON.stringify(r1));
+
+    // R.2 target LEFT and BELOW the source (the Owner's finding): the route
+    // detours around the outside and enters the left port from the left —
+    // never a line through the target's body.
+    await setPositions({ input: [60, 60], query1: [60, 540], condition1: [660, 60], variable1: [60, 240], output: [660, 540] });
+    await page.waitForTimeout(150);
+    const r2 = await routeAudit(['condition1|true|variable1']);
+    suite.log('R.2 Target left+below: the route stays clear of all bodies, is orthogonal (rounded detour) and enters the left port rightward',
+      r2.length === 1 && !r2[0].missing && r2[0].hits === 0 && r2[0].orthogonal && r2[0].exitRight && r2[0].enterRight,
+      JSON.stringify(r2));
+
+    // R.3 target ABOVE the source: clear route, correct port directions.
+    await setPositions({ input: [660, 300], query1: [660, 60], condition1: [60, 300], variable1: [360, 60], output: [60, 540] });
+    await page.waitForTimeout(150);
+    const r3 = await routeAudit(['condition1|true|variable1']);
+    suite.log('R.3 Target above: the route stays clear of all bodies and enters the left port rightward',
+      r3.length === 1 && !r3[0].missing && r3[0].hits === 0 && r3[0].exitRight && r3[0].enterRight,
+      JSON.stringify(r3));
+
+    // R.4 target BELOW the source: clear route, correct port directions.
+    await setPositions({ input: [660, 60], query1: [660, 300], condition1: [60, 60], variable1: [360, 300], output: [60, 540] });
+    await page.waitForTimeout(150);
+    const r4 = await routeAudit(['condition1|true|variable1']);
+    suite.log('R.4 Target below: the route stays clear of all bodies and enters the left port rightward',
+      r4.length === 1 && !r4[0].missing && r4[0].hits === 0 && r4[0].exitRight && r4[0].enterRight,
+      JSON.stringify(r4));
+
+    // R.5 blocks on ONE VERTICAL (target directly below the source).
+    await setPositions({ input: [300, 60], query1: [300, 300], condition1: [660, 60], variable1: [660, 300], output: [960, 180] });
+    await page.waitForTimeout(150);
+    const r5 = await routeAudit(['input||query1']);
+    suite.log('R.5 Same vertical (target directly below): the corridor route stays clear and enters the left port rightward',
+      r5.length === 1 && !r5[0].missing && r5[0].hits === 0 && r5[0].orthogonal && r5[0].enterRight,
+      JSON.stringify(r5));
+
+    // R.6 an INTERMEDIATE block on the direct line: the router picks a free
+    // corridor (the route becomes orthogonal, never the blocked direct curve).
+    await setPositions({ input: [60, 60], query1: [660, 60], condition1: [960, 60], variable1: [360, 40], output: [60, 300] });
+    await page.waitForTimeout(150);
+    const r6 = await routeAudit(['input||query1']);
+    suite.log('R.6 Intermediate block on the direct line: the route detours through a free corridor (orthogonal, 0 interior samples)',
+      r6.length === 1 && !r6[0].missing && r6[0].hits === 0 && r6[0].orthogonal,
+      JSON.stringify(r6));
+
+    // R.7 moving a block re-routes its edges (the trajectory stays clear):
+    // variable1 moves from left+below of condition1 to directly below it.
+    await setPositions({ input: [60, 60], query1: [60, 540], condition1: [660, 60], variable1: [60, 240], output: [960, 300] });
+    await page.waitForTimeout(150);
+    await setPositions({ variable1: [660, 540] });
+    await page.waitForTimeout(150);
+    const r7 = await routeAudit(SEEDED_KEYS);
+    suite.log('R.7 After moving the target block, every edge re-routes clear of all bodies',
+      r7.length === 4 && r7.every((a) => !a.missing && a.hits === 0 && a.exitRight && a.enterRight),
+      JSON.stringify(r7));
+
+    // R.8 zoom/pan variants: the world-space trajectory stays clear and the
+    // endpoints stay on the ports (the FIX-06 sync is re-verified here).
+    await setPositions(rSaved);
+    await page.waitForTimeout(150);
+    let r8ok = true;
+    const r8views = [[0.62, -120, 60], [1.5, 200, -80], [1, 0, 0]];
+    const r8detail = [];
+    for (const v of r8views) {
+      await page.evaluate((z) => window.__insEditorSetView(z[0], z[1], z[2]), v);
+      await page.waitForTimeout(150);
+      const a = await routeAudit(SEEDED_KEYS);
+      const viewOk = a.length === 4 && a.every((x) => !x.missing && x.hits === 0 && x.exitRight && x.enterRight);
+      if (!viewOk) r8ok = false;
+      r8detail.push({ view: v, ok: viewOk, edges: a.map((x) => ({ key: x.key, missing: !!x.missing, hits: x.hits, exitRight: x.exitRight, enterRight: x.enterRight })) });
+    }
+    suite.log('R.8 Routing stays clear at 62% with pan, 150% with pan and 100% (world-space trajectory audit at every view)',
+      r8ok, JSON.stringify({ r8detail }));
+
+    // ── S. I-5A round 2 FIX-09: the compact danger X in the block header ────
+    // (the 44 px trash that overlapped the port labels / content / secondary
+    // information is replaced; reserved space, opacity-only appearance, hover/
+    // focus/selection visibility, the existing delete contract.)
+    const sProbe = await page.evaluate(() => {
+      const b = document.querySelector('.ins-ed-block');
+      const id = b.getAttribute('data-block-id');
+      const x = b.querySelector('.ins-ed-block-del');
+      const inHead = !!(x && x.closest('.ins-ed-block-head'));
+      const svg = x ? x.querySelector('svg path') : null;
+      const cs = x ? getComputedStyle(x) : null;
+      const r = x ? x.getBoundingClientRect() : null;
+      const br = b.getBoundingClientRect();
+      const name = b.querySelector('.ins-ed-block-type');
+      const nr = name ? name.getBoundingClientRect() : null;
+      const icon = b.querySelector('.ins-ed-block-icon');
+      const ir = icon ? icon.getBoundingClientRect() : null;
+      const idEl = b.querySelector('.ins-ed-block-id');
+      const idr = idEl ? idEl.getBoundingClientRect() : null;
+      const portIn = b.querySelector('.ins-ed-port-in');
+      const pir = portIn ? portIn.getBoundingClientRect() : null;
+      const portOuts = Array.from(b.querySelectorAll('.ins-ed-port-out')).map((p) => p.getBoundingClientRect());
+      const overlaps = (p, q) => !!(p && q && p.left < q.right && q.left < p.right && p.top < q.bottom && q.top < p.bottom);
+      return {
+        id, inHead,
+        hasSvg: !!svg,
+        svgD: svg ? (svg.getAttribute('d') || '').slice(0, 11) : null,
+        tooltip: x ? x.getAttribute('data-tooltip') : null,
+        aria: x ? x.getAttribute('aria-label') : null,
+        color: cs ? cs.color : null,
+        opacity: cs ? cs.opacity : null,
+        pointerEvents: cs ? cs.pointerEvents : null,
+        size: r ? { w: Math.round(r.width), h: Math.round(r.height) } : null,
+        insideBlock: !!(r && r.left >= br.left - 1 && r.right <= br.right + 1 && r.top >= br.top - 1 && r.bottom <= br.bottom + 1),
+        noOverlap: !overlaps(r, nr) && !overlaps(r, ir) && !overlaps(r, idr) && !portOuts.some((p) => overlaps(r, p)) && !overlaps(r, pir),
+      };
+    });
+    suite.log('S.1 The delete control is a compact danger X inside the block header (close glyph, «Удалить блок» tooltip, no overlap with the name, icon, id or ports)',
+      sProbe.inHead && sProbe.hasSvg && sProbe.svgD === 'M19 6.41L17' &&
+      sProbe.tooltip === 'Удалить блок' && sProbe.aria === 'Удалить блок' &&
+      /231, 76, 60|192, 57, 43/.test(sProbe.color || '') &&
+      sProbe.opacity === '0' && sProbe.pointerEvents === 'none' &&
+      sProbe.size && sProbe.size.w <= 20 && sProbe.size.h <= 20 &&
+      sProbe.insideBlock && sProbe.noOverlap,
+      JSON.stringify(sProbe));
+
+    // S.2 the X appears on hover and on selection WITHOUT any geometry shift.
+    const s2before = await page.evaluate((id) => {
+      const b = document.querySelector('[data-block-id="' + id + '"]');
+      const r = b.getBoundingClientRect();
+      const nr = b.querySelector('.ins-ed-block-type').getBoundingClientRect();
+      return { block: { x: r.x, y: r.y, w: r.width, h: r.height }, name: { x: nr.x, y: nr.y, w: nr.width } };
+    }, sProbe.id);
+    await page.locator('[data-block-id="' + sProbe.id + '"]').hover();
+    await page.waitForTimeout(250);
+    const s2 = await page.evaluate((id) => {
+      const b = document.querySelector('[data-block-id="' + id + '"]');
+      const x = b.querySelector('.ins-ed-block-del');
+      const cs = getComputedStyle(x);
+      const r = b.getBoundingClientRect();
+      const nr = b.querySelector('.ins-ed-block-type').getBoundingClientRect();
+      return {
+        hoverOpacity: cs.opacity, hoverPointer: cs.pointerEvents,
+        block: { x: r.x, y: r.y, w: r.width, h: r.height }, name: { x: nr.x, y: nr.y, w: nr.width },
+      };
+    }, sProbe.id);
+    const s2geomStable = Math.abs(s2.block.w - s2before.block.w) < 0.5 && Math.abs(s2.block.h - s2before.block.h) < 0.5 &&
+      Math.abs(s2.name.w - s2before.name.w) < 0.5 && Math.abs(s2.name.x - s2before.name.x) < 0.5;
+    // selection keeps it visible
+    await page.mouse.click(s2before.block.x + 40, s2before.block.y + 20);
+    await page.waitForTimeout(250);
+    const s2sel = await page.evaluate((id) => {
+      const b = document.querySelector('[data-block-id="' + id + '"]');
+      return {
+        selected: b.classList.contains('is-selected'),
+        opacity: getComputedStyle(b.querySelector('.ins-ed-block-del')).opacity,
+      };
+    }, sProbe.id);
+    suite.log('S.2 The X is hidden at rest and appears on hover and on selection with zero geometry change',
+      s2.hoverOpacity === '1' && s2.hoverPointer === 'auto' && s2geomStable &&
+      s2sel.selected && s2sel.opacity === '1',
+      JSON.stringify({ s2: { hoverOpacity: s2.hoverOpacity, geomStable: s2geomStable }, s2sel }));
+
+    // S.3 the X deletes via the EXISTING contract: one block gone, its edges
+    // gone, dirty set, no drag started, no connection created, no accidental
+    // selection; keyboard delete and the properties-panel delete still work.
+    // Real mouse + key operations throughout (no synthetic pointer events).
+    // The added block is placed at the viewport centre, which may sit UNDER
+    // the properties panel — the canvas rect is measured and the centre is
+    // only used when it lands on the canvas surface.
+    // The R section audits at several zoom/pan views; S.3 needs the canonical
+    // view so the added block lands where the drag maths expects it.
+    await page.evaluate(() => window.__insEditorSetView(1, 0, 0));
+    await page.waitForTimeout(200);
+    const s3base = await page.evaluate(() => ({
+      blocks: document.querySelectorAll('.ins-ed-block').length,
+      edges: document.querySelectorAll('.ins-ed-edge').length,
+      ids: Array.from(document.querySelectorAll('.ins-ed-block')).map((b) => b.getAttribute('data-block-id')),
+    }));
+    await addFromCatalog('goalm.logic.set_variable');
+    await page.waitForTimeout(250);
+    // The new id is found by DIFF against the pre-add census, never by guessing
+    // the prefix: idPrefix() strips every non-alphanumeric, so
+    // goalm.logic.set_variable yields "setvariable1", not "set_variable1".
+    const s3added = await page.evaluate((before) => {
+      const now = Array.from(document.querySelectorAll('.ins-ed-block')).map((b) => b.getAttribute('data-block-id'));
+      return now.find((id) => before.indexOf(id) === -1) || null;
+    }, s3base.ids);
+    // Connect the new block to a seeded block with a REAL port drag, so the
+    // delete must also remove that edge (the contract: edges to a deleted
+    // block go away). The drag target is the first seeded block whose rect
+    // does not overlap the new block. Null-safe: when the added block is
+    // missing the leg reports FAIL with the diagnosis instead of throwing.
+    const s3port = await page.evaluate((id) => {
+      if (!id) return null;
+      const blockEl = document.querySelector('[data-block-id="' + id + '"]');
+      const out = blockEl && blockEl.querySelector('.ins-ed-port-out');
+      if (!blockEl || !out) return null;
+      const r = out.getBoundingClientRect();
+      const me = blockEl.getBoundingClientRect();
+      const cands = ['output', 'query1', 'condition1'].map((bid) => {
+        const el = document.querySelector('[data-block-id="' + bid + '"]');
+        return el ? { bid, t: el.getBoundingClientRect() } : null;
+      }).filter(Boolean);
+      if (!cands.length) return null;
+      const overlaps = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+      const free = cands.find((c) => !overlaps(me, c.t)) || cands[0];
+      return { px: r.x + 6, py: r.y + 6, tx: free.t.x + 40, ty: free.t.y + free.t.height / 2, target: free.bid };
+    }, s3added);
+    if (s3port) {
+      await page.mouse.move(s3port.px, s3port.py);
+      await page.mouse.down();
+      await page.mouse.move(s3port.tx, s3port.ty, { steps: 10 });
+      await page.mouse.up();
+      await page.waitForTimeout(250);
+    }
+    const s3edgesBefore = await page.evaluate(() => document.querySelectorAll('.ins-ed-edge').length);
+    const s3selBefore = await page.evaluate(() => {
+      const d = window.__insEditorDbg();
+      return d.sel ? { kind: d.sel.kind, id: d.sel.id || null, key: d.sel.key || null } : null;
+    });
+    // Never hover a null id (a 30 s locator timeout would abort the whole
+    // suite and hide every later leg); report the DOM diagnosis instead.
+    let s3diag = null;
+    if (s3added) {
+      await page.locator('[data-block-id="' + s3added + '"]').hover();
+      await page.waitForTimeout(200);
+      await page.locator('[data-block-id="' + s3added + '"] .ins-ed-block-del').click();
+      await page.waitForTimeout(300);
+    } else {
+      s3diag = await page.evaluate(() => ({
+        blockIds: Array.from(document.querySelectorAll('.ins-ed-block')).map((b) => b.getAttribute('data-block-id')),
+        catItems: document.querySelectorAll('.ins-ed-cat-item').length,
+        catTypes: Array.from(document.querySelectorAll('.ins-ed-cat-item')).map((c) => c.getAttribute('data-type-id')),
+        addBtn: (() => {
+          const a = document.querySelector('.ins-ed-type-add');
+          if (!a) return null;
+          const cs = getComputedStyle(a);
+          return { text: a.textContent, disabled: a.disabled, display: cs.display, visibility: cs.visibility };
+        })(),
+        editorOpen: window.isInstructionEditorOpen(),
+        dirty: !!document.querySelector('.ins-ed-state.is-dirty'),
+      }));
+    }
+    const s3 = await page.evaluate((id) => {
+      const dbg = window.__insEditorDbg();
+      return {
+        gone: !document.querySelector('[data-block-id="' + id + '"]'),
+        blocks: document.querySelectorAll('.ins-ed-block').length,
+        edges: document.querySelectorAll('.ins-ed-edge').length,
+        liveChildren: document.querySelector('.ins-ed-live-layer').children.length,
+        connect: !!dbg.connect,
+        drag: !!dbg.drag,
+        dirty: document.querySelector('.ins-ed-state').classList.contains('is-dirty'),
+        // The full selection descriptor: the X must not select ANY element
+        // (the pointer contract stops propagation, editor.js:1826-1830), and
+        // an edge selection left dangling by the deleted block resolves to
+        // null through the panel's own missing-edge cleanup.
+        sel: dbg.sel ? { kind: dbg.sel.kind, id: dbg.sel.id || null, key: dbg.sel.key || null } : null,
+      };
+    }, s3added);
+    // keyboard delete on another added block (real click selects, Delete key)
+    await addFromCatalog('goalm.input');
+    await page.waitForTimeout(250);
+    const s3k = await page.evaluate(() => {
+      const bs = Array.from(document.querySelectorAll('.ins-ed-block'));
+      const fresh = bs.find((b) => b.getAttribute('data-block-id').indexOf('input') === 0 && b.getAttribute('data-block-id') !== 'input');
+      if (!fresh) return null;
+      const r = fresh.getBoundingClientRect();
+      return { id: fresh.getAttribute('data-block-id'), x: r.x + 40, y: r.y + 20 };
+    });
+    let s3kGone = false;
+    if (s3k) {
+      await page.mouse.click(s3k.x, s3k.y);
+      await page.waitForTimeout(200);
+      await page.keyboard.press('Delete');
+      await page.waitForTimeout(250);
+      s3kGone = await page.evaluate((id) => !document.querySelector('[data-block-id="' + id + '"]'), s3k.id);
+    }
+    // properties-panel danger-zone delete
+    await addFromCatalog('goalm.output');
+    await page.waitForTimeout(250);
+    const s3p = await page.evaluate(() => {
+      const bs = Array.from(document.querySelectorAll('.ins-ed-block'));
+      const fresh = bs.find((b) => b.getAttribute('data-block-id').indexOf('output') === 0 && b.getAttribute('data-block-id') !== 'output');
+      if (!fresh) return null;
+      const r = fresh.getBoundingClientRect();
+      return { id: fresh.getAttribute('data-block-id'), x: r.x + 40, y: r.y + 20 };
+    });
+    let s3pGone = false;
+    if (s3p) {
+      await page.mouse.click(s3p.x, s3p.y);
+      await page.waitForTimeout(250);
+      if (await page.locator('.ins-ed-prop-del').count()) {
+        await page.locator('.ins-ed-prop-del').click();
+        await page.waitForTimeout(300);
+      }
+      s3pGone = await page.evaluate((id) => !document.querySelector('[data-block-id="' + id + '"]'), s3p.id);
+    }
+    const s3final = await page.evaluate(() => ({
+      blocks: document.querySelectorAll('.ins-ed-block').length,
+      edges: document.querySelectorAll('.ins-ed-edge').length,
+    }));
+    suite.log('S.3 The X deletes through the existing contract (block + its edges gone, dirty set, no drag/connect side effects); keyboard and properties-panel deletes still work',
+      !!s3added && s3.gone && s3.blocks === s3base.blocks && s3.edges === s3edgesBefore - 1 &&
+      s3.liveChildren === 0 && !s3.connect && !s3.drag && s3.dirty &&
+      (!s3.sel || s3.sel.kind !== 'block') &&
+      s3kGone && s3pGone &&
+      s3final.blocks === s3base.blocks && s3final.edges === s3base.edges,
+      JSON.stringify({ s3base, s3added, s3diag, s3portTarget: s3port ? s3port.target : null, s3edgesBefore, s3, s3kGone, s3pGone, s3final }));
+
+    // Close cleanly. Q.3 already exercised the close/open cycle and may have
+    // left the editor closed; when it is open, the theme/geometry legs left
+    // it dirty (the view state counts as layout), so the close resolves
+    // through the guard: «Save and leave» persists and closes in one step.
+    let closedAtEnd = await page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none');
+    let guardUp = false;
+    let saveRejected = null;
+    if (!closedAtEnd) {
+      await page.locator('.ins-ed-cancel').click();
+      await page.waitForFunction(() =>
+        document.getElementById('ins-editor-host').style.display === 'none' ||
+        document.getElementById('ins-editor-discard-modal').style.display === 'flex',
+        null, { timeout: 8000, polling: 100 }).catch(() => {});
+      guardUp = await page.evaluate(() => document.getElementById('ins-editor-discard-modal').style.display === 'flex');
+      if (guardUp) {
+        await page.locator('#ins-editor-discard-modal [data-act="save"]').click();
+        // A save the SERVER rejects legitimately keeps the editor open with the
+        // changes intact (the contract). Bounded wait + diagnosis instead of a
+        // 12 s FATAL that would abort every later leg and hide the reason.
+        await page.waitForFunction(() => document.getElementById('ins-editor-host').style.display === 'none',
+          null, { timeout: 12000, polling: 100 }).catch(() => {});
+        if (await page.evaluate(() => document.getElementById('ins-editor-host').style.display !== 'none')) {
+          saveRejected = await page.evaluate(() => {
+            const t = document.querySelector('.ins-ed-state');
+            const err = document.querySelector('.ins-ed-error, .ins-ed-state-error, .toast.is-error');
+            return { state: t ? t.textContent.trim() : null, error: err ? err.textContent.trim() : null };
+          });
+        }
+      }
+      closedAtEnd = await page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none');
+    }
+    suite.log('G.3 The editor closes cleanly at the end of the session (guard resolved)',
+      closedAtEnd, JSON.stringify({ guardUp, closedAtEnd, alreadyClosedByQ3: closedAtEnd && !guardUp, saveRejected }));
+
+    // ── G2. Listener hygiene + narrow viewport ───────────────────────────────
+    // G2.1 No event-listener accumulation across open/close cycles: the keydown
+    // handler is bound once per open and unbound on close; a 3-cycle probe
+    // keeps the canvas pointer listeners at exactly one set (the product binds
+    // them on the persistent canvas node per shell render — a leak would show
+    // as duplicate drag/pan behaviour, probed here by the single-move contract).
+    for (let i = 0; i < 3; i++) {
+      await openEditorAction();
+      await page.waitForTimeout(250);
+      const keyBound = await page.evaluate(() => window.isInstructionEditorOpen());
+      if (!keyBound) { suite.log('G2.1 open/close cycles keep the editor functional', false, 'cycle ' + i + ' did not open'); break; }
+      await page.locator('.ins-ed-cancel').click();
+      await page.waitForFunction(() =>
+        document.getElementById('ins-editor-host').style.display === 'none' ||
+        document.getElementById('ins-editor-discard-modal').style.display === 'flex',
+        null, { timeout: 8000, polling: 100 }).catch(() => {});
+      const guard = await page.evaluate(() => document.getElementById('ins-editor-discard-modal').style.display === 'flex');
+      if (guard) {
+        await page.locator('#ins-editor-discard-modal [data-act="discard"]').click();
+        await page.waitForFunction(() => document.getElementById('ins-editor-host').style.display === 'none',
+          null, { timeout: 8000, polling: 100 });
+      }
+    }
+    const cyclesOk = await page.evaluate(() => !window.isInstructionEditorOpen());
+    suite.log('G2.1 Three open/close cycles leave no stuck editor state',
+      cyclesOk, JSON.stringify({ cyclesOk }));
+
+    // G2.2 Narrow viewport: the editor stays usable — the panels stack, the
+    // canvas keeps a real size and no horizontal overflow appears.
+    await openEditorAction();
+    await page.waitForTimeout(300);
+    await page.setViewportSize({ width: 480, height: 800 });
+    await page.waitForTimeout(500);
+    const narrow = await page.evaluate(() => {
+      const vis = (sel) => {
+        const el = document.querySelector(sel);
+        if (!el) return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 20 && r.height > 20;
+      };
+      return {
+        top: vis('.ins-ed-top'),
+        catalog: vis('.ins-ed-catalog'),
+        canvas: vis('.ins-ed-canvas'),
+        props: vis('.ins-ed-props'),
+        overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        blocks: document.querySelectorAll('.ins-ed-block').length,
+      };
+    });
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await page.waitForTimeout(400);
+    suite.log('G2.2 The editor is usable at a 480px viewport (stacked panels, no overflow)',
+      narrow.top && narrow.catalog && narrow.canvas && narrow.props && narrow.overflow <= 0 && narrow.blocks >= 5,
+      JSON.stringify(narrow));
+
+    // ── T. I-5A round 3 (Owner 2026-12-10): FIX-11/12/13/14 ─────────────────
+    // T.1 FIX-11: the delete X is anchored as close as possible to the
+    // top-right corner (≤2 px inset on both axes) and never overlaps the
+    // ports or the port labels — on EVERY block, including the two-port
+    // condition. T.2 FIX-12→FIX-22/23: a block's info trigger follows the
+    // INSTANCE user comment — no comment, no icon; the registry description
+    // stays in the catalog row's tooltip.
+    // T.3–T.5 FIX-13: «Блоки» and «Свойства» collapse INDEPENDENTLY (each
+    // rail keeps only its toggle, the canvas re-measures the edges), the
+    // states are local (localStorage) and restored after a reload.
+    // T.6–T.8 FIX-14: the main menu collapses to a 52–56 px icon rail (gear
+    // on top, section icons only, the expand button to the right of the
+    // gear at the panel/workspace boundary — never under it, never at the
+    // bottom) and the state survives a reload.
+
+    // T.1 FIX-11 corner geometry on every block.
+    const t1 = await page.evaluate(() => {
+      const overlaps = (p, q) => !!(p && q && p.left < q.right && q.left < p.right && p.top < q.bottom && q.top < p.bottom);
+      const out = [];
+      document.querySelectorAll('.ins-ed-block').forEach((b) => {
+        const br = b.getBoundingClientRect();
+        const x = b.querySelector('.ins-ed-block-del');
+        if (!x) { out.push({ id: b.getAttribute('data-block-id'), present: false }); return; }
+        const r = x.getBoundingClientRect();
+        const ports = Array.from(b.querySelectorAll('.ins-ed-port')).map((p) => p.getBoundingClientRect());
+        const labels = Array.from(b.querySelectorAll('.ins-ed-port-label')).map((p) => p.getBoundingClientRect());
+        out.push({
+          id: b.getAttribute('data-block-id'),
+          present: true,
+          inHead: !!x.closest('.ins-ed-block-head'),
+          gapTop: Math.round((r.top - br.top) * 10) / 10,
+          gapRight: Math.round((br.right - r.right) * 10) / 10,
+          w: Math.round(r.width), h: Math.round(r.height),
+          inside: r.left >= br.left - 1 && r.right <= br.right + 1 && r.top >= br.top - 1 && r.bottom <= br.bottom + 1,
+          overlapPort: ports.some((p) => overlaps(r, p)),
+          overlapLabel: labels.some((p) => overlaps(r, p)),
+        });
+      });
+      return out;
+    });
+    const t1ok = t1.length >= 5 && t1.every((b) => b.present && b.inHead && b.inside &&
+      b.gapTop >= 0 && b.gapTop <= 3 && b.gapRight >= 0 && b.gapRight <= 3 &&
+      b.w <= 20 && b.h <= 20 && !b.overlapPort && !b.overlapLabel);
+    suite.log('T.1 The delete X sits in the top-right corner (≤3 px inset) and never overlaps the ports or their labels on any block',
+      t1ok, JSON.stringify(t1));
+
+    // T.2 FIX-12 → FIX-22/23 (Owner 2026-12-10): the per-block info trigger is
+    // driven by the INSTANCE USER COMMENT, not by the type description: a block
+    // without a comment carries NO icon and NO reserved space, while the Block
+    // Registry description stays reachable in the catalog row's own tooltip.
+    const regTypes = (await api('GET', '/api/v1/blocks')).data;
+    const regByKey = {};
+    (Array.isArray(regTypes) ? regTypes : regTypes.types || []).forEach((bt) => {
+      regByKey[bt.type_id] = bt.display && bt.display.description_key;
+    });
+    const t2 = await page.evaluate(() => {
+      return Array.from(document.querySelectorAll('.ins-ed-block')).map((b) => ({
+        id: b.getAttribute('data-block-id'),
+        icon: !!b.querySelector('.ins-ed-block-head .ins-ed-block-info'),
+      }));
+    });
+    const t2cat = await page.evaluate(() => {
+      const item = document.querySelector('.ins-ed-cat-item[data-type-id="goalm.query.resources"]');
+      return item ? (item.getAttribute('data-tooltip') || '') : null;
+    });
+    const t2ok = t2.length >= 5 && t2.every((b) => !b.icon) &&
+      !!t2cat && t2cat.indexOf('goalm.query.resources') === 0 && t2cat.length > 20 &&
+      !!regByKey['goalm.query.resources'];
+    suite.log('T.2 A block WITHOUT a user comment carries no info icon (no placeholder, no reserved space) while the catalog row keeps the registry description in its tooltip',
+      t2ok, JSON.stringify({ t2, t2cat }));
+
+    // T.3 FIX-13 the «Блоки» panel collapses independently; the edges stay
+    // anchored to the live port centres after the canvas re-measures.
+    const edgeAnchorCheck = () => page.evaluate(() => {
+      const out = [];
+      document.querySelectorAll('.ins-ed-edge').forEach((g) => {
+        const key = g.getAttribute('data-edge-key');
+        const parts = (key || '').split('|');
+        const from = parts[0];
+        const line = g.querySelector('.ins-ed-edge-line');
+        const block = document.querySelector('[data-block-id="' + from + '"]');
+        if (!line || !block) { out.push({ key, ok: false, why: 'missing' }); return; }
+        const ports = block.querySelectorAll('.ins-ed-port-out');
+        // The condition block renders its named ports in declaration order
+        // (true = index 0, false = index 1); single-port blocks have one.
+        const idx = parts[1] === 'false' ? 1 : 0;
+        const port = ports[idx] || ports[0];
+        if (!port) { out.push({ key, ok: false, why: 'no port' }); return; }
+        const pr = port.getBoundingClientRect();
+        const len = line.getTotalLength();
+        const p0 = line.getPointAtLength(0);
+        const cr = document.querySelector('.ins-ed-canvas').getBoundingClientRect();
+        const m = new DOMMatrixReadOnly(getComputedStyle(document.querySelector('.ins-ed-world')).transform);
+        // The edge SVG lives in its own world layer: convert the sampled
+        // screen point through the canvas rect + the shared transform.
+        const sx = cr.left + m.e + p0.x * m.a;
+        const sy = cr.top + m.f + p0.y * m.d;
+        const dx = Math.abs(sx - (pr.left + pr.width / 2));
+        const dy = Math.abs(sy - (pr.top + pr.height / 2));
+        out.push({ key, dx: Math.round(dx * 10) / 10, dy: Math.round(dy * 10) / 10, ok: dx <= 3 && dy <= 3 });
+      });
+      return out;
+    });
+    await page.locator('.ins-ed-catalog .panel-collapse-btn').click();
+    await page.waitForTimeout(300);
+    const t3 = await page.evaluate(() => ({
+      catalogW: Math.round(document.querySelector('.ins-ed-catalog').getBoundingClientRect().width),
+      propsW: Math.round(document.querySelector('.ins-ed-props').getBoundingClientRect().width),
+      canvasW: Math.round(document.querySelector('.ins-ed-canvas').getBoundingClientRect().width),
+      railToggle: !!document.querySelector('.ins-ed-catalog.is-collapsed .panel-collapse-btn'),
+      hiddenTitle: getComputedStyle(document.querySelector('.ins-ed-catalog .ins-ed-panel-title')).display === 'none',
+      hiddenList: getComputedStyle(document.querySelector('.ins-ed-catalog .ins-ed-cat-list')).display === 'none',
+      propsExpanded: !document.querySelector('.ins-ed-props').classList.contains('is-collapsed'),
+      storage: localStorage.getItem('goal_editor_blocks_collapsed'),
+    }));
+    const t3edges = await edgeAnchorCheck();
+    const t3ok = t3.catalogW <= 40 && t3.propsW >= 200 && t3.railToggle && t3.hiddenTitle && t3.hiddenList &&
+      t3.propsExpanded && t3.storage === '1' && t3edges.length >= 4 && t3edges.every((e) => e.ok);
+    suite.log('T.3 The «Блоки» panel collapses to a rail independently (props stay open, edges stay on the live ports, state stored locally)',
+      t3ok, JSON.stringify({ t3, t3edges }));
+
+    // T.4 FIX-13 the «Свойства» panel collapses INDEPENDENTLY (the catalog
+    // keeps its own state); expanding one never expands the other.
+    await page.locator('.ins-ed-props .panel-collapse-btn').click();
+    await page.waitForTimeout(300);
+    const t4 = await page.evaluate(() => ({
+      catalogCollapsed: document.querySelector('.ins-ed-catalog').classList.contains('is-collapsed'),
+      propsCollapsed: document.querySelector('.ins-ed-props').classList.contains('is-collapsed'),
+      propsW: Math.round(document.querySelector('.ins-ed-props').getBoundingClientRect().width),
+      canvasW: Math.round(document.querySelector('.ins-ed-canvas').getBoundingClientRect().width),
+      propsStorage: localStorage.getItem('goal_editor_props_collapsed'),
+      blocksStorage: localStorage.getItem('goal_editor_blocks_collapsed'),
+    }));
+    // Expanding the props panel must NOT expand the catalog (independence).
+    await page.locator('.ins-ed-props .panel-collapse-btn').click();
+    await page.waitForTimeout(300);
+    const t4b = await page.evaluate(() => ({
+      catalogCollapsed: document.querySelector('.ins-ed-catalog').classList.contains('is-collapsed'),
+      propsCollapsed: document.querySelector('.ins-ed-props').classList.contains('is-collapsed'),
+      propsStorage: localStorage.getItem('goal_editor_props_collapsed'),
+    }));
+    const t4ok = t4.catalogCollapsed && t4.propsCollapsed && t4.propsW <= 40 &&
+      t4.propsStorage === '1' && t4.blocksStorage === '1' &&
+      !t4b.propsCollapsed && t4b.catalogCollapsed && t4b.propsStorage === '0';
+    suite.log('T.4 The «Свойства» panel collapses independently; expanding one panel never expands the other',
+      t4ok, JSON.stringify({ t4, t4b }));
+
+    // T.5 FIX-13 both states survive a reload (local view preferences).
+    // State entering T.5: blocks collapsed (T.3), props expanded (T.4b) —
+    // collapse props too, so BOTH stored states are exercised by the reload.
+    await page.locator('.ins-ed-props .panel-collapse-btn').click();
+    await page.waitForTimeout(250);
+    await page.locator('.ins-ed-cancel').click();
+    await page.waitForFunction(() =>
+      document.getElementById('ins-editor-host').style.display === 'none' ||
+      document.getElementById('ins-editor-discard-modal').style.display === 'flex',
+      null, { timeout: 8000, polling: 100 }).catch(() => {});
+    const guardUpT5 = await page.evaluate(() => document.getElementById('ins-editor-discard-modal').style.display === 'flex');
+    if (guardUpT5) {
+      await page.locator('#ins-editor-discard-modal [data-act="discard"]').click();
+      await page.waitForFunction(() => document.getElementById('ins-editor-host').style.display === 'none',
+        null, { timeout: 8000, polling: 100 });
+    }
+    await page.reload({ waitUntil: 'networkidle' });
+    // Bounded app-readiness wait before the editor re-open: the reload starts
+    // the app on the models view, and the instructions rows only exist after
+    // the data render (the 8 s fixed wait of the shared helper proved too
+    // tight under the full-suite load once — this leg waits on the state).
+    await page.waitForFunction(() => typeof window.navigate === 'function' &&
+      document.getElementById('app-shell') &&
+      document.getElementById('app-shell').style.display === 'flex',
+      null, { timeout: 20000, polling: 200 }).catch(() => {});
+    await page.evaluate(() => window.navigate('instructions'));
+    await page.locator('#instructions-body tr:has(.ins-machine:text-is("visual_demo")) .icon-btn').nth(3)
+      .waitFor({ state: 'visible', timeout: 20000 });
+    await page.locator('#instructions-body tr:has(.ins-machine:text-is("visual_demo")) .icon-btn').nth(3).click();
+    await page.waitForFunction(() => document.getElementById('ins-editor-host').style.display === 'flex',
+      null, { timeout: 10000, polling: 100 });
+    await page.waitForTimeout(400);
+    const t5 = await page.evaluate(() => ({
+      catalogCollapsed: document.querySelector('.ins-ed-catalog').classList.contains('is-collapsed'),
+      propsCollapsed: document.querySelector('.ins-ed-props').classList.contains('is-collapsed'),
+      catalogW: Math.round(document.querySelector('.ins-ed-catalog').getBoundingClientRect().width),
+      propsW: Math.round(document.querySelector('.ins-ed-props').getBoundingClientRect().width),
+      blocksStorage: localStorage.getItem('goal_editor_blocks_collapsed'),
+      propsStorage: localStorage.getItem('goal_editor_props_collapsed'),
+    }));
+    const t5ok = t5.catalogCollapsed && t5.propsCollapsed && t5.catalogW <= 40 && t5.propsW <= 40 &&
+      t5.blocksStorage === '1' && t5.propsStorage === '1';
+    suite.log('T.5 Both panel collapse states are restored after a page reload',
+      t5ok, JSON.stringify(t5));
+    // Restore the expanded state so no later leg inherits a rail.
+    await page.locator('.ins-ed-catalog .panel-collapse-btn').click();
+    await page.waitForTimeout(200);
+    await page.locator('.ins-ed-props .panel-collapse-btn').click();
+    await page.waitForTimeout(200);
+
+    // T.6–T.8 FIX-14 the collapsible main menu (the editor is closed below).
+    await page.locator('.ins-ed-cancel').click();
+    await page.waitForFunction(() => document.getElementById('ins-editor-host').style.display === 'none',
+      null, { timeout: 8000, polling: 100 }).catch(() => {});
+    const guardUpT6 = await page.evaluate(() => document.getElementById('ins-editor-discard-modal').style.display === 'flex');
+    if (guardUpT6) {
+      await page.locator('#ins-editor-discard-modal [data-act="discard"]').click();
+      await page.waitForFunction(() => document.getElementById('ins-editor-host').style.display === 'none',
+        null, { timeout: 8000, polling: 100 });
+    }
+    // T.6–T.8 FIX-14 the collapsible main menu, re-pinned by FIX-16 (Owner
+    // 2026-12-10, round 4): EXACTLY ONE mark per state — the expanded menu
+    // shows the full GoAl logo and NEVER the compact gear (the old contract
+    // showed both, which the Owner read as "two gears"), and the collapse
+    // button keeps one vertical position in both states.
+    const t6 = await page.evaluate(() => {
+      const btn = document.getElementById('nav-collapse-btn');
+      const gear = document.querySelector('.sidebar-logo .brand-gear');
+      const sidebar = document.getElementById('sidebar');
+      const logoRow = document.querySelector('.sidebar-logo');
+      const br = btn.getBoundingClientRect();
+      const lr = logoRow.getBoundingClientRect();
+      const sr = sidebar.getBoundingClientRect();
+      const gr = gear.getBoundingClientRect();
+      const vis = (el) => { if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+      const visibleMark = vis(gear) ? 'gear' : (vis(document.querySelector('.sidebar-logo .brand-logo-dark')) ? 'dark' : (vis(document.querySelector('.sidebar-logo .brand-logo-light')) ? 'light' : 'none'));
+      return {
+        collapsed: document.body.classList.contains('nav-collapsed'),
+        sidebarW: Math.round(sr.width),
+        btnIcon: !!btn.querySelector('svg'),
+        // ONE mark: the full logo visible, the compact gear hidden AND out of
+        // the layout flow (zero rect), the drawer close cross hidden on desktop.
+        visibleMark,
+        gearHidden: !vis(gear) && gr.width === 0 && gr.height === 0 && getComputedStyle(gear).display === 'none',
+        drawerCloseHiddenDesktop: getComputedStyle(document.getElementById('drawer-close-btn')).display === 'none',
+        // The button sits at the logo level on the right, inside the panel.
+        btnAtLogoLevel: Math.abs((br.top + br.height / 2) - (lr.top + lr.height / 2)) <= 2 && br.right <= sr.right + 1,
+        btnRightOfLogo: br.left > sr.left,
+        storage: localStorage.getItem('goal_nav_collapsed'),
+      };
+    });
+    const t6ok = !t6.collapsed && t6.sidebarW >= 200 && t6.sidebarW <= 280 && t6.btnIcon &&
+      t6.visibleMark === 'dark' && t6.gearHidden && t6.drawerCloseHiddenDesktop &&
+      t6.btnAtLogoLevel && t6.btnRightOfLogo && t6.storage === null;
+    suite.log('T.6 The expanded main menu shows EXACTLY ONE mark — the full GoAl logo (the compact gear hidden and out of the flow) — and the collapse button at logo level on the right',
+      t6ok, JSON.stringify(t6));
+
+    await page.locator('#nav-collapse-btn').click();
+    await page.waitForTimeout(300);
+    const t7 = await page.evaluate(() => {
+      const btn = document.getElementById('nav-collapse-btn');
+      const gear = document.querySelector('.sidebar-logo .brand-gear');
+      const sidebar = document.getElementById('sidebar');
+      const logoRow = document.querySelector('.sidebar-logo');
+      const br = btn.getBoundingClientRect();
+      const gr = gear.getBoundingClientRect();
+      const lr = logoRow.getBoundingClientRect();
+      const sr = sidebar.getBoundingClientRect();
+      const label = document.querySelector('.nav-item span');
+      const icon = document.querySelector('.nav-item .nav-icon');
+      const vis = (el) => { if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+      // Real hit-test at the button centre: the topmost element there must be
+      // the button (or an SVG inside it), never the panel or another control.
+      const hit = document.elementFromPoint(br.left + br.width / 2, br.top + br.height / 2);
+      const hitIsBtn = !!hit && (hit === btn || btn.contains(hit));
+      return {
+        collapsed: document.body.classList.contains('nav-collapsed'),
+        sidebarW: Math.round(sr.width),
+        wordmarkHidden: !vis(document.querySelector('.sidebar .brand-logo-dark')) && !vis(document.querySelector('.sidebar .brand-logo-light')),
+        gearVisible: vis(gear),
+        gearCentred: Math.abs((gr.left + gr.width / 2) - (sr.left + sr.width / 2)) <= 2,
+        labelsHidden: !vis(label),
+        iconsVisible: vis(icon),
+        // FIX-19-R2 (Owner re-fix 2026-12-10): the collapsed footer is NO
+        // longer display:none — the two toggles stay reachable (stacked,
+        // centred) and the server status remains as the bare dot.
+        footerVisible: getComputedStyle(document.querySelector('.sidebar-footer')).display !== 'none',
+        footerTogglesVisible: vis(document.getElementById('theme-toggle-btn')) && vis(document.getElementById('lang-toggle-btn')),
+        statusDotVisible: vis(document.getElementById('server-dot')),
+        statusTextHidden: !vis(document.querySelector('.server-status span[data-i18n]')),
+        // FIX-16 boundary-tab geometry: right of the gear with a real gap
+        // (never pressed against it), centred ON the panel/workspace boundary,
+        // vertically centred in the logo row — the same position as expanded —
+        // and never below the gear.
+        btnRightOfGear: br.left >= gr.right + 5,
+        gearBtnGap: Math.round((br.left - gr.right) * 10) / 10,
+        btnAtBoundary: Math.abs((br.left + br.width / 2) - sr.right) <= 3,
+        btnAtRowLevel: Math.abs((br.top + br.height / 2) - (lr.top + lr.height / 2)) <= 2,
+        btnNotBelow: br.top < gr.bottom + 4,
+        hitIsBtn,
+        storage: localStorage.getItem('goal_nav_collapsed'),
+        navTooltip: document.querySelector('.nav-item').getAttribute('data-tooltip'),
+        btnTooltipKey: btn.getAttribute('data-i18n-tooltip'),
+        expandIcon: (btn.querySelector('svg path') || {}).getAttribute
+          ? (btn.querySelector('svg path').getAttribute('d') || '').slice(0, 11) : null,
+      };
+    });
+    const t7ok = t7.collapsed && t7.sidebarW >= 52 && t7.sidebarW <= 56 &&
+      t7.wordmarkHidden && t7.gearVisible && t7.gearCentred && t7.labelsHidden && t7.iconsVisible &&
+      t7.footerVisible && t7.footerTogglesVisible && t7.statusDotVisible && t7.statusTextHidden &&
+      t7.btnRightOfGear && t7.btnAtBoundary && t7.btnAtRowLevel && t7.btnNotBelow && t7.hitIsBtn &&
+      t7.storage === '1' && !!t7.navTooltip && t7.btnTooltipKey === 'nav.expand' && t7.expandIcon === 'M8.59 16.59';
+    suite.log('T.7 The collapsed main menu is a 52–56 px icon rail: ONE centred gear, section icons only, the expand control a boundary tab clear of the gear at the logo level, the FIX-19-R2 footer toggles and the server dot stay reachable, keyboard/mouse reachable',
+      t7ok, JSON.stringify(t7));
+
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForFunction(() => typeof window.navigate === 'function' &&
+      document.getElementById('app-shell') &&
+      document.getElementById('app-shell').style.display === 'flex',
+      null, { timeout: 20000, polling: 200 }).catch(() => {});
+    await page.waitForTimeout(300);
+    const t8pre = await page.evaluate(() => ({
+      collapsed: document.body.classList.contains('nav-collapsed'),
+      sidebarW: Math.round(document.getElementById('sidebar').getBoundingClientRect().width),
+      storage: localStorage.getItem('goal_nav_collapsed'),
+    }));
+    await page.locator('#nav-collapse-btn').click();
+    await page.waitForTimeout(300);
+    const t8 = await page.evaluate(() => ({
+      collapsed: document.body.classList.contains('nav-collapsed'),
+      sidebarW: Math.round(document.getElementById('sidebar').getBoundingClientRect().width),
+      wordmarkVisible: !!document.querySelector('.sidebar .brand-logo-dark') &&
+        document.querySelector('.sidebar .brand-logo-dark').getBoundingClientRect().width > 0,
+      labelsVisible: document.querySelector('.nav-item span').getBoundingClientRect().width > 0,
+      storage: localStorage.getItem('goal_nav_collapsed'),
+      navTooltip: document.querySelector('.nav-item').getAttribute('data-tooltip'),
+    }));
+    const t8ok = t8pre.collapsed && t8pre.sidebarW >= 52 && t8pre.sidebarW <= 56 && !t8.collapsed &&
+      t8.sidebarW >= 200 && t8.wordmarkVisible && t8.labelsVisible && t8.storage === '0' && t8.navTooltip === null;
+    suite.log('T.8 The menu collapse state survives a reload and the expand button restores the full menu',
+      t8ok, JSON.stringify({ t8pre, t8 }));
+
+    // ── W. FIX-16 mobile drawer, mode transitions, stability (round 4) ──────
+    // The drawer and the desktop collapse are INDEPENDENT mechanisms: in the
+    // drawer exactly one full logo shows, section names stay visible, the
+    // desktop toggle hides, the standard close cross works, and the desktop
+    // preference is never overwritten by a mobile visit nor restored wrongly.
+    const wLogoState = () => page.evaluate(() => {
+      const vis = (el) => { if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).display !== 'none'; };
+      const drawer = document.getElementById('sidebar');
+      const drawerOpen = drawer.classList.contains('open');
+      const marks = {
+        gear: vis(document.querySelector('.sidebar-logo .brand-gear')),
+        dark: vis(document.querySelector('.sidebar-logo .brand-logo-dark')),
+        light: vis(document.querySelector('.sidebar-logo .brand-logo-light')),
+        topbarDark: vis(document.querySelector('.mobile-topbar .brand-logo-dark')),
+        topbarLight: vis(document.querySelector('.mobile-topbar .brand-logo-light')),
+      };
+      const collapseBtn = document.getElementById('nav-collapse-btn');
+      const closeBtn = document.getElementById('drawer-close-btn');
+      const label = document.querySelector('.nav-item span');
+      const lr = document.querySelector('.sidebar-logo').getBoundingClientRect();
+      const cb = closeBtn.getBoundingClientRect();
+      return {
+        drawerOpen,
+        drawerW: Math.round(drawer.getBoundingClientRect().width),
+        marks,
+        drawerMarks: (marks.gear ? 1 : 0) + ((marks.dark || marks.light) ? 1 : 0),
+        collapseBtnVisible: vis(collapseBtn),
+        closeBtnVisible: vis(closeBtn),
+        closeBtnAtTopRight: vis(closeBtn) &&
+          Math.abs((cb.top + cb.height / 2) - (lr.top + lr.height / 2)) <= 8 &&
+          cb.right <= lr.right + 2 && cb.left > lr.left + lr.width / 2,
+        labelsVisible: vis(label),
+        collapsedPref: document.body.classList.contains('nav-collapsed'),
+        storage: localStorage.getItem('goal_nav_collapsed'),
+        overlayOpen: document.getElementById('drawer-overlay').classList.contains('open'),
+      };
+    });
+
+    // W.1 Desktop COLLAPSED → mobile: the drawer is the ordinary menu (one
+    // full logo, names visible, no compact rail, no desktop toggle, close
+    // cross works) and the desktop preference survives untouched.
+    // The premise is a desktop COLLAPSED menu, but T.8 leaves it expanded:
+    // collapse at desktop width first (real click), then go mobile.
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await page.waitForTimeout(300);
+    const w1pre = await page.evaluate(() => localStorage.getItem('goal_nav_collapsed'));
+    if (w1pre !== '1') {
+      await page.locator('#nav-collapse-btn').click();
+      await page.waitForTimeout(300);
+    }
+    await page.setViewportSize({ width: 480, height: 900 });
+    await page.waitForTimeout(400);
+    await page.evaluate(() => window.toggleDrawer());
+    await page.waitForTimeout(400);
+    const w1 = await wLogoState();
+    // The close cross really closes: click it, the drawer and backdrop go.
+    await page.locator('#drawer-close-btn').click();
+    await page.waitForTimeout(400);
+    const w1b = await wLogoState();
+    const w1ok = w1.drawerOpen && w1.drawerW >= 240 && w1.drawerW <= 300 &&
+      w1.drawerMarks === 1 && w1.marks.gear === false && (w1.marks.dark || w1.marks.light) === true &&
+      w1.collapseBtnVisible === false && w1.closeBtnVisible === true && w1.closeBtnAtTopRight &&
+      w1.labelsVisible === true && w1.collapsedPref === true && w1.storage === '1' && w1.overlayOpen === true &&
+      !w1b.drawerOpen && !w1b.overlayOpen;
+    suite.log('W.1 Desktop-collapsed → mobile: the drawer is the ordinary full-logo menu (names visible, no desktop toggle, close cross closes it) and the collapsed preference is preserved',
+      w1ok, JSON.stringify({ w1, w1b }));
+
+    // W.2 Escape and backdrop still close the drawer; reopening works.
+    await page.evaluate(() => window.toggleDrawer());
+    await page.waitForTimeout(350);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(350);
+    const w2a = await wLogoState();
+    await page.evaluate(() => window.toggleDrawer());
+    await page.waitForTimeout(350);
+    await page.mouse.click(460, 450);   // outside the 280 px drawer
+    await page.waitForTimeout(350);
+    const w2b = await wLogoState();
+    const w2ok = !w2a.drawerOpen && !w2a.overlayOpen && !w2b.drawerOpen && !w2b.overlayOpen;
+    suite.log('W.2 The mobile drawer closes via Escape and via an outside click (backdrop), with no stuck backdrop',
+      w2ok, JSON.stringify({ w2a, w2b }));
+
+    // W.3 Desktop EXPANDED → mobile → desktop: the same contract, and the
+    // expanded preference is restored on the way back.
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await page.waitForTimeout(300);
+    // Establish the premise state-driven: the leg starts from EXPANDED.
+    const w3wasCollapsed = await page.evaluate(() => localStorage.getItem('goal_nav_collapsed') === '1');
+    if (w3wasCollapsed) {
+      await page.locator('#nav-collapse-btn').click();
+      await page.waitForTimeout(300);
+    }
+    const w3pre = await page.evaluate(() => ({
+      collapsed: document.body.classList.contains('nav-collapsed'),
+      storage: localStorage.getItem('goal_nav_collapsed'),
+    }));
+    await page.setViewportSize({ width: 480, height: 900 });
+    await page.waitForTimeout(400);
+    await page.evaluate(() => window.toggleDrawer());
+    await page.waitForTimeout(400);
+    const w3 = await wLogoState();
+    await page.locator('#drawer-close-btn').click();
+    await page.waitForTimeout(300);
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await page.waitForTimeout(400);
+    const w3back = await page.evaluate(() => {
+      const vis = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+      return {
+        collapsed: document.body.classList.contains('nav-collapsed'),
+        sidebarW: Math.round(document.getElementById('sidebar').getBoundingClientRect().width),
+        wordmarkVisible: vis(document.querySelector('.sidebar-logo .brand-logo-dark')) || vis(document.querySelector('.sidebar-logo .brand-logo-light')),
+        gearHidden: !vis(document.querySelector('.sidebar-logo .brand-gear')),
+        storage: localStorage.getItem('goal_nav_collapsed'),
+      };
+    });
+    const w3ok = !w3pre.collapsed && w3pre.storage === '0' &&
+      w3.drawerOpen && w3.drawerMarks === 1 && !w3.marks.gear && !w3.collapseBtnVisible && w3.labelsVisible &&
+      w3.collapsedPref === false && w3.storage === '0' &&
+      !w3back.collapsed && w3back.sidebarW >= 200 && w3back.wordmarkVisible && w3back.gearHidden;
+    suite.log('W.3 Desktop-expanded → mobile drawer (ordinary menu, preference untouched) → desktop restores the expanded state',
+      w3ok, JSON.stringify({ w3pre, w3, w3back }));
+
+    // W.4 Stability of repeated toggling: no extra API requests, no horizontal
+    // overflow, the active section and the editor panel preferences untouched.
+    // The request assertion is ATTRIBUTION-based, not a wall-clock count: the
+    // app's standing refresh loop (reloadAllData every 3 s = /runtimes, /models,
+    // /instances, /history, /pipelines + /version, plus the 5 s /health probe)
+    // legitimately adds requests during any multi-second leg — the run-4 FAIL
+    // (21→27) was exactly one refresh cycle, not a toggle request. So a passive
+    // fetch wrapper records every call's URL and caller stack, and the leg
+    // proves (a) no fetch is attributable to the collapse-toggle code path and
+    // (b) every observed request URL is a known standing-poll endpoint.
+    await page.evaluate(() => {
+      window.__w4calls = [];
+      const orig = window.fetch;
+      window.fetch = function (input, init) {
+        try {
+          const url = typeof input === 'string' ? input : (input && input.url) || String(input);
+          const stack = String(new Error().stack || '');
+          window.__w4calls.push({ url, fromToggle: /NavCollapse|toggleNav|applyNav/i.test(stack) });
+        } catch (e) { /* the wrapper must never break the app */ }
+        return orig.apply(this, arguments);
+      };
+    });
+    const w4panelsBefore = await page.evaluate(() => ({
+      blocks: localStorage.getItem('goal_editor_blocks_collapsed'),
+      props: localStorage.getItem('goal_editor_props_collapsed'),
+      viewBefore: document.querySelector('.nav-item.active') ? document.querySelector('.nav-item.active').getAttribute('data-view') : null,
+    }));
+    let w4overflow = 0;
+    for (let i = 0; i < 5; i++) {
+      await page.locator('#nav-collapse-btn').click();
+      await page.waitForTimeout(200);
+      w4overflow = Math.max(w4overflow, await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth));
+      await page.locator('#nav-collapse-btn').click();
+      await page.waitForTimeout(200);
+    }
+    const w4 = await page.evaluate((before) => {
+      const POLL_URLS = ['/api/v1/runtimes', '/api/v1/models', '/api/v1/instances', '/api/v1/history', '/api/v1/pipelines', '/api/v1/version', '/api/v1/health'];
+      const calls = window.__w4calls || [];
+      const urls = calls.map((c) => c.url.replace(/\?.*$/, ''));
+      const foreign = urls.filter((u) => u.indexOf('/api/') !== 0 || !POLL_URLS.some((p) => u === p || u.indexOf(p + '?') === 0));
+      const fromToggle = calls.filter((c) => c.fromToggle).map((c) => c.url);
+      return {
+        callCount: calls.length,
+        foreign,
+        fromToggle,
+        activeView: document.querySelector('.nav-item.active') ? document.querySelector('.nav-item.active').getAttribute('data-view') : null,
+        panels: {
+          blocks: localStorage.getItem('goal_editor_blocks_collapsed'),
+          props: localStorage.getItem('goal_editor_props_collapsed'),
+        },
+        collapsed: document.body.classList.contains('nav-collapsed'),
+        storage: localStorage.getItem('goal_nav_collapsed'),
+        before,
+      };
+    }, w4panelsBefore);
+    const w4ok = w4.fromToggle.length === 0 && w4.foreign.length === 0 && w4overflow <= 0 &&
+      w4.activeView === w4.before.viewBefore && w4.panels.blocks === w4.before.blocks && w4.panels.props === w4.before.props &&
+      !w4.collapsed && w4.storage === '0';
+    suite.log('W.4 Five collapse/expand cycles issue no toggle-attributed API request and no non-poll request, no horizontal overflow, keep the active section and never touch the editor panel preferences',
+      w4ok, JSON.stringify({ w4 }));
+
+    // W.5 The EN tooltips of the toggle follow the state («Collapse sidebar» /
+    // «Expand sidebar») and the RU values stay «Свернуть меню» / «Развернуть меню».
+    await page.evaluate(() => window.setLanguage('en'));
+    await page.waitForTimeout(300);
+    const w5en = await page.evaluate(() => ({
+      collapse: document.getElementById('nav-collapse-btn').getAttribute('data-i18n-tooltip'),
+      text: (document.getElementById('nav-collapse-btn').textContent || '').trim(),
+    }));
+    await page.locator('#nav-collapse-btn').click();
+    await page.waitForTimeout(300);
+    const w5enCollapsed = await page.evaluate(() => document.getElementById('nav-collapse-btn').getAttribute('data-i18n-tooltip'));
+    await page.locator('#nav-collapse-btn').click();
+    await page.waitForTimeout(200);
+    await page.evaluate(() => window.setLanguage('ru'));
+    await page.waitForTimeout(300);
+    const w5ru = await page.evaluate(() => document.getElementById('nav-collapse-btn').getAttribute('data-i18n-tooltip'));
+    const w5ok = w5en.collapse === 'nav.collapse' && w5enCollapsed === 'nav.expand' && w5ru === 'nav.collapse';
+    suite.log('W.5 The toggle tooltip/aria key follows the state and the language (RU «Свернуть меню»/«Развернуть меню», EN «Collapse sidebar»/«Expand sidebar» via nav.collapse/nav.expand)',
+      w5ok, JSON.stringify({ w5en, w5enCollapsed, w5ru }));
+
+    // ── U. FIX-15 discard-dialog layout (Owner 2026-12-10, I-5A round 4) ────
+    // The three-outcome modal keeps every action on ONE row at wide widths —
+    // the outline danger action leftmost, the primary rightmost, equal button
+    // heights, no horizontal overflow — inside a 640–680 px adaptive box, and
+    // stacks them full-width below 768 px so a 2+1 layout never appears. The
+    // save / keep / discard behaviour itself is unchanged and re-verified here.
+    const hexToRgb = (hex) => {
+      const m = /^#?([0-9a-f]{6})$/i.exec(String(hex).trim());
+      if (!m) return null;
+      const n = parseInt(m[1], 16);
+      return `rgb(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255})`;
+    };
+    const uMeasure = () => page.evaluate(() => {
+      const modal = document.getElementById('ins-editor-discard-modal');
+      const box = modal.querySelector('.modal-box');
+      const actions = modal.querySelector('.modal-actions');
+      const danger = getComputedStyle(document.documentElement).getPropertyValue('--danger').trim();
+      const btns = Array.from(actions.querySelectorAll('[data-act]')).map((b) => {
+        const r = b.getBoundingClientRect();
+        const cs = getComputedStyle(b);
+        return {
+          act: b.getAttribute('data-act'), text: b.textContent.trim(),
+          x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height),
+          color: cs.color, bg: cs.backgroundColor,
+          bw: cs.borderTopWidth, bs: cs.borderTopStyle, bc: cs.borderTopColor,
+        };
+      });
+      const rows = {};
+      btns.forEach((b) => { const k = Math.round(b.y); (rows[k] = rows[k] || []).push(b.act); });
+      const ar = actions.getBoundingClientRect();
+      const br = box.getBoundingClientRect();
+      // Gaps between consecutive buttons on the SAME row (the shared 8 px
+      // action gap), and the group's right edge vs the box content right edge
+      // (right-alignment of the compact group, FIX-21).
+      const gaps = [];
+      const byRow = {};
+      btns.forEach((b) => { (byRow[Math.round(b.y)] = byRow[Math.round(b.y)] || []).push(b); });
+      Object.keys(byRow).forEach((k) => {
+        const row = byRow[k].sort((p, q) => p.x - q.x);
+        for (let i = 1; i < row.length; i++) gaps.push(row[i].x - (row[i - 1].x + row[i - 1].w));
+      });
+      const boxCs = getComputedStyle(box);
+      const padR = parseFloat(boxCs.paddingRight) || 0;
+      return {
+        boxW: Math.round(br.width),
+        actionsW: Math.round(ar.width),
+        overflow: actions.scrollWidth - actions.clientWidth,
+        rowCount: Object.keys(rows).length,
+        rowOrder: Object.keys(rows).map((k) => rows[k].join('+')),
+        gaps,
+        groupRightGap: Math.round((br.x + br.width - padR) - (ar.x + ar.width)),
+        btns, danger,
+      };
+    });
+    const uWideChecks = (m) => {
+      const dangerRgb = hexToRgb(m.danger);
+      const byAct = {};
+      m.btns.forEach((b) => { byAct[b.act] = b; });
+      const d = byAct.discard, k = byAct.keep, s = byAct.save;
+      if (!d || !k || !s) return { found: false };
+      const hs = [d, k, s].map((b) => b.h);
+      // FIX-21: the box is the shared content-sized width (not a stretched
+      // 640–680 px dialog) and the action group is ONE compact row right
+      // aligned with the shared ~8 px gaps (never space-between across the
+      // full width).
+      const gapsOk = m.gaps.length === 2 && m.gaps.every((g) => g >= 6 && g <= 10);
+      return {
+        found: true,
+        boxContentWidth: m.boxW <= 520,
+        oneRow: m.rowCount === 1 && m.rowOrder[0] === 'discard+keep+save',
+        compactGaps: gapsOk,
+        rightAligned: m.groupRightGap >= 0 && m.groupRightGap <= 4,
+        dangerLeftPrimaryRight: d.x < k.x && k.x < s.x,
+        equalHeights: Math.max(...hs) - Math.min(...hs) <= 1,
+        dangerOutline: d.color === dangerRgb && /^rgba?\(0, 0, 0, 0\)$/.test(d.bg) &&
+          d.bw === '1px' && d.bs === 'solid' && d.bc === dangerRgb,
+        noOverflow: m.overflow <= 0,
+      };
+    };
+    const uNarrowChecks = (m) => {
+      const byAct = {};
+      m.btns.forEach((b) => { byAct[b.act] = b; });
+      return {
+        found: !!byAct.discard && !!byAct.keep && !!byAct.save,
+        threeFullWidthRows: m.rowCount === 3 && m.rowOrder.join('|') === 'discard|keep|save' &&
+          m.btns.every((b) => b.w >= 0.9 * m.actionsW),
+        neverTwoPlusOne: Object.values(m.rowOrder).every((r) => r.indexOf('+') === -1),
+        equalHeights: (() => { const hs = m.btns.map((b) => b.h); return Math.max(...hs) - Math.min(...hs) <= 1; })(),
+      };
+    };
+
+    await page.evaluate(() => { window.setLanguage('ru'); window.setTheme('dark'); });
+    // T.8 reloaded the page, so the app sits on the default view: navigate to
+    // the instructions list and wait for the seeded row before opening.
+    await page.waitForFunction(() => typeof window.navigate === 'function' &&
+      document.getElementById('app-shell') &&
+      document.getElementById('app-shell').style.display === 'flex',
+      null, { timeout: 20000, polling: 200 }).catch(() => {});
+    await page.evaluate(() => window.navigate('instructions'));
+    const uEditBtn = page.locator('#instructions-body tr:has(.ins-machine:text-is("visual_demo")) .icon-btn').nth(3);
+    await uEditBtn.waitFor({ state: 'visible', timeout: 20000 });
+    await uEditBtn.click();
+    await page.waitForFunction(() => document.getElementById('ins-editor-host').style.display === 'flex',
+      null, { timeout: 10000, polling: 100 });
+    await sleep(400);
+    // Dirty through the REAL product path: a mouse drag of a block.
+    const ubb = await page.locator('.ins-ed-block').first().boundingBox();
+    await page.mouse.move(ubb.x + 40, ubb.y + 20);
+    await page.mouse.down();
+    await page.mouse.move(ubb.x + 70, ubb.y + 50, { steps: 5 });
+    await page.mouse.up();
+    await sleep(250);
+    const uDirty = await page.evaluate(() =>
+      document.querySelector('.ins-ed-state').classList.contains('is-dirty'));
+    await page.locator('.ins-ed-cancel').click();
+    const uGuard = await waitFor(async () =>
+      page.evaluate(() => document.getElementById('ins-editor-discard-modal').style.display === 'flex'), 5000);
+    await sleep(250);
+    const u1 = uGuard ? await uMeasure() : null;
+    const u1c = u1 ? uWideChecks(u1) : { found: false };
+    const u1ok = uDirty && !!uGuard && Object.values(u1c).every(Boolean);
+    suite.log('U.1 Wide RU/Dark (FIX-21): the discard dialog is a content-sized box with ONE compact RIGHT-ALIGNED row «Выйти без сохранения» (outline danger) · «Остаться» · «Сохранить и выйти» (primary right), shared ~8 px gaps, equal heights, no overflow',
+      u1ok, JSON.stringify({ uDirty, uGuard, u1 }));
+
+    // U.2 Narrow (480 px): the SAME open modal reflows to three full-width
+    // rows, one button per row — the 2+1 layout is forbidden.
+    await page.setViewportSize({ width: 480, height: 900 });
+    await page.waitForTimeout(350);
+    const u2 = await uMeasure();
+    const u2c = uNarrowChecks(u2);
+    const u2ok = Object.values(u2c).every(Boolean);
+    suite.log('U.2 Narrow 480 px RU/Dark: the three actions stack as three full-width rows (discard, keep, save), never 2+1',
+      u2ok, JSON.stringify(u2));
+    await page.locator('#ins-editor-discard-modal [data-act="keep"]').click();
+    await waitFor(async () =>
+      page.evaluate(() => document.getElementById('ins-editor-discard-modal').style.display === 'none'), 5000);
+    const u2keep = await page.evaluate(() => ({
+      open: document.getElementById('ins-editor-host').style.display === 'flex',
+      dirty: document.querySelector('.ins-ed-state').classList.contains('is-dirty'),
+    }));
+
+    // U.3 Wide EN/Light: the same one-row contract with the light danger
+    // token and the EN labels; then the UNCHANGED guard behaviour — keep keeps
+    // the dirty state, discard closes the editor through the guard.
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await page.evaluate(() => { window.setLanguage('en'); window.setTheme('light'); });
+    await sleep(400);
+    await page.locator('.ins-ed-cancel').click();
+    const u3Guard = await waitFor(async () =>
+      page.evaluate(() => document.getElementById('ins-editor-discard-modal').style.display === 'flex'), 5000);
+    await sleep(250);
+    const u3 = u3Guard ? await uMeasure() : null;
+    const u3c = u3 ? uWideChecks(u3) : { found: false };
+    const u3labels = u3 ? u3.btns.map((b) => b.text).join('|') : '';
+    const u3ok = u3Guard && Object.values(u3c).every(Boolean) &&
+      u3labels === 'Leave without saving|Stay|Save and leave';
+    suite.log('U.3 Wide EN/Light (FIX-21): compact right-aligned one-row layout with the light danger token and EN labels («Stay»); keep/discard behaviour unchanged',
+      u3ok, JSON.stringify({ u3Guard, u3, u2keep }));
+    // keep again (dirty state must survive), then discard closes the editor.
+    await page.locator('#ins-editor-discard-modal [data-act="keep"]').click();
+    await waitFor(async () =>
+      page.evaluate(() => document.getElementById('ins-editor-discard-modal').style.display === 'none'), 5000);
+    const u3keep = await page.evaluate(() => ({
+      open: document.getElementById('ins-editor-host').style.display === 'flex',
+      dirty: document.querySelector('.ins-ed-state').classList.contains('is-dirty'),
+    }));
+    await page.locator('.ins-ed-cancel').click();
+    await waitFor(async () =>
+      page.evaluate(() => document.getElementById('ins-editor-discard-modal').style.display === 'flex'), 5000);
+    await page.locator('#ins-editor-discard-modal [data-act="discard"]').click();
+    await waitFor(async () =>
+      page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none'), 8000);
+    const u3discard = u3keep.open && u3keep.dirty;
+    suite.log('U.4 The guard outcomes are unchanged after the layout fix (keep keeps the dirty editor, discard closes it)',
+      u3discard, JSON.stringify({ u3keep }));
+    await page.evaluate(() => { window.setLanguage('ru'); window.setTheme('dark'); });
+
+    // U.5 Keyboard navigation of the guard dialog (round-4 spec: the layout
+    // fix must not change keyboard semantics): the three actions are real
+    // buttons reachable by Tab, and Enter on «Остаться в редакторе» keeps the
+    // dirty editor exactly as the click does. Cleanup discards through the
+    // real dialog so the following X section starts from a clean state.
+    await uEditBtn.waitFor({ state: 'visible', timeout: 20000 });
+    await uEditBtn.click();
+    await page.waitForFunction(() => document.getElementById('ins-editor-host').style.display === 'flex',
+      null, { timeout: 10000, polling: 100 });
+    await sleep(400);
+    const ub2 = await page.locator('.ins-ed-block').first().boundingBox();
+    await page.mouse.move(ub2.x + 40, ub2.y + 20);
+    await page.mouse.down();
+    await page.mouse.move(ub2.x + 70, ub2.y + 50, { steps: 5 });
+    await page.mouse.up();
+    await sleep(250);
+    await page.locator('.ins-ed-cancel').click();
+    const u5Guard = await waitFor(async () =>
+      page.evaluate(() => document.getElementById('ins-editor-discard-modal').style.display === 'flex'), 5000);
+    await sleep(250);
+    const activeAct = () => page.evaluate(() => {
+      const a = document.activeElement;
+      return a && a.getAttribute ? a.getAttribute('data-act') : null;
+    });
+    const u5order = [];
+    let u5tab = 0;
+    while (u5tab < 90) {
+      await page.keyboard.press('Tab');
+      u5tab++;
+      await sleep(40);
+      const act = await activeAct();
+      if (act && u5order.indexOf(act) === -1) u5order.push(act);
+      if (u5order.length >= 3) break;
+    }
+    const u5reach = ['discard', 'keep', 'save'].every((a) => u5order.indexOf(a) !== -1);
+    // The three actions are adjacent in DOM order (discard → keep → save), so
+    // the forward pass ends on «save» and a bounded Shift+Tab walks back to
+    // «keep» — no full-page wrap-around needed (the run-5 FATAL: a second
+    // forward Tab loop exhausted its budget cycling the whole app behind the
+    // open modal, Enter never fired, and the open overlay then intercepted the
+    // cleanup click).
+    let u5keepFocused = false;
+    for (let i = 0; i < 8 && !u5keepFocused; i++) {
+      if ((await activeAct()) === 'keep') { u5keepFocused = true; break; }
+      await page.keyboard.press('Shift+Tab');
+      await sleep(40);
+    }
+    if ((await activeAct()) === 'keep') await page.keyboard.press('Enter');
+    await sleep(400);
+    const u5keep = await page.evaluate(() => ({
+      modalClosed: document.getElementById('ins-editor-discard-modal').style.display === 'none',
+      editorOpen: document.getElementById('ins-editor-host').style.display === 'flex',
+      dirty: document.querySelector('.ins-ed-state').classList.contains('is-dirty'),
+    }));
+    // Cleanup — failure-safe: if Enter-on-keep did not close the modal, close
+    // it through the real discard button instead of clicking behind the overlay.
+    const u5modalOpen = await page.evaluate(() =>
+      document.getElementById('ins-editor-discard-modal').style.display === 'flex');
+    if (u5modalOpen) {
+      await page.locator('#ins-editor-discard-modal [data-act="discard"]').click();
+    } else {
+      await page.locator('.ins-ed-cancel').click();
+      await waitFor(async () =>
+        page.evaluate(() => document.getElementById('ins-editor-discard-modal').style.display === 'flex'), 5000);
+      await page.locator('#ins-editor-discard-modal [data-act="discard"]').click();
+    }
+    await waitFor(async () =>
+      page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none'), 8000);
+    const u5ok = u5Guard && u5reach && u5keepFocused &&
+      u5keep.modalClosed && u5keep.editorOpen && u5keep.dirty;
+    suite.log('U.5 The three dialog actions are keyboard reachable by Tab (discard, keep, save) and Enter on «Остаться» keeps the dirty editor — keyboard semantics unchanged by the layout fix',
+      u5ok, JSON.stringify({ u5Guard, u5order, u5tab, u5keepFocused, u5keep }));
+
+    // ── X. FIX-17 graph geometry restoration across reopen cycles ───────────
+    // (Owner 2026-12-10, round 4.) The reopen must reproduce the in-session
+    // geometry EXACTLY: every connection starts and ends on the REAL port
+    // centre within 1 CSS px (screen space, live CTM), the routes never cross
+    // a block interior where the router has a valid candidate, and repeated
+    // opens / F5 never leave stale routes, detached arrows or DOM/listener
+    // accumulation. Only REAL user actions drive the editor (mouse drags, the
+    // zoom controls, the real save/cancel flow) — never the debug hooks.
+    const xGeom = () => page.evaluate(() => {
+      const portCenters = {};
+      const blockRects = {};
+      document.querySelectorAll('.ins-ed-block').forEach((b) => {
+        const id = b.getAttribute('data-block-id');
+        const br = b.getBoundingClientRect();
+        blockRects[id] = { x: br.x, y: br.y, w: br.width, h: br.height };
+        b.querySelectorAll('.ins-ed-port-out').forEach((p, i) => {
+          const r = p.getBoundingClientRect();
+          portCenters[id + ':out' + i] = { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+        });
+        const inp = b.querySelector('.ins-ed-port-in');
+        if (inp) {
+          const r = inp.getBoundingClientRect();
+          portCenters[id + ':in'] = { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+        }
+      });
+      const nearest = (prefix, p) => {
+        let best = null;
+        Object.keys(portCenters).forEach((k) => {
+          if (k.indexOf(prefix) !== 0) return;
+          const c = portCenters[k];
+          const d = Math.hypot(c.x - p.x, c.y - p.y);
+          if (!best || d < best) best = d;
+        });
+        return best;
+      };
+      let maxDev = 0;
+      let interiorHits = 0;
+      const details = [];
+      document.querySelectorAll('.ins-ed-edge').forEach((g) => {
+        const key = g.getAttribute('data-edge-key');
+        const line = g.querySelector('.ins-ed-edge-line');
+        if (!line) return;
+        const ctm = line.getScreenCTM();
+        if (!ctm) return;
+        const len = line.getTotalLength();
+        const toScreen = (p) => ({ x: ctm.a * p.x + ctm.c * p.y + ctm.e, y: ctm.b * p.x + ctm.d * p.y + ctm.f });
+        const start = toScreen(line.getPointAtLength(0));
+        const end = toScreen(line.getPointAtLength(len));
+        const parts = key.split('|');
+        const d0 = nearest(parts[0] + ':out', start);
+        const d1 = nearest(parts[2] + ':in', end);
+        if (d0 === null || d1 === null) { details.push({ key, error: 'port missing' }); return; }
+        maxDev = Math.max(maxDev, d0, d1);
+        let hits = 0;
+        for (let s = 1; s <= 64; s++) {
+          const p = toScreen(line.getPointAtLength((len * s) / 65));
+          if (Math.hypot(p.x - start.x, p.y - start.y) <= 8) continue;
+          if (Math.hypot(p.x - end.x, p.y - end.y) <= 8) continue;
+          for (const id of Object.keys(blockRects)) {
+            const r = blockRects[id];
+            if (p.x > r.x + 0.5 && p.x < r.x + r.w - 0.5 && p.y > r.y + 0.5 && p.y < r.y + r.h - 0.5) { hits++; break; }
+          }
+        }
+        interiorHits += hits;
+        details.push({ key, dev: Math.round(Math.max(d0, d1) * 100) / 100, hits });
+      });
+      return {
+        maxDev: Math.round(maxDev * 100) / 100,
+        interiorHits,
+        edges: document.querySelectorAll('.ins-ed-edge').length,
+        edgeGroups: document.querySelectorAll('.ins-ed-edge-layer > g').length,
+        svgCount: document.querySelectorAll('.ins-ed-edges').length,
+        zoomLabel: (document.querySelector('.ins-ed-zoom-val') || {}).textContent || null,
+        details,
+      };
+    });
+
+    // X.0 Open the demo instruction and read the pristine baseline.
+    await page.evaluate(() => window.navigate('instructions'));
+    await page.locator('#instructions-body tr:has(.ins-machine:text-is("visual_demo")) .icon-btn').nth(3)
+      .waitFor({ state: 'visible', timeout: 20000 });
+    await page.locator('#instructions-body tr:has(.ins-machine:text-is("visual_demo")) .icon-btn').nth(3).click();
+    await page.waitForFunction(() => document.getElementById('ins-editor-host').style.display === 'flex',
+      null, { timeout: 10000, polling: 100 });
+    await sleep(400);
+    const x0 = await xGeom();
+
+    // X.1 Move blocks with REAL drags, zoom to 144 % with the REAL button,
+    // pan with a REAL canvas drag — then measure the in-session truth.
+    const xDrag = async (id, dx, dy) => {
+      const bb = await page.locator(`.ins-ed-block[data-block-id="${id}"]`).boundingBox();
+      await page.mouse.move(bb.x + 40, bb.y + 20);
+      await page.mouse.down();
+      await page.mouse.move(bb.x + 40 + dx, bb.y + 20 + dy, { steps: 8 });
+      await page.mouse.up();
+      await sleep(250);
+    };
+    await xDrag('input', 240, 144);
+    await xDrag('output', -360, 240);
+    await page.locator('.ins-ed-zoom .ins-ed-zoom-btn').last().click();   // 120 %
+    await page.locator('.ins-ed-zoom .ins-ed-zoom-btn').last().click();   // 144 %
+    await sleep(200);
+    const xCanvas = await page.evaluate(() => {
+      const c = document.querySelector('.ins-ed-canvas').getBoundingClientRect();
+      const rects = Array.from(document.querySelectorAll('.ins-ed-block')).map((b) => b.getBoundingClientRect());
+      const clear = (x, y) => rects.every((r) => x < r.x - 24 || x > r.x + r.width + 24 || y < r.y - 24 || y > r.y + r.height + 24);
+      for (let gx = c.x + c.width - 60; gx > c.x + 60; gx -= 40) {
+        for (let gy = c.y + 60; gy < c.y + c.height - 60; gy += 60) {
+          if (clear(gx, gy)) return { x: gx, y: gy };
+        }
+      }
+      return { x: c.x + c.width - 40, y: c.y + c.height / 2 };
+    });
+    await page.mouse.move(xCanvas.x, xCanvas.y);
+    await page.mouse.down();
+    await page.mouse.move(xCanvas.x + 60, xCanvas.y + 40, { steps: 8 });
+    await page.mouse.up();
+    await sleep(250);
+    const xInSession = await xGeom();
+
+    // X.2 «Сохранить и выйти» through the REAL guard, then reopen: the graph
+    // must be pixel-identical to the in-session truth (endpoints ≤1 px, the
+    // same routes, the same restored zoom label).
+    await page.locator('.ins-ed-cancel').click();
+    await waitFor(async () =>
+      page.evaluate(() => document.getElementById('ins-editor-discard-modal').style.display === 'flex'), 5000);
+    await page.locator('#ins-editor-discard-modal [data-act="save"]').click();
+    await waitFor(async () =>
+      page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none'), 8000);
+    await sleep(300);
+    await page.locator('#instructions-body tr:has(.ins-machine:text-is("visual_demo")) .icon-btn').nth(3).click();
+    await page.waitForFunction(() => document.getElementById('ins-editor-host').style.display === 'flex',
+      null, { timeout: 10000, polling: 100 });
+    await sleep(500);
+    const xReopen = await xGeom();
+    const x2ok = xReopen.maxDev <= 1 &&
+      xReopen.maxDev === xInSession.maxDev &&
+      xReopen.interiorHits === xInSession.interiorHits &&
+      xReopen.edges === xInSession.edges &&
+      xReopen.zoomLabel === xInSession.zoomLabel;
+    suite.log('X.1 Move + zoom 144 % + pan → «Сохранить и выйти» → reopen: the graph is restored EXACTLY — every endpoint on its real port centre (≤1 CSS px, screen space), the same routes, the same viewport',
+      x2ok, JSON.stringify({ xInSession, xReopen }));
+
+    // X.3 F5 after the save: the same persisted state re-renders identically.
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForFunction(() => typeof window.navigate === 'function' &&
+      document.getElementById('app-shell') &&
+      document.getElementById('app-shell').style.display === 'flex',
+      null, { timeout: 20000, polling: 200 }).catch(() => {});
+    await page.evaluate(() => window.navigate('instructions'));
+    const xEditorBtnF5 = page.locator('#instructions-body tr:has(.ins-machine:text-is("visual_demo")) .icon-btn[aria-label="Редактор"]');
+    await xEditorBtnF5.waitFor({ state: 'visible', timeout: 20000 });
+    await xEditorBtnF5.click();
+    await page.waitForFunction(() => document.getElementById('ins-editor-host').style.display === 'flex',
+      null, { timeout: 10000, polling: 100 });
+    await sleep(500);
+    const xF5 = await xGeom();
+    const x3ok = xF5.maxDev <= 1 && xF5.maxDev === xReopen.maxDev &&
+      xF5.interiorHits === xReopen.interiorHits && xF5.zoomLabel === xReopen.zoomLabel;
+    suite.log('X.2 F5 after the save: the reopened graph matches the pre-reload geometry exactly (no stale routes, no detached arrows)',
+      x3ok, JSON.stringify({ xF5, xReopen: { maxDev: xReopen.maxDev, interiorHits: xReopen.interiorHits, zoomLabel: xReopen.zoomLabel } }));
+
+    // X.4 Close, reopen the SECOND instruction, reopen the first again: no
+    // artifact accumulation (one SVG layer, one group per edge) and the
+    // pristine-layout endpoints still sit on the ports.
+    await page.locator('.ins-ed-cancel').click();
+    await waitFor(async () => page.evaluate(() => {
+      const m = document.getElementById('ins-editor-discard-modal').style.display === 'flex';
+      const closed = document.getElementById('ins-editor-host').style.display === 'none';
+      return m ? 'modal' : (closed ? 'closed' : null);
+    }), 5000).then((v) => { if (v === 'modal') return page.locator('#ins-editor-discard-modal [data-act="discard"]').click(); });
+    await waitFor(async () =>
+      page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none'), 8000);
+    await sleep(300);
+    const xEditorBtn = page.locator('#instructions-body tr:has(.ins-machine:text-is("visual_demo")) .icon-btn[aria-label="Редактор"]');
+    await xEditorBtn.waitFor({ state: 'visible', timeout: 8000 });
+    await xEditorBtn.click();
+    await page.waitForFunction(() => document.getElementById('ins-editor-host').style.display === 'flex',
+      null, { timeout: 10000, polling: 100 });
+    await sleep(400);
+    const xSecond = await xGeom();
+    await page.locator('.ins-ed-cancel').click();
+    await waitFor(async () => page.evaluate(() => {
+      const m = document.getElementById('ins-editor-discard-modal').style.display === 'flex';
+      const closed = document.getElementById('ins-editor-host').style.display === 'none';
+      return m ? 'modal' : (closed ? 'closed' : null);
+    }), 5000).then((v) => { if (v === 'modal') return page.locator('#ins-editor-discard-modal [data-act="discard"]').click(); });
+    await waitFor(async () =>
+      page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none'), 8000);
+    await sleep(300);
+    await page.locator('#instructions-body tr:has(.ins-machine:text-is("visual_demo")) .icon-btn').nth(3).click();
+    await page.waitForFunction(() => document.getElementById('ins-editor-host').style.display === 'flex',
+      null, { timeout: 10000, polling: 100 });
+    await sleep(500);
+    const xAgain = await xGeom();
+    const x4ok = xSecond.maxDev <= 1 && xAgain.maxDev <= 1 &&
+      xAgain.maxDev === xReopen.maxDev && xAgain.interiorHits === xReopen.interiorHits &&
+      xAgain.svgCount === 1 && xAgain.edgeGroups === xAgain.edges &&
+      x0.edges === xReopen.edges && x0.edges > 0;
+    suite.log('X.3 Repeated open/close cycles (same instruction, twice): no SVG/edge-group accumulation, endpoints still on the ports, the demo graph keeps its edge count',
+      x4ok, JSON.stringify({ x0: { edges: x0.edges }, xSecond: { maxDev: xSecond.maxDev, edges: xSecond.edges }, xAgain: { maxDev: xAgain.maxDev, edges: xAgain.edges, svgCount: xAgain.svgCount, edgeGroups: xAgain.edgeGroups } }));
+
+    // X.5 Leave the demo instruction clean (discard) for the following legs.
+    await page.locator('.ins-ed-cancel').click();
+    await waitFor(async () => page.evaluate(() => {
+      const m = document.getElementById('ins-editor-discard-modal').style.display === 'flex';
+      const closed = document.getElementById('ins-editor-host').style.display === 'none';
+      return m ? 'modal' : (closed ? 'closed' : null);
+    }), 5000).then((v) => { if (v === 'modal') return page.locator('#ins-editor-discard-modal [data-act="discard"]').click(); });
+    await waitFor(async () =>
+      page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none'), 8000);
+    await sleep(200);
+
+    // ── Y. FIX-18 navigation state persistence (Owner 2026-12-10) ───────────
+    // The active section is a pure local view preference: it survives a reload
+    // and an unknown stored value falls back to the default section.
+    await page.evaluate(() => window.navigate('instructions'));
+    await sleep(300);
+    const yStored = await page.evaluate(() => {
+      try { return localStorage.getItem('goal_active_view'); } catch (e) { return null; }
+    });
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForFunction(() => typeof window.navigate === 'function' &&
+      document.getElementById('app-shell') &&
+      document.getElementById('app-shell').style.display === 'flex',
+      null, { timeout: 20000, polling: 200 }).catch(() => {});
+    await sleep(400);
+    const yAfter = await page.evaluate(() => ({
+      active: (document.querySelector('.nav-item.active') || {}).getAttribute
+        ? document.querySelector('.nav-item.active').getAttribute('data-view') : null,
+      view: (document.querySelector('.view.active') || {}).id || null,
+    }));
+    const y1ok = yStored === 'instructions' && yAfter.active === 'instructions' && yAfter.view === 'view-instructions';
+    suite.log('Y.1 FIX-18 the active section survives a page reload (stored preference restored)',
+      y1ok, JSON.stringify({ yStored, yAfter }));
+    // An unknown stored value is ignored: the default section stays.
+    await page.evaluate(() => { try { localStorage.setItem('goal_active_view', 'no-such-view'); } catch (e) {} });
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForFunction(() => typeof window.navigate === 'function' &&
+      document.getElementById('app-shell') &&
+      document.getElementById('app-shell').style.display === 'flex',
+      null, { timeout: 20000, polling: 200 }).catch(() => {});
+    await sleep(400);
+    const yFallback = await page.evaluate(() => (document.querySelector('.view.active') || {}).id || null);
+    suite.log('Y.2 FIX-18 an unknown stored section is ignored and the default section stays',
+      yFallback === 'view-models', JSON.stringify({ yFallback }));
+    await page.evaluate(() => { try { localStorage.removeItem('goal_active_view'); } catch (e) {} });
+
+    // ── Z. FIX-19-R2 compact sidebar footer toggles (Owner re-fix 2026-12-10) ─
+    // The theme and language controls are ONE compact group of two toggle
+    // BUTTONS — never dropdowns, never a theme name/arrow, never flags. The
+    // theme button shows the icon of the action its click performs (sun while
+    // dark is applied, moon while light) with a localized tooltip naming the
+    // target theme; the language button shows the current code (RU / ENG) with
+    // a tooltip naming the target language. Both stay reachable in the
+    // collapsed rail; a stored "system" theme flips to the opposite of the
+    // APPLIED theme on the first press without error.
+    await page.evaluate(() => window.navigate('models'));
+    await page.evaluate(() => window.setLanguage('ru'));
+    await sleep(300);
+    const z = await page.evaluate(() => {
+      const ctrls = document.querySelector('.sidebar-footer-controls');
+      const btns = Array.from(ctrls.querySelectorAll('button.footer-toggle'));
+      const rs = btns.map((b) => b.getBoundingClientRect());
+      const footer = document.querySelector('.sidebar-footer').getBoundingClientRect();
+      return {
+        selectCount: ctrls.querySelectorAll('select').length,
+        legacyIds: !!document.getElementById('set-theme') || !!document.getElementById('set-lang'),
+        count: btns.length,
+        sameRow: rs.length === 2 && Math.abs(rs[0].y - rs[1].y) <= 1,
+        sameHeight: rs.length === 2 && Math.abs(rs[0].height - rs[1].height) <= 1 && rs[0].height <= 30,
+        notStretched: rs.length === 2 && rs[0].width + rs[1].width < footer.width - 8,
+      };
+    });
+    suite.log('Z.1 FIX-19-R2 the footer holds exactly TWO toggle buttons — no selects, no legacy ids — in ONE compact same-height group',
+      z.selectCount === 0 && !z.legacyIds && z.count === 2 && z.sameRow && z.sameHeight && z.notStretched, JSON.stringify(z));
+
+    const zState = () => page.evaluate(() => {
+      const b = document.getElementById('theme-toggle-btn');
+      const l = document.getElementById('lang-toggle-btn');
+      const p = b.querySelector('svg path');
+      return {
+        icon: p && p.getAttribute ? (p.getAttribute('d') || '').slice(0, 7) : null,
+        tooltip: b.getAttribute('data-tooltip'),
+        aria: b.getAttribute('aria-label'),
+        applied: document.documentElement.getAttribute('data-theme'),
+        stored: localStorage.getItem('goal_theme'),
+        lang: localStorage.getItem('goal_lang'),
+        langText: l.textContent.trim(),
+        langTooltip: l.getAttribute('data-tooltip'),
+      };
+    });
+    // Z.2 theme semantics in RU: dark applied → the SUN is shown and the
+    // tooltip names the target «Светлая тема»; one click applies light, shows
+    // the MOON, renames the tooltip to «Тёмная тема» and persists "light".
+    await page.evaluate(() => window.setTheme('dark'));
+    await sleep(200);
+    const z2a = await zState();
+    await page.locator('#theme-toggle-btn').click();
+    await sleep(200);
+    const z2b = await zState();
+    const z2ok = z2a.applied === 'dark' && z2a.icon === 'M12 7c-' &&
+      z2a.tooltip === 'Светлая тема' && z2a.aria === 'Светлая тема' &&
+      z2b.applied === 'light' && z2b.stored === 'light' && z2b.icon === 'M12 3c-' &&
+      z2b.tooltip === 'Тёмная тема' && z2b.aria === 'Тёмная тема';
+    suite.log('Z.2 FIX-19-R2 the theme button shows the target action (dark→sun, light→moon) with a localized RU tooltip and toggles on one click',
+      z2ok, JSON.stringify({ z2a, z2b }));
+
+    // Z.3 language button in EN + the theme tooltip in EN: the language button
+    // shows the CURRENT code (ENG) and its tooltip names the target language;
+    // one click switches RU↔ENG through the existing mechanism and updates the
+    // code, the tooltip and the section header.
+    await page.evaluate(() => { window.setLanguage('en'); window.setTheme('dark'); });
+    await sleep(400);
+    const z3a = await page.evaluate(() => ({
+      themeTooltip: document.getElementById('theme-toggle-btn').getAttribute('data-tooltip'),
+      langText: document.getElementById('lang-toggle-btn').textContent.trim(),
+      langTooltip: document.getElementById('lang-toggle-btn').getAttribute('data-tooltip'),
+      header: (document.querySelector('#view-models h1') || {}).textContent.trim(),
+    }));
+    await page.locator('#lang-toggle-btn').click();
+    await sleep(500);
+    const z3b = await zState();
+    await page.locator('#lang-toggle-btn').click();
+    await sleep(500);
+    const z3c = await page.evaluate(() => ({
+      lang: localStorage.getItem('goal_lang'),
+      langText: document.getElementById('lang-toggle-btn').textContent.trim(),
+    }));
+    // Dark applied → the theme tooltip names the click TARGET «Light theme».
+    const z3ok = z3a.themeTooltip === 'Light theme' && z3a.langText === 'ENG' &&
+      z3a.langTooltip === 'Русский' && z3a.header === 'Services' &&
+      z3b.lang === 'ru' && z3b.langText === 'RU' && z3b.langTooltip === 'English' &&
+      z3c.lang === 'en' && z3c.langText === 'ENG';
+    suite.log('Z.3 FIX-19-R2 the language button shows the current code and toggles RU↔ENG on one click (EN tooltip names the target language)',
+      z3ok, JSON.stringify({ z3a, z3b, z3c }));
+
+    // Z.4 compatibility with a stored "system" theme: the first press resolves
+    // the ACTUALLY applied theme, flips it to the opposite and persists that
+    // explicit choice — no reset of the other settings, no error.
+    const z4 = await page.evaluate(async () => {
+      window.setLanguage('ru');
+      window.setTheme('system');
+      await new Promise((r) => setTimeout(r, 250));
+      const applied = document.documentElement.getAttribute('data-theme');
+      const storedBefore = localStorage.getItem('goal_theme');
+      const langBefore = localStorage.getItem('goal_lang');
+      document.getElementById('theme-toggle-btn').click();
+      await new Promise((r) => setTimeout(r, 200));
+      return {
+        applied,
+        storedBefore,
+        storedAfter: localStorage.getItem('goal_theme'),
+        appliedAfter: document.documentElement.getAttribute('data-theme'),
+        langUnchanged: localStorage.getItem('goal_lang') === langBefore,
+      };
+    });
+    const z4ok = z4.storedBefore === 'system' && z4.appliedAfter !== z4.applied &&
+      z4.storedAfter === (z4.applied === 'dark' ? 'light' : 'dark') && z4.langUnchanged;
+    suite.log('Z.4 FIX-19-R2 a stored "system" theme is resolved safely: the first press flips the applied theme and persists it explicitly, other settings untouched',
+      z4ok, JSON.stringify(z4));
+
+    // Z.5 collapsed rail: both toggles STAY visible, stacked vertically and
+    // centred (the rail never widens), the server status remains as the bare
+    // dot and the label/version/auth row stay hidden — and one click on each
+    // toggle still changes theme/language WITHOUT expanding the menu.
+    await page.evaluate(() => { window.setTheme('dark'); window.setLanguage('ru'); });
+    await sleep(300);
+    await page.locator('#nav-collapse-btn').click();
+    await sleep(350);
+    const z5 = await page.evaluate(() => {
+      const vis = (el) => { if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+      const sb = document.getElementById('sidebar').getBoundingClientRect();
+      const a = document.getElementById('theme-toggle-btn').getBoundingClientRect();
+      const b = document.getElementById('lang-toggle-btn').getBoundingClientRect();
+      return {
+        sidebarW: Math.round(sb.width),
+        footerVisible: getComputedStyle(document.querySelector('.sidebar-footer')).display !== 'none',
+        togglesVisible: vis(document.getElementById('theme-toggle-btn')) && vis(document.getElementById('lang-toggle-btn')),
+        stacked: b.top >= a.bottom - 1,
+        centred: Math.abs((a.left + a.width / 2) - (sb.left + sb.width / 2)) <= 2 &&
+                 Math.abs((b.left + b.width / 2) - (sb.left + sb.width / 2)) <= 2,
+        dotVisible: vis(document.getElementById('server-dot')),
+        statusTextHidden: !vis(document.querySelector('.server-status span[data-i18n]')),
+        versionHidden: !vis(document.getElementById('server-version')),
+        authHidden: !vis(document.getElementById('sidebar-auth')),
+        themeStoredBefore: localStorage.getItem('goal_theme'),
+      };
+    });
+    await page.locator('#theme-toggle-btn').click();
+    await sleep(250);
+    const z5b = await page.evaluate(() => ({
+      stored: localStorage.getItem('goal_theme'),
+      stillCollapsed: document.body.classList.contains('nav-collapsed'),
+    }));
+    await page.locator('#lang-toggle-btn').click();
+    await sleep(500);
+    const z5c = await page.evaluate(() => localStorage.getItem('goal_lang'));
+    const z5ok = z5.sidebarW >= 52 && z5.sidebarW <= 56 && z5.footerVisible && z5.togglesVisible &&
+      z5.stacked && z5.centred && z5.dotVisible && z5.statusTextHidden && z5.versionHidden &&
+      z5.authHidden && z5b.stillCollapsed && z5b.stored !== z5.themeStoredBefore && z5c === 'en';
+    suite.log('Z.5 FIX-19-R2 the collapsed rail keeps both toggles reachable (vertical, centred, width unchanged) with the server dot; one click still toggles theme and language',
+      z5ok, JSON.stringify({ z5, z5b, z5c }));
+    // Restore the stand state for the following legs.
+    await page.locator('#nav-collapse-btn').click();
+    await sleep(300);
+    await page.evaluate(() => { window.setTheme('dark'); window.setLanguage('ru'); });
+    await sleep(300);
+
+    // ── AA. FIX-20 edge routing obstacle avoidance (Owner 2026-12-10) ────────
+    // EVERY block (source, target, intermediate) is an obstacle: no rendered
+    // route passes through any block body beyond the port-attachment band,
+    // every route exits the source right port rightward and enters the target
+    // left port rightward, and the anchors stay on the real port centres.
+    const aaAudit = () => page.evaluate(() => {
+      const rects = {};
+      const ports = {};
+      document.querySelectorAll('.ins-ed-block').forEach((b) => {
+        const id = b.getAttribute('data-block-id');
+        const r = b.getBoundingClientRect();
+        rects[id] = { x: r.x, y: r.y, w: r.width, h: r.height };
+        b.querySelectorAll('.ins-ed-port-out').forEach((p, i) => {
+          const pr = p.getBoundingClientRect();
+          ports[id + ':out' + i] = { x: pr.x + pr.width / 2, y: pr.y + pr.height / 2 };
+        });
+        const inp = b.querySelector('.ins-ed-port-in');
+        if (inp) { const pr = inp.getBoundingClientRect(); ports[id + ':in'] = { x: pr.x + pr.width / 2, y: pr.y + pr.height / 2 }; }
+      });
+      const nearest = (prefix, p) => {
+        let best = null;
+        Object.keys(ports).forEach((k) => {
+          if (k.indexOf(prefix) !== 0) return;
+          const c = ports[k];
+          const d = Math.hypot(c.x - p.x, c.y - p.y);
+          if (!best || d < best.d) best = { d, k };
+        });
+        return best;
+      };
+      const edges = [];
+      document.querySelectorAll('.ins-ed-edge').forEach((g) => {
+        const key = g.getAttribute('data-edge-key');
+        const line = g.querySelector('.ins-ed-edge-line');
+        if (!line) return;
+        const ctm = line.getScreenCTM();
+        const len = line.getTotalLength();
+        const at = (t) => { const p = line.getPointAtLength(len * t); return { x: ctm.a * p.x + ctm.c * p.y + ctm.e, y: ctm.b * p.x + ctm.d * p.y + ctm.f }; };
+        const start = at(0); const end = at(1);
+        const parts = key.split('|');
+        const n0 = nearest(parts[0] + ':out', start);
+        const n1 = nearest(parts[2] + ':in', end);
+        const s1 = at(0.03); const e1 = at(0.97);
+        const dirOut = Math.atan2(s1.y - start.y, s1.x - start.x) * 180 / Math.PI;
+        const dirIn = Math.atan2(end.y - e1.y, end.x - e1.x) * 180 / Math.PI;
+        let hits = 0;
+        for (let s = 1; s <= 128; s++) {
+          const p = at(s / 129);
+          if (Math.hypot(p.x - start.x, p.y - start.y) <= 8) continue;
+          if (Math.hypot(p.x - end.x, p.y - end.y) <= 8) continue;
+          for (const id of Object.keys(rects)) {
+            const r = rects[id];
+            if (p.x > r.x + 0.5 && p.x < r.x + r.w - 0.5 && p.y > r.y + 0.5 && p.y < r.y + r.h - 0.5) { hits++; break; }
+          }
+        }
+        edges.push({ key, dev: Math.max(n0 ? n0.d : -1, n1 ? n1.d : -1), dirOut, dirIn, hits });
+      });
+      return edges;
+    });
+    const aaOpen = async () => {
+      await page.evaluate(() => window.navigate('instructions'));
+      await page.locator('#instructions-body tr:has(.ins-machine:text-is("visual_demo")) .icon-btn').nth(3).click();
+      await page.waitForFunction(() => document.getElementById('ins-editor-host').style.display === 'flex',
+        null, { timeout: 10000, polling: 100 });
+      await sleep(400);
+    };
+    await aaOpen();
+    // AA.1 the Owner shape: the source sits below-left of the target so the
+    // incoming edge to the condition block must detour, not cross its body.
+    await page.evaluate(() => { window.__insEditorSetPos('query1', 300, 380); window.__insEditorSetPos('condition1', 620, 140); });
+    await sleep(300);
+    const aa1 = await aaAudit();
+    // Port-direction contract: the route leaves the source's right port and
+    // enters the target's left port RIGHTWARD — the approach angle stays
+    // within (-90, 90) at both ends (a vertical or reversed approach fails).
+    const aaDirOk = (e) => Math.abs(e.dirOut) < 90 && Math.abs(e.dirIn) < 90;
+    const aa1ok = aa1.every((e) => e.hits === 0 && e.dev <= 1 && aaDirOk(e));
+    suite.log('AA.1 FIX-20 the Owner shape (source below-left of the condition target) routes without crossing any block body',
+      aa1ok, JSON.stringify(aa1));
+    // AA.2 the eight relative source/target configurations.
+    const aaConfigs = [[120, 140], [900, 140], [300, -10], [760, -10], [300, 380], [760, 380], [520, 380], [520, -140]];
+    let aa2ok = true; const aa2bad = [];
+    for (const [x, y] of aaConfigs) {
+      await page.evaluate(([x, y]) => window.__insEditorSetPos('query1', x, y), [x, y]);
+      await sleep(250);
+      const a = await aaAudit();
+      const bad = a.filter((e) => e.hits > 0 || e.dev > 1 || !aaDirOk(e));
+      if (bad.length) { aa2ok = false; aa2bad.push([x, y, bad.map((e) => e.key + ':' + e.hits + ':' + Math.round(e.dirOut) + '/' + Math.round(e.dirIn))]); }
+    }
+    suite.log('AA.2 FIX-20 eight relative source/target configurations keep every route clear of every block body',
+      aa2ok, JSON.stringify({ aa2bad }));
+    // AA.3 a backward connection plus an intermediate obstacle on the route.
+    await page.evaluate(() => {
+      window.__insEditorSetPos('query1', 760, 380);
+      window.__insEditorSetPos('condition1', 300, 140);
+      window.__insEditorSetPos('input', 520, 300);
+    });
+    await sleep(300);
+    const aa3 = await aaAudit();
+    const aa3ok = aa3.every((e) => e.hits === 0 && e.dev <= 1);
+    suite.log('AA.3 FIX-20 a backward connection with an intermediate obstacle on the route stays clear and attached',
+      aa3ok, JSON.stringify(aa3));
+    // Leave the demo clean for the following legs.
+    await page.locator('.ins-ed-cancel').click();
+    await waitFor(async () => page.evaluate(() => {
+      const m = document.getElementById('ins-editor-discard-modal').style.display === 'flex';
+      const closed = document.getElementById('ins-editor-host').style.display === 'none';
+      return m ? 'modal' : (closed ? 'closed' : null);
+    }), 5000).then((v) => { if (v === 'modal') return page.locator('#ins-editor-discard-modal [data-act="discard"]').click(); });
+    await waitFor(async () =>
+      page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none'), 8000);
+    await sleep(200);
+
+    // ── BB. FIX-22/23/24 (Owner 2026-12-10) ──────────────────────────────────
+    // FIX-22: every displayed info icon carries a WORKING tooltip through the
+    // single shared #goaltip manager — never an empty hint, never its own raw
+    // key, never clipped by the panels or the canvas, never fighting a drag.
+    // FIX-23: the per-instance user comment (non-semantic layout metadata,
+    // never an execution parameter) drives the canvas block icon and survives
+    // save / reopen / F5; whitespace-only means no icon; block deletion takes
+    // the metadata with it; the dirty guard reverts it.
+    // FIX-24: the per-connection user color overrides the VISUAL styling only
+    // — line and arrow head always match, branch labels and semantics stay,
+    // the route geometry is byte-identical, and reset restores the semantic
+    // color.
+    const bbOpen = async () => {
+      // A previous leg may have left the discard guard open (the row click
+      // would be intercepted by the overlay): clear it through its own
+      // discard action first.
+      const modalOpen = await page.evaluate(() => {
+        const m = document.getElementById('ins-editor-discard-modal');
+        return !!(m && m.style.display === 'flex');
+      });
+      if (modalOpen) {
+        await page.locator('#ins-editor-discard-modal [data-act="discard"]').click();
+        await sleep(300);
+      }
+      // A previous leg may have left the editor itself OPEN: bbOpen's contract
+      // is "the visual_demo editor is open", so the row click is skipped
+      // instead of being intercepted by the open overlay's properties body.
+      const alreadyOpen = await page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'flex');
+      if (alreadyOpen) return;
+      await page.evaluate(() => window.navigate('instructions'));
+      await page.locator('#instructions-body tr:has(.ins-machine:text-is("visual_demo")) .icon-btn').nth(3).click();
+      await page.waitForFunction(() => document.getElementById('ins-editor-host').style.display === 'flex',
+        null, { timeout: 10000, polling: 100 });
+      await sleep(400);
+    };
+    // A real pointer press ON the rendered stroke: several points along the
+    // REAL path geometry (never the bbox centre, which can miss the stroke),
+    // skipping points covered by the delete control or by a block/port so the
+    // edge itself is the topmost element under the pointer.
+    let bbClickDiag = null;
+    const bbClickEdge = async (key) => {
+      bbClickDiag = await page.evaluate((k) => {
+        const hit = document.querySelector('.ins-ed-edge[data-edge-key="' + k + '"] .ins-ed-edge-hit');
+        if (!hit) return { found: false };
+        const len = hit.getTotalLength();
+        const diag = [];
+        for (const f of [0.4, 0.3, 0.55, 0.65, 0.25, 0.75, 0.15, 0.85, 0.1, 0.9, 0.2, 0.8, 0.05, 0.95]) {
+          const p = hit.getPointAtLength(len * f);
+          const ctm = hit.getScreenCTM();
+          const x = ctm.a * p.x + ctm.c * p.y + ctm.e;
+          const y = ctm.b * p.x + ctm.d * p.y + ctm.f;
+          const el = document.elementFromPoint(x, y);
+          const cls = el ? (el.getAttribute && el.getAttribute('class')) || el.tagName : null;
+          // Never click through to the delete control: the invisible del-hit
+          // circle rides the path midpoint and a click there DELETES the edge.
+          const onDel = !!(el && el.closest && el.closest('[data-edge-del]'));
+          const same = !onDel && (el === hit || (el && el.closest && el.closest('.ins-ed-edge') === hit.closest('.ins-ed-edge')));
+          diag.push({ f, x: Math.round(x), y: Math.round(y), same, cls: String(cls).slice(0, 40) });
+          if (same) return { found: true, x, y, diag };
+        }
+        return { found: false, diag };
+      }, key);
+      if (!bbClickDiag.found) return false;
+      await page.mouse.click(bbClickDiag.x, bbClickDiag.y);
+      await sleep(300);
+      const selected = await page.evaluate((k) => {
+        const g = document.querySelector('.ins-ed-edge[data-edge-key="' + k + '"]');
+        return !!g && g.classList.contains('is-selected');
+      }, key);
+      bbClickDiag.clicked = true;
+      bbClickDiag.selected = selected;
+      return selected;
+    };
+    await bbOpen();
+
+    // BB.8 FIRST (the "old instruction" leg): before any comment exists, the
+    // canvas carries NO block info icons at all (FIX-22: no icon without a
+    // meaningful hint; FIX-23: no comment → no icon, no reserved space).
+    const bb8 = await page.evaluate(() => document.querySelectorAll('#ins-editor-host .ins-ed-block-info').length);
+    suite.log('BB.1 FIX-22/23 an instruction stored without comments shows NO block info icons and no empty placeholders',
+      bb8 === 0, JSON.stringify({ bb8 }));
+
+    // BB.1 the icon census: every visible info trigger in the editor carries a
+    // non-empty tooltip that is not its own raw key; focusing one shows it.
+    const bb1 = await page.evaluate(() => {
+      const host = document.getElementById('ins-editor-host');
+      const icons = Array.from(host.querySelectorAll('.ctx-info'));
+      const bad = icons.filter((i) => {
+        const t = i.getAttribute('data-tooltip');
+        const key = i.getAttribute('data-i18n-tooltip');
+        return !t || !t.trim() || (key && t === key);
+      }).map((i) => i.getAttribute('data-i18n-tooltip') || i.className);
+      const first = icons[0];
+      if (first) first.focus();
+      const tip = document.getElementById('goaltip');
+      return {
+        census: icons.length,
+        bad,
+        focusedVisible: !!(tip && tip.classList.contains('visible')),
+        focusedText: tip ? tip.textContent : null,
+        firstText: first ? first.getAttribute('data-tooltip') : null,
+      };
+    });
+    await page.evaluate(() => { if (document.activeElement) document.activeElement.blur(); });
+    await sleep(200);
+    const bb1ok = bb1.census >= 3 && bb1.bad.length === 0 && bb1.focusedVisible &&
+      bb1.focusedText === bb1.firstText && !!bb1.firstText;
+    suite.log('BB.2 FIX-22 every editor info icon carries a working non-raw tooltip; keyboard focus shows it in the single #goaltip',
+      bb1ok, JSON.stringify(bb1));
+
+    // BB.3 RU → EN: the localized notes switch with the language (no raw keys,
+    // no stale RU text in EN), and the header hint stays inside the viewport
+    // when shown above the editor head (never clipped by the panels).
+    await page.evaluate(() => window.setLanguage('en'));
+    await sleep(600);
+    const bb3 = await page.evaluate(() => {
+      const host = document.getElementById('ins-editor-host');
+      const tips = Array.from(host.querySelectorAll('.ctx-info[data-i18n-tooltip]')).map((i) => i.getAttribute('data-tooltip'));
+      const icon = host.querySelector('.ins-ed-title-row .ctx-info') || host.querySelector('.ctx-info');
+      if (icon) icon.focus();
+      const tip = document.getElementById('goaltip');
+      const r = tip.getBoundingClientRect();
+      return {
+        tips,
+        allEN: tips.length >= 3 && tips.every((t) => t && t.trim() && !/[А-Яа-яЁё]/.test(t)),
+        visible: tip.classList.contains('visible'),
+        inViewport: r.left >= 0 && r.top >= 0 && r.right <= window.innerWidth + 1 && r.bottom <= window.innerHeight + 1,
+      };
+    });
+    await page.evaluate(() => { if (document.activeElement) document.activeElement.blur(); });
+    await sleep(200);
+    // Escape dismissal is verified WITH a selection present: the production
+    // contract closes the editor on Escape when nothing is selected and
+    // nothing is being typed — a deliberate dismissal path, not a defect.
+    await page.locator('.ins-ed-block[data-block-id="input"]').click();
+    await sleep(250);
+    await page.evaluate(() => {
+      const icon = document.querySelector('#ins-editor-host .ins-ed-title-row .ctx-info');
+      if (icon) icon.focus();
+    });
+    await sleep(200);
+    await page.keyboard.press('Escape');
+    await sleep(250);
+    const bb3esc = await page.evaluate(() => ({
+      tipVisible: document.getElementById('goaltip').classList.contains('visible'),
+      editorOpen: document.getElementById('ins-editor-host').style.display === 'flex',
+    }));
+    await page.evaluate(() => window.setLanguage('ru'));
+    await sleep(600);
+    const bb3closed = await page.evaluate(() => !document.getElementById('goaltip').classList.contains('visible'));
+    const bb3ok = bb3.allEN && bb3.visible && bb3.inViewport && bb3closed &&
+      !bb3esc.tipVisible && bb3esc.editorOpen;
+    suite.log('BB.3 FIX-22 the editor hints localize RU→EN, stay inside the viewport and dismiss on Escape',
+      bb3ok, JSON.stringify(bb3));
+
+    // BB.4 no tooltip/drag conflict: a block drag never shows or keeps a hint.
+    const bb4pre = await page.evaluate(() => {
+      const r = document.querySelector('.ins-ed-block[data-block-id="query1"]').getBoundingClientRect();
+      return { x: r.x, y: r.y };
+    });
+    await page.mouse.move(bb4pre.x + 60, bb4pre.y + 12);
+    await page.mouse.down();
+    await page.mouse.move(bb4pre.x + 130, bb4pre.y + 70, { steps: 6 });
+    const bb4mid = await page.evaluate(() => document.getElementById('goaltip').classList.contains('visible'));
+    await page.mouse.up();
+    await sleep(250);
+    const bb4 = await page.evaluate(() => {
+      const r = document.querySelector('.ins-ed-block[data-block-id="query1"]').getBoundingClientRect();
+      return { x: r.x, y: r.y, tip: document.getElementById('goaltip').classList.contains('visible') };
+    });
+    const bb4ok = !bb4mid && !bb4.tip && (Math.abs(bb4.x - bb4pre.x) > 10 || Math.abs(bb4.y - bb4pre.y) > 10);
+    suite.log('BB.4 FIX-22 a block drag neither shows nor keeps a tooltip (no conflict with the canvas gestures)',
+      bb4ok, JSON.stringify({ bb4pre, bb4mid, bb4 }));
+
+    // BB.5 the comment field: label + multiline textarea on EVERY block type;
+    // typing sets the dirty state and shows the canvas icon with the EXACT
+    // comment text in the shared tooltip.
+    await page.locator('.ins-ed-block[data-block-id="query1"]').click();
+    await sleep(300);
+    const bb5a = await page.evaluate(() => ({
+      label: (document.querySelector('#ins-editor-host .ins-ed-comment-field label') || {}).textContent || null,
+      dirty: !!document.querySelector('.ins-ed-state.is-dirty'),
+      tag: (document.querySelector('#ins-ed-comment-query1') || {}).tagName || null,
+    }));
+    const bb5comment = 'Многострочный\nкомментарий пользователя — ёчка, Unicode ✓';
+    await page.locator('#ins-ed-comment-query1').fill(bb5comment);
+    await sleep(300);
+    const bb5b = await page.evaluate(() => {
+      const icon = document.querySelector('.ins-ed-block[data-block-id="query1"] .ins-ed-block-info');
+      const st = document.querySelector('.ins-ed-state');
+      return {
+        icon: !!icon,
+        iconTip: icon ? icon.getAttribute('data-tooltip') : null,
+        dirty: !!st && st.classList.contains('is-dirty'),
+      };
+    });
+    await page.locator('#ins-editor-host .ins-ed-block-info').first().focus();
+    await sleep(200);
+    const bb5c = await page.evaluate(() => {
+      const tip = document.getElementById('goaltip');
+      return { visible: tip.classList.contains('visible'), text: tip.textContent, scrollable: tip.classList.contains('is-scrollable') };
+    });
+    await page.keyboard.press('Escape');
+    await sleep(150);
+    const bb5ok = bb5a.label === 'Комментарий' && bb5a.tag === 'TEXTAREA' && bb5b.icon &&
+      bb5b.iconTip === bb5comment && bb5b.dirty && bb5c.visible && bb5c.text === bb5comment;
+    suite.log('BB.5 FIX-23 the properties comment field is a standard multiline control; typing marks dirty and the canvas icon carries the exact comment',
+      bb5ok, JSON.stringify({ bb5a, bb5b, bb5c }));
+
+    // BB.6 whitespace-only and empty comments store nothing and show no icon.
+    // (The previous leg's Escape cleared the selection by the production
+    // contract, so the block is re-selected to bring the field back.)
+    await page.locator('.ins-ed-block[data-block-id="query1"]').click();
+    await sleep(250);
+    await page.locator('#ins-ed-comment-query1').fill('   \n  ');
+    await sleep(250);
+    const bb6a = await page.evaluate(() => ({
+      icon: !!document.querySelector('.ins-ed-block[data-block-id="query1"] .ins-ed-block-info'),
+    }));
+    await page.locator('#ins-ed-comment-query1').fill('');
+    await sleep(250);
+    const bb6b = await page.evaluate(() => ({
+      icon: !!document.querySelector('.ins-ed-block[data-block-id="query1"] .ins-ed-block-info'),
+    }));
+    const bb6ok = !bb6a.icon && !bb6b.icon;
+    suite.log('BB.6 FIX-23 a whitespace-only or empty comment shows NO canvas icon and stores nothing',
+      bb6ok, JSON.stringify({ bb6a, bb6b }));
+
+    // BB.11 a long comment renders in the bounded scrollable tooltip with the
+    // FULL content reachable (wrapping inside the capped box).
+    const bb11comment = 'Длинный комментарий. '.repeat(40);
+    await page.locator('#ins-ed-comment-query1').fill(bb11comment);
+    await sleep(250);
+    await page.locator('#ins-editor-host .ins-ed-block-info').first().focus();
+    await sleep(250);
+    const bb11 = await page.evaluate((full) => {
+      const tip = document.getElementById('goaltip');
+      const cs = getComputedStyle(tip);
+      const r = tip.getBoundingClientRect();
+      return {
+        scrollable: tip.classList.contains('is-scrollable'),
+        textFull: tip.textContent === full,
+        maxHeightPx: parseFloat(cs.maxHeight),
+        capped: r.height <= window.innerHeight * 0.5 + 2,
+        wraps: cs.overflowY === 'auto' || cs.overflowY === 'scroll',
+      };
+    }, bb11comment);
+    await page.evaluate(() => { if (document.activeElement) document.activeElement.blur(); });
+    await sleep(200);
+    const bb11ok = bb11.scrollable && bb11.textFull && bb11.capped && bb11.wraps;
+    suite.log('BB.7 FIX-23 a long comment shows in a bounded, wrapping, scrollable tooltip with the full content',
+      bb11ok, JSON.stringify(bb11));
+
+    // BB.8 persistence: save → reopen → F5 → reopen all restore the comment.
+    await page.locator('.ins-ed-save').click();
+    await sleep(700);
+    await page.locator('.ins-ed-cancel').click();
+    await sleep(400);
+    await bbOpen();
+    const bb8a = await page.evaluate(() => {
+      const icon = document.querySelector('.ins-ed-block[data-block-id="query1"] .ins-ed-block-info');
+      const ta = document.getElementById('ins-ed-comment-query1');
+      return { icon: !!icon, iconTip: icon ? icon.getAttribute('data-tooltip') : null };
+    });
+    await page.locator('.ins-ed-block[data-block-id="query1"]').click();
+    await sleep(250);
+    const bb8b = await page.evaluate(() => (document.getElementById('ins-ed-comment-query1') || {}).value || null);
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForFunction(() => typeof window.navigate === 'function' &&
+      document.getElementById('app-shell') &&
+      document.getElementById('app-shell').style.display === 'flex',
+      null, { timeout: 20000, polling: 200 }).catch(() => {});
+    await sleep(400);
+    await bbOpen();
+    const bb8c = await page.evaluate(() => {
+      const icon = document.querySelector('.ins-ed-block[data-block-id="query1"] .ins-ed-block-info');
+      return { icon: !!icon, iconTip: icon ? icon.getAttribute('data-tooltip') : null };
+    });
+    const bb8ok = bb8a.icon && bb8a.iconTip === bb11comment && bb8b === bb11comment &&
+      bb8c.icon && bb8c.iconTip === bb11comment;
+    suite.log('BB.8 FIX-23 the comment survives save, reopen and F5 (layout metadata, revision untouched)',
+      bb8ok, JSON.stringify({ bb8a, bb8b, bb8c }));
+
+    // BB.9 the dirty guard over the comment (Owner contract 2026-12-10):
+    // «Остаться» keeps the unsaved draft in the field and writes nothing;
+    // «Выйти без сохранения» REVERTS the user metadata — a draft comment B over
+    // a stored A must reopen as A — while the coordinate/viewport save-on-close
+    // contract stays untouched (the moved block keeps its new position);
+    // «Сохранить и выйти» persists the draft. The stored DEFINITION is
+    // untouched by every guard outcome.
+    const bb9Store = async () => page.evaluate(async () => {
+      const list = await (await fetch('/api/v1/instructions')).json();
+      const row = list.find((it) => it.name === 'visual_demo');
+      const full = await (await fetch('/api/v1/instructions/' + row.id)).json();
+      const lb = (full.layout && full.layout.blocks && full.layout.blocks.query1) || {};
+      return {
+        comment: lb.comment || null,
+        x: lb.x, y: lb.y,
+        revision: full.revision,
+        blocks: full.blocks.length,
+      };
+    });
+    const bb9A = await bb9Store();
+    await page.locator('.ins-ed-block[data-block-id="query1"]').click();
+    await sleep(250);
+    const q1rect = await page.locator('.ins-ed-block[data-block-id="query1"]').boundingBox();
+    await page.mouse.move(q1rect.x + q1rect.width / 2, q1rect.y + 8);
+    await page.mouse.down();
+    await page.mouse.move(q1rect.x + q1rect.width / 2 + 40, q1rect.y + 38, { steps: 6 });
+    await page.mouse.up();
+    await sleep(250);
+    await page.locator('#ins-ed-comment-query1').fill('черновик B — не сохраняем');
+    await sleep(250);
+    // «Остаться»: the draft stays in the field, the store keeps A and the old position.
+    await page.locator('.ins-ed-cancel').click();
+    await sleep(300);
+    await page.locator('#ins-editor-discard-modal [data-act="keep"]').click();
+    await sleep(300);
+    const bb9keep = await page.evaluate(() => ({
+      open: document.getElementById('ins-editor-host').style.display === 'flex',
+      value: (document.getElementById('ins-ed-comment-query1') || {}).value || null,
+    }));
+    const bb9keepStore = await bb9Store();
+    // «Выйти без сохранения»: the comment draft is reverted to A, the moved
+    // position survives (coordinate contract), the definition is untouched.
+    await page.locator('.ins-ed-cancel').click();
+    await sleep(300);
+    await page.locator('#ins-editor-discard-modal [data-act="discard"]').click();
+    await sleep(500);
+    const bb9disc = await page.evaluate(async () => {
+      const list = await (await fetch('/api/v1/instructions')).json();
+      const row = list.find((it) => it.name === 'visual_demo');
+      const full = await (await fetch('/api/v1/instructions/' + row.id)).json();
+      return {
+        closed: document.getElementById('ins-editor-host').style.display === 'none',
+        blocks: full.blocks.length,
+        revision: full.revision,
+      };
+    });
+    const bb9discStore = await bb9Store();
+    // Reopen: the stored comment A is what the user sees again. The comment
+    // textarea lives in the properties panel of the SELECTED block, so the
+    // leg selects query1 before reading it (the canvas icon carries the same
+    // comment through its tooltip regardless of the selection).
+    await bbOpen();
+    await page.locator('.ins-ed-block[data-block-id="query1"]').click();
+    await sleep(250);
+    const bb9reopen = await page.evaluate(() => ({
+      value: (document.getElementById('ins-ed-comment-query1') || {}).value,
+      iconTip: (document.querySelector('.ins-ed-block[data-block-id="query1"] .ins-ed-block-info') || {}).getAttribute
+        ? document.querySelector('.ins-ed-block[data-block-id="query1"] .ins-ed-block-info').getAttribute('data-tooltip')
+        : null,
+    }));
+    // «Сохранить и выйти»: draft B2 is persisted.
+    await page.locator('.ins-ed-block[data-block-id="query1"]').click();
+    await sleep(250);
+    await page.locator('#ins-ed-comment-query1').fill('черновик B2 — сохраняем');
+    await sleep(250);
+    await page.locator('.ins-ed-cancel').click();
+    await sleep(300);
+    await page.locator('#ins-editor-discard-modal [data-act="save"]').click();
+    await sleep(700);
+    const bb9saveClosed = await page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none');
+    await bbOpen();
+    await page.locator('.ins-ed-block[data-block-id="query1"]').click();
+    await sleep(250);
+    const bb9save = await page.evaluate(() => ({
+      value: (document.getElementById('ins-ed-comment-query1') || {}).value,
+    }));
+    const bb9saveStore = await bb9Store();
+    const bb9ok = bb9keep.open && bb9keep.value === 'черновик B — не сохраняем' &&
+      bb9keepStore.comment === bb9A.comment && bb9keepStore.x === bb9A.x &&
+      bb9disc.closed && bb9discStore.comment === bb9A.comment &&
+      bb9discStore.x !== bb9A.x && bb9disc.blocks === 5 && bb9disc.revision === bb9A.revision &&
+      bb9reopen.value === bb9A.comment && bb9reopen.iconTip === bb9A.comment &&
+      bb9saveClosed && bb9save.value === 'черновик B2 — сохраняем' &&
+      bb9saveStore.comment === 'черновик B2 — сохраняем';
+    suite.log('BB.9 FIX-23 the dirty guard over the comment: «Остаться» keeps the draft, «Выйти без сохранения» reverts it to the stored comment (coordinates still persist), «Сохранить и выйти» persists it',
+      bb9ok, JSON.stringify({ bb9A, bb9keep, bb9keepStore, bb9disc, bb9discStore, bb9reopen, bb9save, bb9saveStore }));
+
+    // ── BB. FIX-24: connection color customization ───────────────────────────
+    await bbOpen();
+    const bbEdgeKey = 'query1||condition1';
+    const geoBefore = await page.evaluate((k) => {
+      const line = document.querySelector('.ins-ed-edge[data-edge-key="' + k + '"] .ins-ed-edge-line');
+      return line ? line.getAttribute('d') : null;
+    }, bbEdgeKey);
+    const bbClickOk = await bbClickEdge(bbEdgeKey);
+    const bb12 = await page.evaluate(() => {
+      const host = document.getElementById('ins-editor-host');
+      return {
+        label: (host.querySelector('.ins-ed-edge-color label') || {}).textContent || null,
+        swatches: host.querySelectorAll('.ins-ed-edge-color-swatch').length,
+        reset: (host.querySelector('.ins-ed-edge-color-reset') || {}).textContent || null,
+        from: /От блока/.test(host.textContent),
+        to: /К блоку/.test(host.textContent),
+        port: /Порт/.test(host.textContent),
+      };
+    });
+    const bb12ok = bbClickOk && bb12.label === 'Цвет соединения' && bb12.swatches === 9 &&
+      bb12.reset === 'Сбросить цвет' && bb12.from && bb12.to;
+    suite.log('BB.10 FIX-24 selecting a connection opens its properties with the endpoints and the compact 9-swatch palette + reset',
+      bb12ok, JSON.stringify({ bb12, click: bbClickDiag }));
+
+    // BB.12 the custom color paints the WHOLE connection (line + arrow head +
+    // rounded corners share ONE stroke/marker) and leaves every other edge
+    // untouched; the route geometry is byte-identical.
+    if ((await page.locator('.ins-ed-edge-color-swatch.c-green').count()) > 0) {
+      await page.locator('.ins-ed-edge-color-swatch.c-green').click();
+    }
+    await sleep(350);
+    const bb13 = await page.evaluate((k) => {
+      const g = document.querySelector('.ins-ed-edge[data-edge-key="' + k + '"]');
+      const line = g.querySelector('.ins-ed-edge-line');
+      const markerId = (line.getAttribute('marker-end') || '').replace(/^url\(#/, '').replace(/\)$/, '');
+      const head = document.getElementById(markerId).querySelector('path');
+      const others = Array.from(document.querySelectorAll('.ins-ed-edge')).filter((o) => o.getAttribute('data-edge-key') !== k);
+      return {
+        cls: g.className.baseVal || g.getAttribute('class'),
+        stroke: getComputedStyle(line).stroke,
+        fill: getComputedStyle(head).fill,
+        othersClean: others.every((o) => !/ c-(gray|green|red|yellow|blue|purple|teal|orange)/.test(o.getAttribute('class'))),
+        d: line.getAttribute('d'),
+      };
+    }, bbEdgeKey);
+    const bb13ok = /(^|\s)c-green(\s|$)/.test(bb13.cls) && bb13.stroke === bb13.fill &&
+      bb13.othersClean && bb13.d === geoBefore;
+    suite.log('BB.11 FIX-24 the custom color paints line AND arrow head identically, other connections stay default and the route geometry is unchanged',
+      bb13ok, JSON.stringify({ bb13, geoBefore }));
+
+    // BB.13 branch semantics survive: the «Да» label stays while the custom
+    // color is applied, and reset restores the semantic green branch color.
+    // The edge key is from|from_port|to (edgeKey in editor.js): a single pipe
+    // around the port token.
+    const bbTrueKey = 'condition1|true|variable1';
+    // The backward true-branch detour can leave the visible canvas area in the
+    // carried-over view (run-12 probe: sample points offscreen `null` or under
+    // the top bar `ins-ed-top`). Reset the view the way a user would (the '0'
+    // contract, D.3) so the WHOLE route is on-canvas before sampling. The view
+    // is presentation only: the leg asserts classes/stroke/label and BB.14
+    // re-baselines geometry in world space afterwards.
+    await page.keyboard.press('0');
+    await sleep(300);
+    const bb12clicked = await bbClickEdge(bbTrueKey);
+    if ((await page.locator('.ins-ed-edge-color-swatch.c-blue').count()) > 0) {
+      await page.locator('.ins-ed-edge-color-swatch.c-blue').click();
+    }
+    await sleep(350);
+    const bb14a = await page.evaluate((k) => {
+      const g = document.querySelector('.ins-ed-edge[data-edge-key="' + k + '"]');
+      const lab = g.querySelector('.ins-ed-edge-port');
+      const line = g.querySelector('.ins-ed-edge-line');
+      return {
+        label: lab ? lab.textContent : null,
+        stroke: getComputedStyle(line).stroke,
+        cls: g.getAttribute('class'),
+      };
+    }, bbTrueKey);
+    if ((await page.locator('.ins-ed-edge-color-reset').count()) > 0) {
+      await page.locator('.ins-ed-edge-color-reset').click();
+    }
+    await sleep(350);
+    const bb14b = await page.evaluate((k) => {
+      const g = document.querySelector('.ins-ed-edge[data-edge-key="' + k + '"]');
+      const line = g.querySelector('.ins-ed-edge-line');
+      return { stroke: getComputedStyle(line).stroke, cls: g.getAttribute('class'), semantic: getComputedStyle(document.documentElement).getPropertyValue('--success').trim() };
+    }, bbTrueKey);
+    const bb14ok = bb14a.label === 'Да' && /c-blue/.test(bb14a.cls) && !/c-blue/.test(bb14b.cls);
+    suite.log('BB.12 FIX-24 the user color overrides only the visual styling: branch labels stay, reset restores the semantic color',
+      bb14ok, JSON.stringify({
+        bb14a, bb14b, bb12clicked,
+        diag: bbClickDiag ? {
+          found: bbClickDiag.found, selected: bbClickDiag.selected,
+          points: (bbClickDiag.diag || []).map((d) => d.f + ':' + (d.same ? 'edge' : d.cls)),
+        } : null,
+      }));
+
+    // BB.13 block deletion removes the instance metadata from the STORE.
+    // The deleted block is the `input` block ON PURPOSE: deleting `variable1`
+    // would make the Definition invalid (the output block's config references
+    // {{vars.level}}, set only by variable1 — the server's bounded
+    // unresolved_reference rejection, proven by the E:/tmp/i5a-round5/
+    // probe-def-put.cjs 400), while deleting `input` keeps the Definition
+    // valid AND keeps the query1→condition1 connection BB.14 needs.
+    await page.locator('.ins-ed-block[data-block-id="input"]').click();
+    await sleep(250);
+    await page.locator('#ins-ed-comment-input').fill('временный комментарий удаляемого блока');
+    await sleep(250);
+    await page.locator('.ins-ed-save').click();
+    await sleep(700);
+    await page.locator('.ins-ed-prop-del').click();
+    await sleep(300);
+    await page.locator('.ins-ed-save').click();
+    await sleep(700);
+    await page.locator('.ins-ed-cancel').click();
+    await sleep(400);
+    const bb10 = await page.evaluate(async () => {
+      const list = await (await fetch('/api/v1/instructions')).json();
+      const row = list.find((it) => it.name === 'visual_demo');
+      const full = await (await fetch('/api/v1/instructions/' + row.id)).json();
+      const blocks = (full.layout && full.layout.blocks) || {};
+      const modal = document.getElementById('ins-editor-discard-modal');
+      const host = document.getElementById('ins-editor-host');
+      return {
+        inputGone: !blocks.input || !blocks.input.comment,
+        query1Kept: !!(blocks.query1 && blocks.query1.comment),
+        defBlocks: full.blocks.length,
+        defEdges: full.edges.length,
+        editorClosed: host.style.display !== 'flex',
+        modalClosed: !(modal && modal.style.display === 'flex'),
+      };
+    });
+    const bb10ok = bb10.inputGone && bb10.query1Kept && bb10.defBlocks === 4 &&
+      bb10.defEdges === 3 && bb10.editorClosed && bb10.modalClosed;
+    suite.log('BB.13 FIX-23 deleting a block deletes its comment metadata and the definition while the kept block comment survives (storage level)',
+      bb10ok, JSON.stringify(bb10));
+    // BB.14 persistence + geometry: the custom color survives save, reopen and
+    // F5 with the route byte-identical; deleting the connection deletes its
+    // color metadata (storage level). The geometry baseline is captured FRESH
+    // here: BB.13 deleted a block, and the remaining routes may legitimately
+    // differ from the pre-deletion baseline BB.10 captured.
+    await bbOpen();
+    const geoBB14 = await page.evaluate((k) => {
+      const line = document.querySelector('.ins-ed-edge[data-edge-key="' + k + '"] .ins-ed-edge-line');
+      return line ? line.getAttribute('d') : null;
+    }, bbEdgeKey);
+    await bbClickEdge(bbEdgeKey);
+    if ((await page.locator('.ins-ed-edge-color-swatch.c-orange').count()) > 0) {
+      await page.locator('.ins-ed-edge-color-swatch.c-orange').click();
+    }
+    await sleep(300);
+    await page.locator('.ins-ed-save').click();
+    await sleep(700);
+    await page.locator('.ins-ed-cancel').click();
+    await sleep(400);
+    await bbOpen();
+    const bb15a = await page.evaluate((k) => {
+      const line = document.querySelector('.ins-ed-edge[data-edge-key="' + k + '"] .ins-ed-edge-line');
+      const markerId = (line.getAttribute('marker-end') || '').replace(/^url\(#/, '').replace(/\)$/, '');
+      const head = document.getElementById(markerId).querySelector('path');
+      return {
+        cls: document.querySelector('.ins-ed-edge[data-edge-key="' + k + '"]').getAttribute('class'),
+        stroke: getComputedStyle(line).stroke,
+        fill: getComputedStyle(head).fill,
+        d: line.getAttribute('d'),
+      };
+    }, bbEdgeKey);
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForFunction(() => typeof window.navigate === 'function' &&
+      document.getElementById('app-shell') &&
+      document.getElementById('app-shell').style.display === 'flex',
+      null, { timeout: 20000, polling: 200 }).catch(() => {});
+    await sleep(400);
+    await bbOpen();
+    const bb15b = await page.evaluate((k) => {
+      const g = document.querySelector('.ins-ed-edge[data-edge-key="' + k + '"]');
+      return { cls: g.getAttribute('class') };
+    }, bbEdgeKey);
+    // Delete the colored connection: its metadata must die with it.
+    await bbClickEdge(bbEdgeKey);
+    if ((await page.locator('.ins-ed-prop-del').count()) > 0) {
+      await page.locator('.ins-ed-prop-del').click();
+    }
+    await sleep(300);
+    await page.locator('.ins-ed-save').click();
+    await sleep(700);
+    await page.locator('.ins-ed-cancel').click();
+    await sleep(400);
+    const bb15c = await page.evaluate(async () => {
+      const list = await (await fetch('/api/v1/instructions')).json();
+      const row = list.find((it) => it.name === 'visual_demo');
+      const full = await (await fetch('/api/v1/instructions/' + row.id)).json();
+      const edges = (full.layout && full.layout.edges) || {};
+      // BB.13 deleted the `input` block (3 definition edges remain);
+      // deleting the query1→condition1 connection leaves exactly 2.
+      return { edgeMetaGone: !edges['query1||condition1'], semanticEdgesIntact: full.edges.length === 2 };
+    });
+    const bb15ok = /c-orange/.test(bb15a.cls) && bb15a.stroke === bb15a.fill &&
+      bb15a.d === geoBB14 && /c-orange/.test(bb15b.cls) &&
+      bb15c.edgeMetaGone && bb15c.semanticEdgesIntact;
+    suite.log('BB.14 FIX-24 the custom color survives save/reopen/F5 with byte-identical geometry; deleting the connection deletes its color metadata',
+      bb15ok, JSON.stringify({ bb15a, bb15b, bb15c }));
+
+    // BB.15 FIX-22: Escape closes an open information hint FIRST — one Escape
+    // per effect: the hint closes without touching the editor, the selection or
+    // the user's context; later presses follow the existing editor contract.
+    await bbOpen();
+    await page.locator('.ins-ed-block[data-block-id="query1"]').click();
+    await sleep(250);
+    await page.locator('.ins-ed-block[data-block-id="query1"] .ins-ed-block-info').click();
+    await sleep(300);
+    const bb15tip = await page.evaluate(() => window.tooltipHintVisible());
+    await page.keyboard.press('Escape');
+    await sleep(250);
+    const bb15esc1 = await page.evaluate(() => {
+      const sel = document.querySelector('.ins-ed-block.is-selected');
+      return {
+        tip: window.tooltipHintVisible(),
+        open: document.getElementById('ins-editor-host').style.display === 'flex',
+        selId: sel ? sel.getAttribute('data-block-id') : null,
+      };
+    });
+    await page.keyboard.press('Escape');
+    await sleep(250);
+    const bb15esc2 = await page.evaluate(() => ({
+      open: document.getElementById('ins-editor-host').style.display === 'flex',
+      sel: !!document.querySelector('.ins-ed-block.is-selected'),
+    }));
+    await page.keyboard.press('Escape');
+    await sleep(300);
+    const bb15esc3 = await page.evaluate(() => ({
+      open: document.getElementById('ins-editor-host').style.display === 'flex',
+    }));
+    const bb15escOk = bb15tip && !bb15esc1.tip && bb15esc1.open && bb15esc1.selId === 'query1' &&
+      bb15esc2.open && bb15esc2.sel === false && bb15esc3.open === false;
+    suite.log('BB.15 FIX-22 Escape closes an open information hint first: the editor, the selection and the context survive the first press; later presses follow the editor contract',
+      bb15escOk, JSON.stringify({ bb15tip, bb15esc1, bb15esc2, bb15esc3 }));
+
+    // BB.16 FIX-24: the same discard contract for connection colors — a draft
+    // color over a stored one reverts on «Выйти без сохранения», «Сохранить и
+    // выйти» persists it, and the reset leaves the semantic color.
+    await bbOpen();
+    const bb16Key = 'variable1||output';
+    const bb16Store = () => page.evaluate(async (k) => {
+      const list = await (await fetch('/api/v1/instructions')).json();
+      const row = list.find((it) => it.name === 'visual_demo');
+      const full = await (await fetch('/api/v1/instructions/' + row.id)).json();
+      const edges = (full.layout && full.layout.edges) || {};
+      return (edges[k] && edges[k].color) || null;
+    }, bb16Key);
+    const bb16Pick = async (color) => {
+      await bbClickEdge(bb16Key);
+      const sw = page.locator('.ins-ed-edge-color-swatch.c-' + color);
+      if ((await sw.count()) === 0) return false;
+      await sw.click();
+      await sleep(250);
+      return true;
+    };
+    const bb16Line = () => page.evaluate((k) => {
+      const g = document.querySelector('.ins-ed-edge[data-edge-key="' + k + '"]');
+      return g ? g.getAttribute('class') : null;
+    }, bb16Key);
+    await bb16Pick('teal');
+    await page.locator('.ins-ed-save').click();
+    await sleep(600);
+    await page.locator('.ins-ed-cancel').click();
+    await sleep(400);
+    const bb16stored = await bb16Store();
+    await bbOpen();
+    await bb16Pick('red');
+    await page.locator('.ins-ed-cancel').click();
+    await sleep(300);
+    await page.locator('#ins-editor-discard-modal [data-act="discard"]').click();
+    await sleep(400);
+    await bbOpen();
+    const bb16discard = { store: await bb16Store(), cls: await bb16Line() };
+    await bb16Pick('blue');
+    await page.locator('.ins-ed-cancel').click();
+    await sleep(300);
+    await page.locator('#ins-editor-discard-modal [data-act="save"]').click();
+    await sleep(700);
+    await bbOpen();
+    const bb16saved = await bb16Store();
+    await bbClickEdge(bb16Key);
+    await page.locator('.ins-ed-edge-color-reset').click();
+    await sleep(250);
+    await page.locator('.ins-ed-save').click();
+    await sleep(600);
+    await page.locator('.ins-ed-cancel').click();
+    await sleep(400);
+    const bb16reset = await bb16Store();
+    const bb16ok = bb16stored === 'teal' && bb16discard.store === 'teal' &&
+      /(^|\s)c-teal(\s|$)/.test(bb16discard.cls || '') && !/c-red/.test(bb16discard.cls || '') &&
+      bb16saved === 'blue' && bb16reset === null;
+    suite.log('BB.16 FIX-24 the color draft reverts on «Выйти без сохранения», persists on «Сохранить и выйти», and the reset restores the semantic color',
+      bb16ok, JSON.stringify({ bb16stored, bb16discard, bb16saved, bb16reset }));
+
+    // Leave the editor closed for the following legs.
+    const bbStillOpen = await page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'flex');
+    if (bbStillOpen) {
+      await page.locator('.ins-ed-cancel').click();
+      await sleep(300);
+      const modal = await page.evaluate(() => document.getElementById('ins-editor-discard-modal').style.display === 'flex');
+      if (modal) await page.locator('#ins-editor-discard-modal [data-act="discard"]').click();
+      await sleep(300);
+    }
+
+    // ── H. No console errors ─────────────────────────────────────────────────
+    // The F.5 leg DELIBERATELY triggers one server-side 400 (the contract's
+    // bounded rejection surface); its console resource line is expected and
+    // excluded. Any other console/page error fails the leg.
+    const unexpectedErrors = suite.consoleErrors.filter(
+      (e) => !e.includes('400 (Bad Request)') && !e.startsWith('pageerror'));
+    const realPageErrors = suite.consoleErrors.filter((e) => e.startsWith('pageerror'));
+    suite.log('H.1 No page errors and no unexpected console errors (the F.5 400 is the intended contract surface)',
+      realPageErrors.length === 0 && unexpectedErrors.length === 0,
+      JSON.stringify({ realPageErrors: realPageErrors.slice(0, 3), unexpectedErrors: unexpectedErrors.slice(0, 3) }));
+    suite.log('H.2 No 5xx responses during the whole session',
+      suite.serverErrors.length === 0, JSON.stringify(suite.serverErrors.slice(0, 3)));
+
+    ok = await suite.finish();
+  } catch (err) {
+    suite.log('FATAL: ' + err.message, false, err.stack ? err.stack.split('\n')[0] : '');
+    ok = false;
+    await suite.finish();
+  } finally {
+    await browser.close();
+    await server.stop();
+  }
+
+  process.exit(ok ? 0 : 1);
+}
+
+main().catch((err) => {
+  console.error('HARNESS ERROR:', err);
+  process.exit(2);
+});

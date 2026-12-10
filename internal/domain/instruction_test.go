@@ -444,6 +444,55 @@ func TestValidateInstructionLayout(t *testing.T) {
 	assertReason(t, ValidateInstructionLayout(&InstructionLayout{Viewport: InstructionViewport{Zoom: math.NaN()}}), "invalid_layout_zoom")
 }
 
+// TestValidateInstructionLayoutVisualMetadata is the bounded contract for the
+// I-5A FIX-23/FIX-24 editor visual metadata (Owner-ratified 2026-12-10): the
+// per-block comment is rune-length bounded, the per-edge color token belongs to
+// the closed palette ("" = no custom color), and the edge entry count is
+// bounded. Every violation is a bounded reason token; the metadata survives the
+// JSON round trip unchanged (the persisted storage contract).
+func TestValidateInstructionLayoutVisualMetadata(t *testing.T) {
+	ok := &InstructionLayout{
+		Blocks: map[string]InstructionBlockLayout{
+			"in1": {X: 0, Y: 0, Comment: "Комментарий пользователя"},
+		},
+		Edges: map[string]InstructionEdgeVisual{
+			"in1||out1": {Color: "green"},
+			"q1||true":  {Color: ""},
+		},
+	}
+	if err := ValidateInstructionLayout(ok); err != nil {
+		t.Fatalf("valid visual metadata rejected: %v", err)
+	}
+	assertReason(t, ValidateInstructionLayout(&InstructionLayout{
+		Blocks: map[string]InstructionBlockLayout{"a": {X: 0, Y: 0, Comment: strings.Repeat("я", InstructionLayoutCommentMaxRunes+1)}},
+	}), "layout_comment_too_long")
+	if err := ValidateInstructionLayout(&InstructionLayout{
+		Blocks: map[string]InstructionBlockLayout{"a": {X: 0, Y: 0, Comment: strings.Repeat("я", InstructionLayoutCommentMaxRunes)}},
+	}); err != nil {
+		t.Fatalf("comment at the bound must be valid, got %v", err)
+	}
+	assertReason(t, ValidateInstructionLayout(&InstructionLayout{
+		Edges: map[string]InstructionEdgeVisual{"e": {Color: "magenta"}},
+	}), "layout_invalid_edge_color")
+	tooMany := &InstructionLayout{Edges: map[string]InstructionEdgeVisual{}}
+	for i := 0; i <= InstructionLayoutMaxEdges; i++ {
+		tooMany.Edges["e"+itoa(i)] = InstructionEdgeVisual{Color: "red"}
+	}
+	assertReason(t, ValidateInstructionLayout(tooMany), "layout_too_many_edges")
+
+	raw, err := json.Marshal(ok)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	back := &InstructionLayout{}
+	if err := json.Unmarshal(raw, back); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if back.Blocks["in1"].Comment != ok.Blocks["in1"].Comment || back.Edges["in1||out1"].Color != "green" {
+		t.Fatalf("visual metadata lost in the JSON round trip: %s", raw)
+	}
+}
+
 func itoa(i int) string {
 	if i == 0 {
 		return "0"

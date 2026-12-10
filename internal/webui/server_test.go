@@ -367,3 +367,72 @@ func TestEmbeddedJavaScriptDOMIDsExistInTemplate(t *testing.T) {
 		}
 	}
 }
+
+// TestEditorScriptI18nKeysAreLocalized extends the hard i18n rule to the I-5A
+// visual editor script: every literal tr('...') / infoButton('...') key in
+// editor.js and every data-i18n key in its discard-modal markup must exist in
+// BOTH dictionaries (a missed lookup records the raw key in window.i18nMissing
+// and renders it), and every block-registry display key declared by the Go
+// registry must carry a non-empty RU/EN translation.
+func TestEditorScriptI18nKeysAreLocalized(t *testing.T) {
+	ru := loadI18nDict(t, "ru")
+	en := loadI18nDict(t, "en")
+
+	jsSrc, err := fs.ReadFile(staticFS, "static/editor.js")
+	if err != nil {
+		t.Fatalf("read embedded editor.js: %v", err)
+	}
+	js := string(jsSrc)
+
+	used := map[string]bool{}
+	literalRe := regexp.MustCompile(`(?:tr|infoButton)\('([a-z0-9_.]+)'\)`)
+	for _, m := range literalRe.FindAllStringSubmatch(js, -1) {
+		used[m[1]] = true
+	}
+	htmlSrc, err := fs.ReadFile(templateFS, "templates/index.html")
+	if err != nil {
+		t.Fatalf("read embedded index.html: %v", err)
+	}
+	attrRe := regexp.MustCompile(`data-i18n(?:-aria)?="([a-z0-9_.]+)"`)
+	for _, m := range attrRe.FindAllStringSubmatch(string(htmlSrc), -1) {
+		if strings.HasPrefix(m[1], "editor.") {
+			used[m[1]] = true
+		}
+	}
+
+	for _, k := range func() []string {
+		out := make([]string, 0, len(used))
+		for k := range used {
+			out = append(out, k)
+		}
+		sort.Strings(out)
+		return out
+	}() {
+		if ru[k] == "" {
+			t.Errorf("editor.js references i18n key %q which is missing in ru.json", k)
+		}
+		if en[k] == "" {
+			t.Errorf("editor.js references i18n key %q which is missing in en.json", k)
+		}
+	}
+
+	registrySrc, err := os.ReadFile(filepath.Join("..", "instructions", "registry.go"))
+	if err != nil {
+		t.Fatalf("read instructions/registry.go: %v", err)
+	}
+	displayRe := regexp.MustCompile(`BlockDisplay\{"([a-z0-9_.]+)", "([a-z0-9_.]+)", "([a-z0-9_.]+)"\}`)
+	matches := displayRe.FindAllStringSubmatch(string(registrySrc), -1)
+	if len(matches) == 0 {
+		t.Fatal("no BlockDisplay entries found in instructions/registry.go")
+	}
+	for _, m := range matches {
+		for _, key := range []string{m[1], m[2], m[3]} {
+			if ru[key] == "" {
+				t.Errorf("registry display key %q is missing in ru.json", key)
+			}
+			if en[key] == "" {
+				t.Errorf("registry display key %q is missing in en.json", key)
+			}
+		}
+	}
+}

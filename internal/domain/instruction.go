@@ -167,9 +167,29 @@ const (
 )
 
 // InstructionBlockLayout is one block's canvas position (non-semantic).
+// Comment is the optional per-instance user note (I-5A FIX-23, Owner-ratified
+// 2026-12-10): non-semantic editor metadata — never a block execution
+// parameter, never read by validation or the engine.
 type InstructionBlockLayout struct {
-	X float64 `json:"x"`
-	Y float64 `json:"y"`
+	X       float64 `json:"x"`
+	Y       float64 `json:"y"`
+	Comment string  `json:"comment,omitempty"`
+}
+
+// InstructionEdgeVisual is one connection's visual metadata (I-5A FIX-24,
+// Owner-ratified 2026-12-10): the user-chosen stroke color token. Non-semantic
+// — the graph semantics (ports, branches, bindings) are unaffected; the empty
+// color means "no custom color" and the semantic branch color applies.
+type InstructionEdgeVisual struct {
+	Color string `json:"color,omitempty"`
+}
+
+// InstructionEdgePalette is the closed set of user-selectable edge color
+// tokens (I-5A FIX-24). Stored values outside this set (and outside "") are
+// rejected by the bounded layout check with a bounded reason token.
+var InstructionEdgePalette = map[string]bool{
+	"gray": true, "green": true, "red": true, "yellow": true,
+	"blue": true, "purple": true, "teal": true, "orange": true,
 }
 
 // InstructionViewport is the editor's view state (non-semantic).
@@ -184,6 +204,7 @@ type InstructionViewport struct {
 // the engine; layout-only changes never increment Revision.
 type InstructionLayout struct {
 	Blocks   map[string]InstructionBlockLayout `json:"blocks,omitempty"`
+	Edges    map[string]InstructionEdgeVisual  `json:"edges,omitempty"`
 	Viewport InstructionViewport               `json:"viewport,omitempty"`
 }
 
@@ -216,6 +237,13 @@ const (
 	InstructionLayoutMaxBlocks  = 512
 	InstructionLayoutCoordLimit = 1e7
 	InstructionLayoutZoomMax    = 16
+
+	// Editor visual metadata bounds (I-5A FIX-23/FIX-24, Owner-ratified
+	// 2026-12-10): block comments and per-edge colors are non-semantic layout
+	// metadata, but they are persisted, so their stored shape is bounded in the
+	// same review-C style (bounded reason tokens, no opaque marshal failures).
+	InstructionLayoutCommentMaxRunes = 2048
+	InstructionLayoutMaxEdges        = 512
 )
 
 var (
@@ -272,6 +300,12 @@ func (e *InstructionEntry) Clone() *InstructionEntry {
 				lc.Blocks[k] = v
 			}
 		}
+		if e.Layout.Edges != nil {
+			lc.Edges = make(map[string]InstructionEdgeVisual, len(e.Layout.Edges))
+			for k, v := range e.Layout.Edges {
+				lc.Edges[k] = v
+			}
+		}
 		cp.Layout = &lc
 	}
 	return &cp
@@ -287,6 +321,12 @@ func (l *InstructionLayout) Clone() *InstructionLayout {
 		cp.Blocks = make(map[string]InstructionBlockLayout, len(l.Blocks))
 		for k, v := range l.Blocks {
 			cp.Blocks[k] = v
+		}
+	}
+	if l.Edges != nil {
+		cp.Edges = make(map[string]InstructionEdgeVisual, len(l.Edges))
+		for k, v := range l.Edges {
+			cp.Edges[k] = v
 		}
 	}
 	return &cp
@@ -591,9 +631,10 @@ func validateInstructionSize(e *InstructionEntry) error {
 
 // ValidateInstructionLayout checks the persisted layout bounds (bounded I-1
 // review C): a nil layout is valid (it means "cleared"); otherwise the block
-// count, every coordinate and the viewport are bounded and must be finite.
-// Reasons are bounded tokens. Layout remains non-semantic — this check bounds
-// the stored shape only and never influences execution.
+// count, every coordinate, the viewport, the per-block comment length (I-5A
+// FIX-23) and the per-edge color token (I-5A FIX-24) are bounded. Reasons are
+// bounded tokens. Layout remains non-semantic — this check bounds the stored
+// shape only and never influences execution.
 func ValidateInstructionLayout(l *InstructionLayout) error {
 	if l == nil {
 		return nil
@@ -610,6 +651,23 @@ func ValidateInstructionLayout(l *InstructionLayout) error {
 		b := l.Blocks[id]
 		if !finiteCoord(b.X) || !finiteCoord(b.Y) || math.Abs(b.X) > InstructionLayoutCoordLimit || math.Abs(b.Y) > InstructionLayoutCoordLimit {
 			return fmt.Errorf("invalid_layout_coordinates: block %s", id)
+		}
+		if utf8.RuneCountInString(b.Comment) > InstructionLayoutCommentMaxRunes {
+			return fmt.Errorf("layout_comment_too_long: block %s", id)
+		}
+	}
+	if len(l.Edges) > InstructionLayoutMaxEdges {
+		return fmt.Errorf("layout_too_many_edges: %d entries exceeds the %d entry limit", len(l.Edges), InstructionLayoutMaxEdges)
+	}
+	edgeIDs := make([]string, 0, len(l.Edges))
+	for k := range l.Edges {
+		edgeIDs = append(edgeIDs, k)
+	}
+	sort.Strings(edgeIDs)
+	for _, k := range edgeIDs {
+		c := l.Edges[k].Color
+		if c != "" && !InstructionEdgePalette[c] {
+			return fmt.Errorf("layout_invalid_edge_color: edge %s", k)
 		}
 	}
 	v := l.Viewport

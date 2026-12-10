@@ -26,6 +26,23 @@
     --log-stdout: #4ade80;
     --log-stderr: #f87171;
     --log-system: #60a5fa;
+    /* Visual-editor block-category tokens (I-5A-UI-POLISH, dark): ONE
+       theme-aware set shared by the catalog, the canvas blocks and the
+       properties panel — a category always carries the same color. Color is
+       an additional cue only: every category also owns an icon and a
+       localized name, so color is never the only identifier. */
+    --ed-cat-input: #60a5fa;   /* Ввод / Input — синий */
+    --ed-cat-query: #2dd4bf;   /* Запрос / Query — бирюзовый */
+    --ed-cat-command: #a78bfa; /* Команда / Command — фиолетовый */
+    --ed-cat-logic: #fbbf24;   /* Логика / Logic — янтарный */
+    --ed-cat-output: #4ade80;  /* Вывод / Output — зелёный */
+    --ed-grid-dot: #23253e;
+    /* FIX-24 (I-5A, Owner 2026-12-10): the connection-color palette tokens
+       without an existing semantic counterpart; gray/green/red/yellow/blue
+       reuse the shared tokens directly. */
+    --ed-pal-purple: #a78bfa;
+    --ed-pal-teal: #2dd4bf;
+    --ed-pal-orange: #fb923c;
     --font: 'Segoe UI', system-ui, -apple-system, sans-serif;
     --font-mono: 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
 }
@@ -54,6 +71,15 @@
     --log-stdout: #1a7a3a;
     --log-stderr: #c0392b;
     --log-system: #2471a3;
+    --ed-cat-input: #2563eb;
+    --ed-cat-query: #0d9488;
+    --ed-cat-command: #7c3aed;
+    --ed-cat-logic: #b45309;
+    --ed-cat-output: #15803d;
+    --ed-grid-dot: #d3d7e0;
+    --ed-pal-purple: #7c3aed;
+    --ed-pal-teal: #0d9488;
+    --ed-pal-orange: #ea580c;
 }
 
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -207,7 +233,11 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
 
 /* Logo */
 .logo { display: flex; align-items: center; gap: 10px; margin-bottom: 0.5rem; }
-.sidebar-logo { display: flex; align-items: center; gap: 8px; padding: 1rem 1.2rem; flex: 0 0 auto; }
+/* FIX-16 (Owner 2026-12-10, round 4): ONE fixed-height logo row anchors the
+   collapse toggle in BOTH states — the expanded row was already 58 px tall
+   (2×1rem padding + the 30 px logo), so the collapsed row states the same
+   height explicitly and the button's centre never moves between states. */
+.sidebar-logo { display: flex; align-items: center; gap: 8px; padding: 1rem 1.2rem; height: 58px; flex: 0 0 auto; }
 /* Owner-approved brand mark: theme-aware logo variant swap, aspect ratio preserved */
 .brand-logo { display: none; height: 34px; width: auto; flex-shrink: 0; }
 .brand-logo-dark { display: block; }
@@ -218,6 +248,73 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
 #login-modal .logo { justify-content: center; }
 #login-modal .brand-logo { height: 48px; }
 #login-modal h2 { text-align: center; }
+
+/* I-5A FIX-14 (Owner clarification 2026-12-10): the collapsible main menu.
+   Expanded: the brand gear + the GoAl wordmark on the left, the collapse
+   button on the RIGHT of the logo row (logo level). Collapsed: a 56 px icon
+   rail — the gear stays on top, only the section icons remain, and the
+   expand button sits to the right of the gear, straddling the panel /
+   workspace boundary (the panel never widens to fit it; the button never
+   moves under the gear or to the bottom). The state is a pure view
+   preference in localStorage; the mobile drawer is untouched. */
+/* FIX-16: the compact gear belongs to the COLLAPSED rail only — expanded and
+   the mobile drawer show the full GoAl logo (which carries its own gear
+   emblem), so the standalone gear is hidden and occupies no space. */
+.brand-gear { width: 22px; height: 22px; flex-shrink: 0; display: none; }
+/* The mobile drawer's standard close cross — visible inside the drawer only. */
+.drawer-close-btn { display: none; margin-left: auto; }
+/* The .sidebar-logo prefix outranks the shared 44 px .icon-btn base contract
+   regardless of source order (the base rule lives further down the file). */
+.sidebar-logo .nav-collapse-btn { margin-left: auto; width: 30px; height: 30px; color: var(--text-muted); }
+.sidebar-logo .nav-collapse-btn svg { width: 18px; height: 18px; }
+.sidebar-logo .nav-collapse-btn:hover { color: var(--text-primary); }
+/* FIX-25 (I-5A round 5, Owner 2026-12-10): the collapsed look applies in the
+   WHOLE normal sidebar mode (>=769 px), not only >=1025 px. The mobile drawer
+   (<=768 px) hides the toggle and stays untouched by these rules, so a saved
+   desktop collapse state can never hide the drawer's labels. */
+@media (min-width: 769px) {
+    body.nav-collapsed { --sidebar-w: 56px; }
+    /* The straddling button must not be clipped by the sidebar's overflow
+       guard; .sidebar-body keeps its own scroll host, so nothing else moves.
+       The explicit widths outrank the <=1024 px band's fixed 200 px column so
+       the collapsed rail is real at 769-1024 px too (FIX-25). */
+    body.nav-collapsed .sidebar { overflow: visible; width: 56px; }
+    body.nav-collapsed .main-content { margin-left: 56px; }
+    body.nav-collapsed .sidebar-logo { position: relative; padding: 0 10px; justify-content: center; }
+    body.nav-collapsed .brand-gear { display: block; }
+    body.nav-collapsed .sidebar .brand-logo { display: none; }
+    /* FIX-16: the expand control is a thin tab ON the panel's right border —
+       it straddles the boundary, carries the panel background with no left
+       border (merging into the panel edge instead of floating beside it) and
+       stays clear of the centred gear (10 px). The ::before keeps a
+       touch-sized hit area without growing the visible size; the vertical
+       centre is the logo row's centre — the SAME position as expanded. */
+    body.nav-collapsed .nav-collapse-btn {
+        position: absolute; top: 50%; right: -7px; transform: translateY(-50%);
+        margin-left: 0; width: 14px; height: 28px; padding: 0;
+        background: var(--bg-secondary); border: 1px solid var(--border); border-left: none;
+        border-radius: 0 6px 6px 0;
+    }
+    body.nav-collapsed .nav-collapse-btn::before { content: ''; position: absolute; inset: -12px; }
+    body.nav-collapsed .sidebar-logo .nav-collapse-btn svg { width: 12px; height: 12px; }
+    body.nav-collapsed .nav-collapse-btn:hover { background: var(--bg-input); }
+    body.nav-collapsed .sidebar-label,
+    body.nav-collapsed .sidebar-divider { display: none; }
+    /* FIX-19-R2: collapsed, the footer toggles STAY reachable — the two
+       buttons stack vertically, centred in the rail, and the rail width never
+       grows. The server status indicator remains as the bare dot (the «Сервер»
+       label and the version cannot fit a 56 px rail); the auth row stays
+       hidden as before. */
+    body.nav-collapsed .sidebar-footer { padding: 0.5rem 6px; gap: 8px; align-items: center; }
+    body.nav-collapsed .sidebar-footer-controls { flex-direction: column; gap: 6px; }
+    body.nav-collapsed .server-status { justify-content: center; gap: 0; }
+    body.nav-collapsed .server-status > span[data-i18n] { display: none; }
+    body.nav-collapsed .server-version-inline { display: none; }
+    body.nav-collapsed .sidebar-auth { display: none; }
+    body.nav-collapsed .sidebar-nav { padding: 0.5rem 6px; }
+    body.nav-collapsed .nav-item { justify-content: center; gap: 0; padding: 10px 6px; }
+    body.nav-collapsed .nav-item span { display: none; }
+}
 
 /* App Shell */
 .app-shell { display: flex; min-height: 100vh; }
@@ -247,14 +344,22 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
 .nav-icon { width: 18px; height: 18px; flex-shrink: 0; }
 .sidebar-divider { height: 1px; background: var(--border); margin: 0.5rem 1rem; }
 .sidebar-label { font-size: 0.7rem; font-weight: 600; color: var(--text-muted); letter-spacing: 0.08em; padding: 0.4rem 1.2rem; }
-.sidebar-footer { flex: 0 0 auto; padding: 0.8rem 1rem; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
+/* FIX-19-R2 (I-5A round 5, Owner re-fix 2026-12-10): the sidebar footer
+   controls are ONE compact group of two toggle BUTTONS (theme icon + language
+   code) with a single unified height — never dropdowns, never stretched to
+   fill the row. The theme button carries a 16 px SVG icon; the language button
+   carries the RU / ENG code. Both share the .icon-btn interaction contract
+   (hover, focus-visible); the scoped override below is what keeps them compact
+   against the shared 44 px .icon-btn base. */
+.sidebar-footer { flex: 0 0 auto; padding: 0.6rem 1rem; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
 .sidebar-footer-controls { display: flex; gap: 6px; }
-.mini-select {
-    padding: 4px 6px; border: 1px solid var(--border); border-radius: 4px;
-    background: var(--bg-input); color: var(--text-secondary); font-size: 0.75rem; font-family: var(--font);
-    cursor: pointer; flex: 1;
+.sidebar-footer-controls .footer-toggle {
+    width: 32px; height: 28px; padding: 0; border: 1px solid var(--border); border-radius: 4px;
+    background: var(--bg-input); color: var(--text-secondary);
+    font-size: 0.68rem; font-weight: 600; letter-spacing: 0.02em; font-family: var(--font);
 }
-.mini-select:focus { outline: none; border-color: var(--accent); }
+.sidebar-footer-controls .footer-toggle svg { width: 16px; height: 16px; }
+.sidebar-footer-controls .footer-toggle:hover { background: var(--bg-card); color: var(--text-primary); }
 .server-status { display: flex; align-items: center; gap: 6px; font-size: 0.78rem; color: var(--text-secondary); }
 .server-version-inline { font-size: 0.72rem; color: var(--text-muted); margin-left: auto; }
 .sidebar-auth { display: flex; align-items: center; justify-content: space-between; padding-top: 6px; border-top: 1px solid var(--border); }
@@ -726,6 +831,11 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
     box-shadow: var(--shadow); pointer-events: none;
 }
 .goal-tooltip.visible { display: block; }
+/* FIX-23 (I-5A, Owner 2026-12-10): the bounded scrollable variant of the ONE
+   canonical tooltip — long block comments wrap inside a capped box and stay
+   pointer-interactive so the full content is reachable; every other hint
+   keeps the plain pointer-events-none contract above. */
+.goal-tooltip.is-scrollable { max-height: 50vh; overflow-y: auto; pointer-events: auto; }
 .empty-state-desc { font-size: 0.8rem; color: var(--text-muted); margin: 0 0 0.9rem; max-width: 440px; margin-left: auto; margin-right: auto; }
 
 /* Shared responsive contract (TABLE iff the table fits the ACTUAL content
@@ -868,6 +978,13 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
     }
     .sidebar.open { transform: translateX(0); }
     .mobile-topbar { display: flex; }
+    /* FIX-16: the mobile drawer is NOT the compact mode — one full GoAl logo
+       (the compact gear stays hidden by its base rule), section names visible,
+       the desktop collapse toggle hidden and the standard close cross shown.
+       The collapsed preference applies from 769 px up (FIX-25), so at <=768 px
+       a saved desktop collapse state can never hide the drawer's labels. */
+    .sidebar-logo .nav-collapse-btn { display: none; }
+    .drawer-close-btn { display: block; }
     .app-shell { flex-direction: column; }
     .main-content { margin-left: 0; margin-top: 52px; padding: 1rem; }
     /* List mode (table vs cards) follows the shared TABLE-iff-fits contract in
@@ -1258,3 +1375,320 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
 .field-label-row label { margin-bottom: 0; }
 .field-info { width: 18px; height: 18px; flex-shrink: 0; }
 .field-info svg { width: 16px; height: 16px; }
+
+/* ── Instructions visual editor (ADR 029 I-5A prototype) ─────────────────── */
+/* I-5A-UI-POLISH (Owner 2026-12-10): the editor inherits the common GoAl
+   design — shared components (.btn / .icon-btn / .filter-bar / .form-group /
+   #goaltip), the theme tokens and one spacing/radius scale. The category
+   color tokens (--ed-cat-*) are the editor's only new design vocabulary;
+   they resolve per surface through the [data-category] mapping below. */
+.ins-ed [data-category="input"] { --ed-cat: var(--ed-cat-input); }
+.ins-ed [data-category="query"] { --ed-cat: var(--ed-cat-query); }
+.ins-ed [data-category="command"] { --ed-cat: var(--ed-cat-command); }
+.ins-ed [data-category="logic"] { --ed-cat: var(--ed-cat-logic); }
+.ins-ed [data-category="output"] { --ed-cat: var(--ed-cat-output); }
+.ins-editor-host { display: none; position: fixed; inset: 0; z-index: 1100; background: var(--bg-primary); }
+/* The editor's unsaved-changes guard rides the shared modal style but must
+   stack above the full-screen editor host it guards. */
+#ins-editor-discard-modal { z-index: 1200; }
+.ins-editor-host .ins-ed { display: flex; flex-direction: column; width: 100%; height: 100%; }
+/* FIX-07 (Owner 2026-12-10): the editor top bar rides the STANDARD GoAl
+   button contract (.btn sizes, no editor-specific dimensions) and a compact
+   6 px vertical padding — the bar never grows taller than its content. */
+.ins-ed-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 16px; border-bottom: 1px solid var(--border); background: var(--bg-secondary); flex-wrap: wrap; }
+.ins-ed-top-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.ins-ed-top-right { display: flex; align-items: center; gap: 10px; }
+/* The existing GoAl brand gear (assets/brand/goal-icon.svg): the canonical
+   asset as-is, never redrawn and never the generic settings glyph. */
+.ins-ed-brand { width: 22px; height: 22px; flex-shrink: 0; display: block; }
+/* Top-bar hierarchy: the instruction title is primary; machine name and
+   revision are secondary metadata under it. Title and metadata share ONE
+   left edge inside .ins-ed-heading (the column owns the alignment). */
+.ins-ed-heading { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.ins-ed-title-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ins-ed-title-row .icon-btn { width: 18px; height: 18px; flex-shrink: 0; }
+.ins-ed-title-row .icon-btn svg { width: 16px; height: 16px; }
+.ins-ed-title { font-weight: 600; font-size: 1.02rem; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ins-ed-meta { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ins-ed-name { font-size: 0.78rem; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ins-ed-rev { font-size: 0.78rem; color: var(--text-secondary); white-space: nowrap; }
+/* Save state is a badge, not a bare word: one pill, a state dot, and a
+   clearly distinct dirty (warning) vs saved (neutral + success dot) look. */
+.ins-ed-state { display: inline-flex; align-items: center; gap: 6px; font-size: 0.78rem; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-card); white-space: nowrap; }
+.ins-ed-state-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); flex-shrink: 0; }
+.ins-ed-state.is-dirty { color: var(--warning); border-color: var(--warning); }
+.ins-ed-state.is-dirty .ins-ed-state-dot { background: var(--warning); }
+.ins-ed-state.is-saved { color: var(--text-secondary); }
+.ins-ed-state.is-saved .ins-ed-state-dot { background: var(--success); }
+.ins-ed-body { display: flex; flex: 1; min-height: 0; }
+.ins-ed-catalog { width: 240px; flex-shrink: 0; border-right: 1px solid var(--border); background: var(--bg-secondary); display: flex; flex-direction: column; min-height: 0; }
+.ins-ed-panel-head { display: flex; align-items: center; gap: 6px; padding: 10px 12px 6px; }
+/* The panel/canvas-head info icons are compact (the 18 px contract), never
+   the 44 px list-row action size. */
+.ins-ed-panel-head .icon-btn { width: 18px; height: 18px; }
+.ins-ed-panel-head .icon-btn svg { width: 16px; height: 16px; }
+.ins-ed-panel-title { font-weight: 600; font-size: 0.9rem; color: var(--text-primary); }
+/* FIX-13 (Owner 2026-12-10): the «Блоки» and «Свойства» panels collapse
+   INDEPENDENTLY — one toggle per panel head, each state stored locally and
+   restored when the editor reopens. Collapsed, a panel becomes a narrow
+   rail that keeps only its toggle (the chevron points back out); the canvas
+   takes the freed width and the edges re-measure (live port rects). The
+   compact 18 px icon contract applies to the toggle. */
+.panel-collapse-btn { margin-left: auto; width: 18px; height: 18px; flex-shrink: 0; color: var(--text-muted); }
+.panel-collapse-btn svg { width: 14px; height: 14px; }
+.panel-collapse-btn:hover { color: var(--text-primary); background: var(--bg-input); }
+.ins-ed-catalog.is-collapsed, .ins-ed-props.is-collapsed { width: 34px; }
+.ins-ed-catalog.is-collapsed .ins-ed-panel-head,
+.ins-ed-props.is-collapsed .ins-ed-panel-head { justify-content: center; padding: 10px 0 6px; }
+.ins-ed-catalog.is-collapsed .ins-ed-panel-title,
+.ins-ed-catalog.is-collapsed .ins-ed-panel-head .ctx-info,
+.ins-ed-catalog.is-collapsed .ins-ed-search-bar,
+.ins-ed-catalog.is-collapsed .ins-ed-cat-list,
+.ins-ed-props.is-collapsed .ins-ed-panel-title,
+.ins-ed-props.is-collapsed .ins-ed-panel-head .ctx-info,
+.ins-ed-props.is-collapsed .ins-ed-props-body { display: none; }
+.ins-ed-catalog.is-collapsed .panel-collapse-btn,
+.ins-ed-props.is-collapsed .panel-collapse-btn { margin-left: 0; }
+/* The catalog search rides the shared .filter-bar component (one themed
+   input contract, both themes); the wrapper only carries the panel spacing. */
+.ins-ed-search-bar { margin: 0 12px 8px; padding: 5px 8px; background: var(--bg-card); }
+.ins-ed-search { min-width: 0; flex: 1 1 auto; }
+.ins-ed-cat-list { overflow-y: auto; flex: 1; padding: 0 12px 12px; }
+/* Categories are visually separated groups: a colored icon + name header,
+   one divider between groups, compact single-line items (icon + name). The
+   technical type_id and the description live in the shared tooltip. */
+.ins-ed-cat-group { margin-bottom: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+.ins-ed-cat-group:last-child { border-bottom: none; margin-bottom: 0; padding-bottom: 0; }
+.ins-ed-cat-name { display: flex; align-items: center; gap: 6px; font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ed-cat, var(--text-muted)); padding: 2px 2px 5px; }
+.ins-ed-cat-icon { display: inline-flex; width: 15px; height: 15px; flex-shrink: 0; }
+.ins-ed-cat-icon svg { width: 15px; height: 15px; fill: currentColor; }
+.ins-ed-cat-item { display: flex; align-items: center; gap: 8px; min-width: 0; border: 1px solid var(--border); border-left: 3px solid var(--ed-cat, var(--border)); border-radius: var(--radius-sm); background: var(--bg-card); padding: 5px 8px; margin-bottom: 4px; cursor: pointer; user-select: none; -webkit-user-select: none; touch-action: none; }
+.ins-ed-cat-item:hover { background: var(--bg-card-hover); }
+.ins-ed-cat-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ins-ed-cat-item-icon { display: inline-flex; width: 16px; height: 16px; flex-shrink: 0; color: var(--ed-cat, var(--text-muted)); }
+.ins-ed-cat-item-icon svg { width: 16px; height: 16px; fill: currentColor; }
+.ins-ed-cat-item-name { font-size: 0.82rem; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ins-ed-cat-empty { font-size: 0.82rem; color: var(--text-muted); padding: 8px; }
+/* The type-preview selection ring (FIX-05): the selected catalog type is
+   marked with the accent, the same language as the canvas selection ring. */
+.ins-ed-cat-item.is-preview { border-color: var(--accent); border-left-color: var(--accent); }
+/* FIX-04 drag ghost: a transient preview of the block following the pointer
+   (fixed positioning, never hit-testable). It exists only while the drag is
+   in flight — nothing durable is created before a successful drop. */
+.ins-ed-ghost { position: fixed; z-index: 1300; width: 220px; min-height: 78px; box-sizing: border-box; border: 1px solid var(--border); border-left: 3px solid var(--ed-cat, var(--accent)); border-radius: var(--radius-sm); background: var(--bg-card); box-shadow: var(--shadow); padding: 8px 10px; opacity: 0.85; pointer-events: none; }
+/* Type-preview panel (FIX-05): the registry metadata of the selected type. */
+.ins-ed-props-desc { font-size: 0.82rem; color: var(--text-secondary); margin: 0 0 10px; overflow-wrap: anywhere; }
+.ins-ed-type-add { margin-bottom: 12px; }
+.ins-ed-props-rows .ins-ed-prop-label[data-required] { display: flex; align-items: center; gap: 6px; }
+.ins-ed-props-rows .ins-ed-prop-label[data-required]::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: 0 0 auto; }
+.ins-ed-canvas-wrap { flex: 1; position: relative; min-width: 0; display: flex; flex-direction: column; }
+/* The dot grid stays a quiet orientation aid: flat, low-contrast dots on the
+   dedicated --ed-grid-dot token (no volumetric effect, never competing with
+   the blocks). Grid snapping and the zoom/pan contract are unchanged. */
+.ins-ed-canvas { flex: 1; position: relative; overflow: hidden; cursor: grab; background-image: radial-gradient(var(--ed-grid-dot) 1.2px, transparent 1.2px); background-size: 24px 24px; touch-action: none; }
+.ins-ed-canvas.is-panning { cursor: grabbing; }
+/* The drop-target highlight is a quiet inset ring: the canvas already owns
+   the dot grid, so the affordance never adds geometry of its own. */
+.ins-ed-canvas.is-drop-target { box-shadow: inset 0 0 0 2px var(--accent); }
+.ins-ed-world { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
+/* FIX-06: the edge layer is its OWN world-transformed layer (.ins-ed-edge-world
+   carries the SAME transform string as .ins-ed-world), so edges, blocks,
+   arrows and hit areas share ONE coordinate system. The SVG box itself is
+   zero-sized at the layer origin; every edge paints in world coordinates
+   through overflow: visible. */
+.ins-ed-edge-world { position: absolute; top: 0; left: 0; width: 100%; height: 100%; transform-origin: 0 0; }
+/* The SVG carries a REAL canvas-sized viewport (100% of the layer box): a
+   zero-sized viewport makes Chromium cull the whole edge paint even with
+   overflow:visible — geometry APIs still measure correctly, so the cull is
+   screenshot-invisible and was caught only by the rendered acceptance
+   screenshots. overflow:visible keeps edges that extend past the canvas
+   viewport paintable (they are clipped by the canvas itself). */
+.ins-ed-edges { position: absolute; top: 0; left: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.ins-ed-edge { pointer-events: none; }
+/* Edges: neutral connections stay neutral; a condition branch is green
+   (true / Да) or red (false / Нет) through the shared success/danger
+   tokens. The text label remains the primary branch cue — color is an
+   additional identifier, never the only one. Selection is the accent +
+   a thicker stroke. */
+.ins-ed-edge-line { fill: none; stroke: var(--text-muted); stroke-width: 2; }
+.ins-ed-edge.is-true .ins-ed-edge-line { stroke: var(--success); }
+.ins-ed-edge.is-false .ins-ed-edge-line { stroke: var(--danger); }
+.ins-ed-edge.is-selected .ins-ed-edge-line { stroke: var(--accent); stroke-width: 3; }
+.ins-ed-edge-line.is-live { stroke: var(--accent); stroke-dasharray: 6 4; }
+.ins-ed-arrow-head { fill: var(--text-muted); }
+.ins-ed-arrow-head.is-true { fill: var(--success); }
+.ins-ed-arrow-head.is-false { fill: var(--danger); }
+/* FIX-24 (I-5A, Owner 2026-12-10): the user color of ONE connection is a
+   visual-only override. The rules sit between the semantic branch rules and
+   the selection rule on purpose: a custom color wins over the branch color,
+   the selection still wins over both (line AND marker — the shared marker id
+   swaps with the class, so line and arrow head never disagree). */
+.ins-ed-edge.c-gray .ins-ed-edge-line { stroke: var(--text-muted); }
+.ins-ed-edge.c-green .ins-ed-edge-line { stroke: var(--success); }
+.ins-ed-edge.c-red .ins-ed-edge-line { stroke: var(--danger); }
+.ins-ed-edge.c-yellow .ins-ed-edge-line { stroke: var(--warning); }
+.ins-ed-edge.c-blue .ins-ed-edge-line { stroke: var(--info); }
+.ins-ed-edge.c-purple .ins-ed-edge-line { stroke: var(--ed-pal-purple); }
+.ins-ed-edge.c-teal .ins-ed-edge-line { stroke: var(--ed-pal-teal); }
+.ins-ed-edge.c-orange .ins-ed-edge-line { stroke: var(--ed-pal-orange); }
+.ins-ed-arrow-head.is-selected { fill: var(--accent); }
+.ins-ed-arrow-head.c-gray { fill: var(--text-muted); }
+.ins-ed-arrow-head.c-green { fill: var(--success); }
+.ins-ed-arrow-head.c-red { fill: var(--danger); }
+.ins-ed-arrow-head.c-yellow { fill: var(--warning); }
+.ins-ed-arrow-head.c-blue { fill: var(--info); }
+.ins-ed-arrow-head.c-purple { fill: var(--ed-pal-purple); }
+.ins-ed-arrow-head.c-teal { fill: var(--ed-pal-teal); }
+.ins-ed-arrow-head.c-orange { fill: var(--ed-pal-orange); }
+/* The compact palette in the connection properties: round swatches on the
+   shared .icon-btn contract; the current choice carries the accent ring. */
+.ins-ed-edge-color-swatches { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.ins-ed-edge-color-swatch {
+    width: 22px; height: 22px; border-radius: 50%; padding: 0;
+    border: 2px solid var(--border); background: var(--swatch, transparent);
+}
+.ins-ed-edge-color-swatch:hover { background: var(--swatch, transparent); }
+.ins-ed-edge-color-swatch.is-current { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-subtle); }
+.ins-ed-edge-color-swatch.c-gray { --swatch: var(--text-muted); }
+.ins-ed-edge-color-swatch.c-green { --swatch: var(--success); }
+.ins-ed-edge-color-swatch.c-red { --swatch: var(--danger); }
+.ins-ed-edge-color-swatch.c-yellow { --swatch: var(--warning); }
+.ins-ed-edge-color-swatch.c-blue { --swatch: var(--info); }
+.ins-ed-edge-color-swatch.c-purple { --swatch: var(--ed-pal-purple); }
+.ins-ed-edge-color-swatch.c-teal { --swatch: var(--ed-pal-teal); }
+.ins-ed-edge-color-swatch.c-orange { --swatch: var(--ed-pal-orange); }
+/* "Standard" = no custom color: an empty ring with a neutral slash. */
+.ins-ed-edge-color-swatch.c-standard { --swatch: transparent; position: relative; }
+.ins-ed-edge-color-swatch.c-standard::after {
+    content: ''; position: absolute; left: 3px; right: 3px; top: 50%; height: 2px;
+    background: var(--text-muted); transform: rotate(-45deg);
+}
+/* FIX-23: the comment textarea uses the ordinary interface font (the shared
+   .form-group textarea rule forces the mono font, meant for config JSON). */
+.ins-ed-comment { font-family: var(--font); font-size: 0.85rem; }
+.ins-ed-edge-hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
+.ins-ed-edge-del-hit { fill: transparent; pointer-events: all; cursor: pointer; }
+.ins-ed-edge-del-glyph { stroke: var(--danger); stroke-width: 2; opacity: 0; pointer-events: none; }
+.ins-ed-edge:hover .ins-ed-edge-del-glyph, .ins-ed-edge.is-selected .ins-ed-edge-del-glyph { opacity: 1; }
+.ins-ed-edge-port { font-size: 11px; fill: var(--text-secondary); }
+.ins-ed-live-dot { fill: var(--accent); }
+/* Canvas block: moderately rounded corners, the category color as a left
+   accent + header icon (never duplicated as text), the readable name on
+   top, the technical id as smaller secondary metadata. Hover changes only
+   the surface, never the geometry; selection is a noticeable category-color
+   ring. Ports stay clearly visible on both edges. */
+.ins-ed-block { position: absolute; border: 1px solid var(--border); border-left: 3px solid var(--ed-cat, var(--border)); border-radius: var(--radius-sm); background: var(--bg-card); box-shadow: var(--shadow); padding: 8px 10px; cursor: move; user-select: none; }
+.ins-ed-block:hover { background: var(--bg-card-hover); }
+.ins-ed-block.is-selected { border-color: var(--ed-cat, var(--accent)); outline: 2px solid var(--ed-cat, var(--accent)); outline-offset: 1px; }
+.ins-ed-block.is-dragging { opacity: 0.85; }
+/* FIX-11: the head reserves the top-right corner zone (20 px) so the name
+   truncates BEFORE the corner-anchored delete X — the layout never shifts. */
+.ins-ed-block-head { display: flex; align-items: center; gap: 6px; min-width: 0; padding-right: 20px; }
+/* FIX-12: the per-block info trigger next to the name — compact, the shared
+   .ctx-info contract; its tooltip carries the Block Registry description. */
+.ins-ed-block-info { width: 16px; height: 16px; flex-shrink: 0; }
+.ins-ed-block-info svg { width: 14px; height: 14px; }
+.ins-ed-block-icon { display: inline-flex; width: 16px; height: 16px; flex-shrink: 0; color: var(--ed-cat, var(--text-muted)); }
+.ins-ed-block-icon svg { width: 16px; height: 16px; fill: currentColor; }
+.ins-ed-block-type { font-size: 0.85rem; font-weight: 600; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ins-ed-block-foot { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
+.ins-ed-block-id { font-size: 0.7rem; color: var(--text-muted); font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* FIX-09 + FIX-11 (Owner 2026-12-10): the compact danger X (the 44 px trash
+   is gone) is anchored as CLOSE AS POSSIBLE to the block's top-right corner
+   (1 px inset) and NEVER overlaps the ports or their labels — the topmost
+   port band starts below the 16 px X at every registry port count (the
+   condition block's true/false ports sit at 33 %/66 % of the block height).
+   Its space is ALWAYS reserved by the head's padding-right — the layout
+   never shifts when it appears (opacity only); the name and the info button
+   truncate before it. Shown on hover / focus / selection; on touch it is
+   reachable after selecting the block (a single-finger tap). The ::before
+   grows the hit area without any geometry change and never extends right
+   into the port column. */
+.ins-ed-block-del {
+    position: absolute; top: 1px; right: 1px; flex-shrink: 0;
+    width: 16px; height: 16px; padding: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    border: none; border-radius: 4px; background: transparent;
+    color: var(--danger); cursor: pointer;
+    opacity: 0; pointer-events: none;
+    transition: opacity 0.15s, background 0.15s;
+}
+.ins-ed-block-del::before { content: ''; position: absolute; top: -4px; right: 0; bottom: -4px; left: -4px; }
+.ins-ed-block-del svg { width: 12px; height: 12px; fill: currentColor; }
+.ins-ed-block:hover .ins-ed-block-del,
+.ins-ed-block.is-selected .ins-ed-block-del,
+.ins-ed-block:focus-within .ins-ed-block-del { opacity: 1; pointer-events: auto; }
+.ins-ed-block-del:hover { background: var(--bg-input); }
+.ins-ed-block-del:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ins-ed-port { position: absolute; width: 12px; height: 12px; border-radius: 50%; transform: translateY(-50%); }
+.ins-ed-port-out { right: -7px; border: 2px solid var(--ed-cat, var(--accent)); background: var(--bg-card); cursor: crosshair; padding: 0; }
+.ins-ed-port-out:hover { background: var(--ed-cat, var(--accent)); }
+.ins-ed-port-in { left: -7px; border: 2px solid var(--text-muted); background: var(--bg-card); }
+.ins-ed-port-label { position: absolute; right: 16px; top: 50%; transform: translateY(-50%); font-size: 0.65rem; color: var(--text-secondary); white-space: nowrap; pointer-events: none; }
+/* Compact zoom bar: shared GoAl button styles, one tight row. */
+.ins-ed-zoom { position: absolute; bottom: 10px; left: 10px; display: flex; align-items: center; gap: 2px; background: var(--bg-secondary); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 3px; box-shadow: var(--shadow); }
+.ins-ed-zoom-btn { width: 26px; height: 26px; border-radius: 5px; }
+.ins-ed-zoom-btn svg { width: 15px; height: 15px; }
+.ins-ed-zoom-val { background: none; border: none; color: var(--text-secondary); font-size: 0.75rem; cursor: pointer; min-width: 40px; padding: 3px 4px; border-radius: 5px; }
+.ins-ed-zoom-val:hover { color: var(--text-primary); background: var(--bg-input); }
+.ins-ed-reset { padding: 3px 8px; font-size: 0.75rem; }
+.ins-ed-props { width: 280px; flex-shrink: 0; border-left: 1px solid var(--border); background: var(--bg-secondary); display: flex; flex-direction: column; min-height: 0; }
+.ins-ed-props-body { overflow-y: auto; flex: 1; padding: 0 12px 12px; }
+.ins-ed-props-empty p { margin-bottom: 6px; }
+/* Selected-block header: the same category icon + color token as the catalog
+   and the canvas block; name on top, technical id/type as secondary
+   monospace metadata. Fields follow the shared GoAl form standard
+   (.form-group / .field-label-row / data-required) — one control styling. */
+.ins-ed-props-head { display: flex; align-items: flex-start; gap: 8px; margin: 10px 0 12px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+.ins-ed-props-icon { display: inline-flex; width: 18px; height: 18px; flex-shrink: 0; color: var(--ed-cat, var(--text-muted)); margin-top: 1px; }
+.ins-ed-props-icon svg { width: 18px; height: 18px; fill: currentColor; }
+/* The connection header speaks the same branch-color language as the canvas
+   edge it describes (true green / false red / neutral muted). */
+.ins-ed-props-head.is-true .ins-ed-props-icon { color: var(--success); }
+.ins-ed-props-head.is-false .ins-ed-props-icon { color: var(--danger); }
+.ins-ed-props-head.is-neutral .ins-ed-props-icon { color: var(--text-muted); }
+.ins-ed-props-head-text { min-width: 0; }
+.ins-ed-props-kind { font-weight: 600; font-size: 0.9rem; color: var(--text-primary); margin: 0 0 2px; overflow-wrap: anywhere; }
+.ins-ed-props-sub { display: flex; flex-direction: column; gap: 2px; }
+.ins-ed-props-id, .ins-ed-props-type { font-size: 0.72rem; color: var(--text-muted); font-family: var(--font-mono); overflow-wrap: anywhere; }
+.ins-ed-props-rows { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.ins-ed-prop-row { display: flex; justify-content: space-between; gap: 8px; font-size: 0.82rem; }
+.ins-ed-prop-label { color: var(--text-secondary); }
+.ins-ed-prop-value { color: var(--text-primary); font-family: var(--font-mono); word-break: break-all; }
+.ins-ed-field { margin-bottom: 10px; }
+.ins-ed-field select, .ins-ed-field input[type=text], .ins-ed-field input[type=number], .ins-ed-field textarea { width: 100%; }
+.ins-ed-field-note { display: block; margin-top: 2px; }
+.ins-ed-radio-group { display: flex; gap: 12px; flex-wrap: wrap; }
+.ins-ed-props-outputs { margin: 10px 0; }
+.ins-ed-props-outputs-title { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); margin-bottom: 4px; }
+.ins-ed-props-output { display: block; font-size: 0.72rem; color: var(--text-secondary); word-break: break-all; margin-bottom: 2px; }
+/* Destructive actions live in one separated danger zone at the bottom of the
+   panel, apart from the editing fields. */
+.ins-ed-props-danger { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+textarea.is-invalid, input.is-invalid { border-color: var(--danger); }
+body.ins-editor-open { overflow: hidden; }
+@media (max-width: 900px) {
+    .ins-ed-body { flex-direction: column; overflow-y: auto; }
+    .ins-ed-catalog, .ins-ed-props { width: 100%; border: none; border-bottom: 1px solid var(--border); max-height: 220px; }
+    .ins-ed-canvas-wrap { min-height: 320px; }
+    .ins-ed-top { padding: 8px 12px; }
+}
+/* FIX-21 (I-5A round 5, Owner 2026-12-10): the unsaved-changes dialog joins
+   the COMMON GoAl dialog standard — the action group is ONE compact row
+   right-aligned with the shared 8 px gap (the base .modal-actions contract),
+   the box is the shared content-sized width, and the three actions keep the
+   primary/secondary/danger hierarchy (outline danger leftmost, primary
+   rightmost, equal heights). Below 768 px the group stacks as full-width rows
+   so a 2+1 layout never appears. The save / keep / discard behaviour itself
+   is unchanged. */
+#ins-editor-discard-modal .modal-actions .btn { flex: 0 0 auto; white-space: nowrap; }
+/* The stacked (column) layout stretches widths, not heights, so the borderless
+   primary would end up 2 px shorter than the bordered ghost/danger buttons;
+   a same-color border keeps all three at one height without a visual change. */
+#ins-editor-discard-modal .modal-actions .btn-primary { border: 1px solid var(--accent); }
+#ins-editor-discard-modal .btn-danger { background: transparent; color: var(--danger); border: 1px solid var(--danger); }
+#ins-editor-discard-modal .btn-danger:hover:not(:disabled) { background: var(--danger); color: #fff; border-color: var(--danger); }
+@media (max-width: 768px) {
+    #ins-editor-discard-modal .modal-actions { flex-direction: column; }
+    #ins-editor-discard-modal .modal-actions .btn { width: 100%; }
+}

@@ -407,8 +407,8 @@ async function main() {
         hostHorizontalOverflow: host.scrollWidth - host.clientWidth,
         sidebarHorizontalOverflow: sb.scrollWidth - sb.clientWidth,
         footerInside: inViewport(foot),
-        themeVisible: inViewport(document.getElementById('set-theme')),
-        langVisible: inViewport(document.getElementById('set-lang')),
+        themeVisible: inViewport(document.getElementById('theme-toggle-btn')),
+        langVisible: inViewport(document.getElementById('lang-toggle-btn')),
         navCount: items.length,
         unreachable,
       };
@@ -1202,6 +1202,144 @@ async function main() {
       !!reduced && reduced.ringW > 0 && reduced.ringH > 0 && reduced.ringInStrip && reduced.ringInRow,
       reduced ? `ring=${reduced.ringW}x${reduced.ringH} in_strip=${reduced.ringInStrip} in_row=${reduced.ringInRow} row_h=${reduced.rowH}` : 'no probe');
     await rmContext.close();
+
+    // ── FIX-25 (I-5A round 5, Owner 2026-12-10): responsive sidebar collapse ──
+    // RED proven on the pre-fix build at 930x560 (E:/tmp/i5a-round5/
+    // fix25-red-probe.json): in the 769-1024 px band the toggle flipped
+    // aria-expanded / arrow / tooltip while the 200 px column and the section
+    // labels stayed — the collapsed CSS was gated at min-width 1025 px. The
+    // existing 195 legs never clicked the toggle in that band (the editor
+    // suite's collapse legs run at 1600x900, where the gate was live), which
+    // is why the regression was not caught.
+    const f25Measure = (pg) => pg.evaluate(() => {
+      const sb = document.querySelector('.sidebar');
+      const mc = document.querySelector('.main-content');
+      const btn = document.getElementById('nav-collapse-btn');
+      const label = document.querySelector('.sidebar-nav .nav-item span');
+      const lr = label ? label.getBoundingClientRect() : null;
+      const active = document.querySelector('.sidebar-nav .nav-item.is-active');
+      return {
+        sbW: Math.round(sb.getBoundingClientRect().width),
+        mainLeft: Math.round(mc.getBoundingClientRect().left),
+        labelVisible: !!(lr && lr.width > 0 && getComputedStyle(label).display !== 'none'),
+        toggleVisible: !!(btn && btn.getBoundingClientRect().width > 0),
+        aria: btn ? btn.getAttribute('aria-expanded') : null,
+        arrow: btn ? btn.innerHTML : null,
+        collapsed: document.body.classList.contains('nav-collapsed'),
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+        active: active ? active.textContent.trim() : null,
+        theme: document.documentElement.getAttribute('data-theme'),
+        lang: window.uiLang || document.documentElement.lang,
+        marker: !!window.__f25Marker,
+      };
+    });
+    const f25Tip = (pg) => pg.evaluate(() => {
+      const b = document.getElementById('nav-collapse-btn');
+      if (!b || b.getBoundingClientRect().width === 0) return null;
+      b.focus();
+      const t = document.getElementById('goaltip');
+      const txt = t && t.classList.contains('visible') ? t.textContent.trim() : null;
+      if (document.activeElement) document.activeElement.blur();
+      return txt;
+    });
+    const f25Reset = async (pg, w, lang, theme) => {
+      await pg.setViewportSize({ width: w, height: 560 });
+      await pg.evaluate(() => localStorage.setItem('goal_nav_collapsed', '0'));
+      if (lang || theme) {
+        await pg.evaluate((a) => {
+          if (a.lang) window.setLanguage(a.lang);
+          if (a.theme) window.setTheme(a.theme);
+        }, { lang, theme });
+      }
+      await pg.reload({ waitUntil: 'networkidle' });
+      await pg.waitForTimeout(350);
+    };
+    const F25_W = [1920, 1440, 1280, 1025, 1024, 960, 930, 900, 800, 769];
+    for (const w of F25_W) {
+      await f25Reset(page, w);
+      const before = await f25Measure(page);
+      const tipBefore = await f25Tip(page);
+      await page.locator('#nav-collapse-btn').click();
+      await page.waitForTimeout(300);
+      const after = await f25Measure(page);
+      const tipAfter = await f25Tip(page);
+      await page.locator('#nav-collapse-btn').click();
+      await page.waitForTimeout(300);
+      const back = await f25Measure(page);
+      const okW = before.toggleVisible && before.labelVisible && before.aria === 'true' &&
+        after.sbW === 56 && after.labelVisible === false && after.mainLeft === 56 &&
+        after.aria === 'false' && after.overflow <= 0 && before.overflow <= 0 &&
+        after.arrow !== before.arrow && !!tipBefore && !!tipAfter && tipBefore !== tipAfter &&
+        back.sbW === before.sbW && back.labelVisible === true && back.aria === 'true';
+      suite.log(`FIX-25 @${w}px: the manual collapse works in the normal sidebar mode (56 px rail, labels hidden, workspace expands, arrow/tooltip/aria agree, toggles back)`,
+        okW, JSON.stringify({ before, after, back, tipBefore, tipAfter }));
+    }
+    // The mobile drawer keeps its own contract and never inherits a saved
+    // desktop collapse: the toggle is hidden and the labels stay visible.
+    const f25Drawer = [];
+    for (const w of [768, 640, 375]) {
+      await f25Reset(page, w);
+      await page.evaluate(() => localStorage.setItem('goal_nav_collapsed', '1'));
+      await page.reload({ waitUntil: 'networkidle' });
+      await page.waitForTimeout(350);
+      const g = await f25Measure(page);
+      f25Drawer.push({ w, toggleHidden: !g.toggleVisible, labelsVisible: g.labelVisible, mainLeft: g.mainLeft });
+    }
+    suite.log('FIX-25 drawer band: at <=768 px the collapse toggle is hidden and a saved desktop collapse never hides the drawer labels',
+      f25Drawer.every((d) => d.toggleHidden && d.labelsVisible && d.mainLeft === 0),
+      JSON.stringify(f25Drawer));
+    // Resizing without a reload keeps the visual state and the saved preference
+    // in agreement across the breakpoints, including the round trip through the
+    // drawer band back into the normal sidebar mode.
+    await f25Reset(page, 1280);
+    await page.locator('#nav-collapse-btn').click();
+    await page.waitForTimeout(250);
+    await page.setViewportSize({ width: 930, height: 560 });
+    await page.waitForTimeout(250);
+    const f25At930 = await f25Measure(page);
+    await page.setViewportSize({ width: 768, height: 560 });
+    await page.waitForTimeout(250);
+    const f25At768 = await f25Measure(page);
+    await page.setViewportSize({ width: 930, height: 560 });
+    await page.waitForTimeout(250);
+    const f25Back930 = await f25Measure(page);
+    suite.log('FIX-25 resize without reload: collapse survives 1280->930, the drawer band keeps its contract, and returning restores the 56 px rail',
+      f25At930.sbW === 56 && f25At930.labelVisible === false &&
+      f25At768.toggleVisible === false && f25At768.labelVisible === true &&
+      f25Back930.sbW === 56 && f25Back930.labelVisible === false,
+      JSON.stringify({ f25At930, f25At768, f25Back930 }));
+    // The preference survives F5 in the normal sidebar mode.
+    await f25Reset(page, 930);
+    await page.locator('#nav-collapse-btn').click();
+    await page.waitForTimeout(250);
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForTimeout(350);
+    const f25F5 = await f25Measure(page);
+    await page.locator('#nav-collapse-btn').click();
+    await page.waitForTimeout(250);
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForTimeout(350);
+    const f25F5b = await f25Measure(page);
+    suite.log('FIX-25 F5: the collapsed preference (and its expansion) survives a reload at 930 px',
+      f25F5.sbW === 56 && f25F5.collapsed === true && f25F5b.sbW !== 56 && f25F5b.collapsed === false,
+      JSON.stringify({ f25F5, f25F5b }));
+    // RU/EN and Light/Dark at the Owner's width.
+    for (const combo of [['ru', 'dark'], ['en', 'light']]) {
+      await f25Reset(page, 930, combo[0], combo[1]);
+      await page.evaluate(() => { window.__f25Marker = true; });
+      const pre = await f25Measure(page);
+      const tipPre = await f25Tip(page);
+      await page.locator('#nav-collapse-btn').click();
+      await page.waitForTimeout(300);
+      const post = await f25Measure(page);
+      const tipPost = await f25Tip(page);
+      const want = combo[0] === 'ru' ? 'Развернуть меню' : 'Expand sidebar';
+      const okC = post.sbW === 56 && post.aria === 'false' && tipPost === want &&
+        post.marker === true && post.active === pre.active && post.theme === pre.theme;
+      suite.log(`FIX-25 ${combo[0]}/${combo[1]} @930px: collapse geometry, localized tooltip and preserved view/theme/marker (no reload)`,
+        okC, JSON.stringify({ pre, post, tipPre, tipPost }));
+    }
+    await page.setViewportSize({ width: 1920, height: 1080 });
 
     suite.log('no console errors', suite.consoleErrors.length === 0, suite.consoleErrors.slice(0, 3).join(' | '));
     suite.log('no server 5xx errors', suite.serverErrors.length === 0, JSON.stringify(suite.serverErrors.slice(0, 3)));

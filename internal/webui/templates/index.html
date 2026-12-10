@@ -256,9 +256,30 @@
         <div class="drawer-overlay" id="drawer-overlay" onclick="closeDrawer()"></div>
         <!-- Sidebar -->
         <aside class="sidebar" id="sidebar">
+            <!-- I-5A FIX-14 (Owner clarification 2026-12-10): the logo row is the
+                 collapse-toggle anchor. Expanded: brand gear + GoAl wordmark on the
+                 left, the collapse button on the right. Collapsed: the gear stays
+                 centred and the button sits to its right at the panel boundary.
+                 The wordmark images are decorative (the gear carries the single
+                 accessible "GoAl" name in both states); the button's icon, tooltip
+                 and aria-label follow the state and language from app.js. -->
             <div class="sidebar-logo">
+                <!-- FIX-16 (Owner 2026-12-10, round 4): the logo contract is
+                     EXACTLY ONE mark per state — expanded (desktop) and the
+                     mobile drawer show the full GoAl logo (the visible mark
+                     carries the single accessible "GoAl" name); the compact
+                     gear appears ONLY in the collapsed desktop rail, where
+                     the full logos are hidden. The hidden marks never occupy
+                     space. The drawer additionally owns the standard close
+                     cross (mobile only); the desktop collapse toggle is
+                     hidden inside the drawer. -->
+                <img class="brand-gear" src="/static/brand/goal-icon.svg" alt="GoAl">
                 <img class="brand-logo brand-logo-dark" src="/static/brand/goal-logo-dark.svg" alt="GoAl">
                 <img class="brand-logo brand-logo-light" src="/static/brand/goal-logo-light.svg" alt="GoAl">
+                <button type="button" class="icon-btn nav-collapse-btn" id="nav-collapse-btn"
+                        aria-controls="sidebar" aria-expanded="true" onclick="toggleNavCollapse()"></button>
+                <button type="button" class="modal-close drawer-close-btn" id="drawer-close-btn"
+                        data-i18n-aria="nav.drawer_close" aria-label="Закрыть" onclick="closeDrawer()">&times;</button>
             </div>
             <!-- I-4: the navigation region is the sidebar's only scroll host. The
                  logo above and the theme/language footer below sit outside it, so
@@ -311,17 +332,22 @@
                 </button>
             </nav>
             </div>
+            <!-- I-5A FIX-19-R2 (Owner re-fix 2026-12-10): the theme and language
+                 controls are ONE compact group of two toggle BUTTONS, never
+                 dropdowns. The theme button shows the icon of the action its
+                 click performs (sun while dark, moon while light) with a
+                 localized tooltip naming the target theme; the language button
+                 shows the current code (RU / ENG) with a tooltip naming the
+                 target language. Icon, tooltip and accessible name are
+                 rendered by app.js (renderThemeToggle / renderLangToggle) from
+                 the shared ICONS set and the single tooltip system; a stored
+                 "system" theme is resolved to the applied theme on the first
+                 press, which flips it to the opposite. Collapsed, both buttons
+                 stay reachable (vertical, centred, rail width unchanged). -->
             <div class="sidebar-footer">
                 <div class="sidebar-footer-controls">
-                    <select id="set-theme" class="mini-select" onchange="setTheme(this.value)" title="">
-                        <option value="system" data-i18n="settings.interface.theme.system">System</option>
-                        <option value="dark" data-i18n="settings.interface.theme.dark">Dark</option>
-                        <option value="light" data-i18n="settings.interface.theme.light">Light</option>
-                    </select>
-                    <select id="set-lang" class="mini-select" onchange="setLanguage(this.value)" title="">
-                        <option value="ru" data-i18n="settings.interface.language.ru">Рус</option>
-                        <option value="en" data-i18n="settings.interface.language.en">EN</option>
-                    </select>
+                    <button type="button" class="icon-btn footer-toggle" id="theme-toggle-btn" onclick="toggleTheme()"></button>
+                    <button type="button" class="icon-btn footer-toggle" id="lang-toggle-btn" onclick="toggleLanguage()">RU</button>
                 </div>
                 <div class="server-status">
                     <span class="status-dot online" id="server-dot"></span>
@@ -734,7 +760,7 @@
                 <div class="form-group"><label data-i18n="instructions.field.timeout" data-optional>Тайм-аут, секунд</label><input type="number" name="timeout_seconds" min="1" max="3600" value="30"></div>
                 <div class="form-group"><label data-i18n="instructions.field.max_steps" data-optional>Максимум шагов</label><input type="number" name="max_steps" min="1" max="256" value="128"></div>
                 <div class="form-group" id="instruction-revision-group" style="display:none;"><label data-i18n="instructions.field.revision" data-optional>Ревизия</label><input type="text" id="instruction-revision-value" readonly autocomplete="off"></div>
-                <div class="hint-text" id="instruction-create-hint" style="margin-bottom:1rem;" data-i18n="instructions.create.hint">Создаётся минимальный безопасный шаблон: вход → выход без побочных эффектов. Визуальный редактор появится в следующем этапе.</div>
+                <div class="hint-text" id="instruction-create-hint" style="margin-bottom:1rem;" data-i18n="instructions.create.hint">Создаётся минимальный безопасный шаблон: вход → выход без побочных эффектов. Схему можно доработать в визуальном редакторе (кнопка «Редактор» в строке инструкции).</div>
                 </div>
                 <div class="modal-actions"><span class="form-legend" data-i18n="form.legend">Обязательные поля</span><button type="submit" class="btn btn-primary" id="instruction-submit-btn" data-i18n="instructions.btn.create">Создать</button><button type="button" class="btn btn-ghost" onclick="closeModal('instruction-modal')" data-i18n="common.cancel">Отмена</button></div>
             </form>
@@ -803,7 +829,22 @@
         </div>
     </div>
 
+    <div id="ins-editor-host" class="ins-editor-host" style="display:none;" role="dialog" aria-modal="true" aria-label="Редактор инструкции / Instruction editor"></div>
+
+    <div id="ins-editor-discard-modal" class="modal-overlay" style="display:none;">
+        <div class="modal-box">
+            <div class="modal-header"><h2 data-i18n="editor.discard.title">Несохранённые изменения</h2><button type="button" class="modal-close" id="ins-editor-discard-x" data-i18n-aria="editor.discard.close" aria-label="Закрыть">&times;</button></div>
+            <p class="hint-text" data-i18n="editor.discard.body">В редакторе есть несохранённые изменения. Что сделать перед выходом?</p>
+            <div class="modal-actions">
+                <button type="button" class="btn btn-danger" data-act="discard" data-i18n="editor.discard.discard">Выйти без сохранения</button>
+                <button type="button" class="btn btn-ghost" data-act="keep" data-i18n="editor.discard.keep">Остаться</button>
+                <button type="button" class="btn btn-primary" data-act="save" data-i18n="editor.discard.save">Сохранить и выйти</button>
+            </div>
+        </div>
+    </div>
+
     <script src="/static/app.js"></script>
+    <script src="/static/editor.js"></script>
     <div id="goaltip" class="goal-tooltip" role="tooltip"></div>
 </body>
 </html>{{end}}
