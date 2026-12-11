@@ -2642,10 +2642,17 @@ async function main() {
       const d = byAct.discard, k = byAct.keep, s = byAct.save;
       if (!d || !k || !s) return { found: false };
       const hs = [d, k, s].map((b) => b.h);
-      // FIX-21: the box is the shared content-sized width (not a stretched
+      // FIX-21: the box is the content-sized dialog width (not a stretched
       // 640–680 px dialog) and the action group is ONE compact row right
       // aligned with the shared ~8 px gaps (never space-between across the
-      // full width).
+      // full width). I5A-CI-FIX-02 supplement (Owner 2026-12-11): the bound
+      // stays the ORIGINAL 520 px — the real post-fix measurements are
+      // boxW 463 (Windows, Segoe UI) and boxW 520 (WSL, DejaVu Sans: actionsW
+      // 476 + 2×22 padding, one row, overflow 0), so 520 passes on the
+      // corrected implementation on both platforms and still rejects the
+      // 640–680 px stretched legacy dialogs. The 560 px CSS cap is the
+      // dialog's own bound, not this assertion's; the WSL measurement sits
+      // exactly AT 520 (deterministic headless rendering, verified stable).
       const gapsOk = m.gaps.length === 2 && m.gaps.every((g) => g >= 6 && g <= 10);
       return {
         found: true,
@@ -2830,6 +2837,84 @@ async function main() {
       u5keep.modalClosed && u5keep.editorOpen && u5keep.dirty;
     suite.log('U.5 The three dialog actions are keyboard reachable by Tab (discard, keep, save) and Enter on «Остаться» keeps the dirty editor — keyboard semantics unchanged by the layout fix',
       u5ok, JSON.stringify({ u5Guard, u5order, u5tab, u5keepFocused, u5keep }));
+
+    // ── U.6. I5A-CI-FIX-02 permanent regression (Owner 2026-12-11): the
+    // action group's insufficient-width contract, independent of the system
+    // fonts. The FIX-21 CI failure was font-metric dependent: on wide-font
+    // platforms (DejaVu Sans) the three nowrap actions need ~457 px while the
+    // legacy 480 px box left only 436 px, so the group wrapped 2+1 (the exact
+    // Linux CI numbers: boxW 480, actionsW 436, widths 184/95/162, rowCount 2,
+    // rowOrder discard+keep,save). Two permanent legs, both font-independent:
+    //   Leg 1 (synthetic, RED/GREEN): constrain the dialog BOX below the
+    //   action row's natural width — the insufficient-width condition — and
+    //   require the group to NEVER partially wrap (2+1 / 1+2). The cap is
+    //   derived from the LIVE geometry, never from a font table. On the
+    //   pre-fix bytes this leg FAILS (the row wraps 2+1); on the fixed bytes
+    //   the content-sized box keeps the group whole (one row).
+    //   Leg 2 (real narrow viewport): at 480 px the <=768 px contract stacks
+    //   the THREE actions as full-width rows discard→keep→save (no 2+1, no
+    //   overflow); widening back restores the ONE compact row. This verifies
+    //   the genuine stack mechanism through the real media query.
+    await uEditBtn.waitFor({ state: 'visible', timeout: 20000 });
+    await uEditBtn.click();
+    await page.waitForFunction(() => document.getElementById('ins-editor-host').style.display === 'flex',
+      null, { timeout: 10000, polling: 100 });
+    await sleep(400);
+    const ub6 = await page.locator('.ins-ed-block').first().boundingBox();
+    await page.mouse.move(ub6.x + 40, ub6.y + 20);
+    await page.mouse.down();
+    await page.mouse.move(ub6.x + 70, ub6.y + 50, { steps: 5 });
+    await page.mouse.up();
+    await sleep(250);
+    await page.locator('.ins-ed-cancel').click();
+    const u6Guard = await waitFor(async () =>
+      page.evaluate(() => document.getElementById('ins-editor-discard-modal').style.display === 'flex'), 5000);
+    await sleep(250);
+    // ── Leg 1: synthetic insufficient box width → never a partial wrap.
+    const u6inj = await page.evaluate(() => {
+      const modal = document.getElementById('ins-editor-discard-modal');
+      const actions = modal.querySelector('.modal-actions');
+      const btns = Array.from(actions.querySelectorAll('[data-act]'));
+      // Natural single-row width = the three buttons + the two shared 8 px gaps.
+      const natural = btns.reduce((s, b) => s + b.getBoundingClientRect().width, 0) + 16;
+      // Constrain the BOX (not the row) below the natural width: this is the
+      // insufficient-width condition the legacy 480 px cap created on Linux.
+      const cap = Math.max(160, Math.round(natural - 40));
+      const style = document.createElement('style');
+      style.id = 'u6-width-tuner';
+      style.textContent = `#ins-editor-discard-modal .modal-box { max-width: ${cap}px !important; }`;
+      document.head.appendChild(style);
+      return { natural: Math.round(natural), cap };
+    });
+    await sleep(300);
+    const u6constrained = await uMeasure();
+    const u6noPartialWrap = u6constrained.rowOrder.every((r) => r.indexOf('+') === -1 || r === 'discard+keep+save');
+    const u6leg1Ok = u6noPartialWrap;
+    // Transition back: removing the tuner restores the ONE-row wide layout.
+    await page.evaluate(() => { const s = document.getElementById('u6-width-tuner'); if (s) s.remove(); });
+    await sleep(300);
+    const u6restored = await uMeasure();
+    const u6restoreOk = u6restored.rowCount === 1 && u6restored.rowOrder[0] === 'discard+keep+save';
+    // ── Leg 2: real narrow viewport → the genuine three-row stack.
+    await page.setViewportSize({ width: 480, height: 900 });
+    await sleep(350);
+    const u6narrow = await uMeasure();
+    const u6narrowStack = u6narrow.rowCount === 3 &&
+      u6narrow.rowOrder.join('|') === 'discard|keep|save' &&
+      u6narrow.btns.every((b) => b.w >= 0.9 * u6narrow.actionsW) &&
+      u6narrow.overflow <= 0;
+    // Widen back: the stack must collapse to the ONE compact row again.
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await sleep(350);
+    const u6wide = await uMeasure();
+    const u6wideOk = u6wide.rowCount === 1 && u6wide.rowOrder[0] === 'discard+keep+save';
+    // Cleanup — close through the real dialog so the X section starts clean.
+    await page.locator('#ins-editor-discard-modal [data-act="discard"]').click();
+    await waitFor(async () =>
+      page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none'), 8000);
+    const u6ok = u6Guard && u6leg1Ok && u6restoreOk && u6narrowStack && u6wideOk;
+    suite.log('U.6 I5A-CI-FIX-02: (1) a synthetic insufficient dialog-box width (live-geometry cap, font-independent) never produces a partial 2+1/1+2 wrap and removing it restores the ONE compact row; (2) at a real 480 px viewport the three actions stack as full-width rows discard→keep→save with no overflow, and widening back restores the ONE row',
+      u6ok, JSON.stringify({ u6Guard, u6inj, u6constrained: { rowCount: u6constrained.rowCount, rowOrder: u6constrained.rowOrder, boxW: u6constrained.boxW, actionsW: u6constrained.actionsW }, u6restored: { rowCount: u6restored.rowCount, rowOrder: u6restored.rowOrder }, u6narrow: { rowCount: u6narrow.rowCount, rowOrder: u6narrow.rowOrder, actionsW: u6narrow.actionsW, overflow: u6narrow.overflow, widths: u6narrow.btns.map((b) => b.w) }, u6wide: { rowCount: u6wide.rowCount, rowOrder: u6wide.rowOrder } }));
 
     // ── X. FIX-17 graph geometry restoration across reopen cycles ───────────
     // (Owner 2026-12-10, round 4.) The reopen must reproduce the in-session

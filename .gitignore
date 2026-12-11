@@ -47,6 +47,11 @@ desktop.ini
 # Generated Linux binary
 goal-linux-amd64
 
+# Generated fake-runtime test binary (FAKE-RUNTIME-BIN-01): built natively
+# per test run into a temp dir, never tracked (the tracked copy was a stale
+# Windows PE that broke Linux process-identity checks)
+/testdata/fake-runtime/fake-runtime
+
 # Node.js (browser test tooling)
 node_modules/
 # The maintained browser acceptance suite manifest is tracked:

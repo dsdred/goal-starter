@@ -4,7 +4,7 @@ This document describes the development workflow for GoAl contributors.
 
 ## Prerequisites
 
-- Go 1.26.11 (pinned in `.go-version`)
+- Go 1.26.12 (pinned in `.go-version`)
 - GCC (for race detector: `CGO_ENABLED=1`)
 - PowerShell 5.1+ (Windows) or bash (Linux)
 
@@ -36,6 +36,21 @@ CGO_ENABLED=1 go test -race ./...
 Requires GCC on Windows. On Linux, the race detector is part of the standard toolchain.
 
 **CI:** Race detector runs on Linux in GitHub Actions. Windows race detector is also in CI matrix.
+
+## Local Linux verification (WSL Ubuntu)
+
+Windows is the primary development environment. For Linux-side verification without waiting for CI, a WSL Ubuntu distribution can host an isolated mirror of the verifiable bytes:
+
+- User: all verification runs under the dedicated unprivileged user `goalverify` (uid 1000, Owner decision 2026-12-11) — never root, never the default Ubuntu user. No sudo is used for routine verification. The default Ubuntu user, the global WSL settings and other projects are never modified.
+- Workspace: `/home/goalverify/goal-verify` inside the WSL filesystem (never under `/mnt/e`), isolated from every other project on the machine — own `node_modules`, own build artifacts.
+- Toolchain: Go of the version pinned in `.go-version` installed under `/home/goalverify/toolchains/go<version>` (official tarball, sha256-verified), with goalverify's own Go module/build caches, npm cache and Playwright Chromium cache; Node.js 22 (NodeSource, matching CI `node-version: 22`) and the system browser libraries (installed once via `npx playwright install --with-deps chromium`) are shared read-only installs.
+- Sync direction is always Windows → WSL, with a CONTROLLED file set: `scripts/linux-verify.sh` builds a manifest from `git ls-files` (tracked bytes, including uncommitted modifications) plus the explicitly allowed new files listed in the script, rsyncs exactly that set, then removes destination files outside the manifest (never `node_modules/`) and prunes empty directories — arbitrary untracked files are never transferred. A destination guard requires the `.goal-verify-workspace` marker at the exact absolute destination path before any deletion-style sync runs. The script then runs `go vet`, `go test`, `go test -race` (CGO + GCC), the Linux build, `govulncheck` and every browser suite individually (one failing suite never aborts the rest); its exit code is the number of failed legs. The WSL copy is never edited directly and never pushes.
+- Run from Git Bash: `wsl.exe -d Ubuntu -u goalverify -- bash /mnt/e/PRJ/goal-starter/scripts/linux-verify.sh` (add `--sync-only` to sync without testing, `--suites "core.cjs i18n.cjs"` to run a subset). Running the script as root is also supported: the sync then chowns the transferred files to goalverify and every verification leg is dropped to goalverify via `runuser`.
+- Isolation rules: never run `wsl --shutdown`, never reinstall or reconfigure the distribution, never touch another project's directories, dependencies or processes; a conflicting change to a shared system dependency stops the work and goes to the Owner.
+- Port isolation: never run a Windows browser suite and a WSL browser suite concurrently — both bind `127.0.0.1:19559` (and the other suite ports), and WSL2 localhost forwarding (`wslrelay.exe`) can expose a WSL-side server on the Windows port, so a Windows run may silently test the WSL server's store. Run the suites strictly sequentially and verify the port is free (no listener, no relay) before each run.
+- Permission-model tests: the POSIX readonly-directory tests (`internal/fsutil`, `internal/config`, `internal/storage`) pass under the non-root `goalverify` user; in the earlier root-era WSL runs they failed environmentally because root bypasses `0o555` permission checks. CI `ubuntu-latest` always runs non-root.
+
+**Differences from the GitHub `ubuntu-latest` runner (never claim full identity):** the UI font stack `'Segoe UI', system-ui, sans-serif` resolves to DejaVu Sans on a default WSL install (no Segoe UI), while the runner ships its own font set; system library versions, the Chromium build channel and available locales can also differ. Layout-geometry assertions that depend on font metrics may therefore read differently in WSL than in CI; GitHub Actions remains the authoritative exact-SHA verification.
 
 ## File ownership
 
@@ -69,6 +84,8 @@ go test ./internal/webui/handlers/...
 ```bash
 go test ./internal/process/...
 ```
+
+Tests that need the Fake Runtime executable obtain it through `testdata/fake-runtime/testutil` (`fakeruntime.Path`), which builds it natively for the current GOOS/GOARCH into a per-test-process temp directory. The binary is never tracked in Git and no committed binary is ever reused: a platform-mismatched stale copy (the historical `testdata/fake-runtime/fake-runtime` Windows PE, FAKE-RUNTIME-BIN-01) breaks Linux process-identity checks via WSL interop, so generated binaries stay out of the repository (`.gitignore`).
 
 ### Storage tests
 
@@ -152,7 +169,7 @@ $env:GOOS='linux'; $env:GOARCH='amd64'; go build -o bin/goal-linux-amd64 ./cmd/g
 | `internal/domain/` | Domain types, DTO converters |
 | `internal/application/` | Business logic services |
 | `internal/webui/` | HTTP server, handlers, embedded UI, security |
-| `testdata/fake-runtime/` | Fake runtime for integration tests |
+| `testdata/fake-runtime/` | Fake runtime for integration tests (source + `testutil` builder; the executable is built natively per test run, never tracked) |
 | `deploy/` | Systemd unit file (the Windows service is registered in-binary via `goal --service`, ADR 011) |
 | `scripts/` | Build and bootstrap scripts |
 | `docs/acceptance/` | Manual Owner acceptance checklists and evidence records, each bound to the repository bytes it observed: real-SCM Windows Service acceptance ([ADR011-WINDOWS-SERVICE-MANUAL-ACCEPTANCE.md](acceptance/ADR011-WINDOWS-SERVICE-MANUAL-ACCEPTANCE.md)), the externally verified runtime interoperability register ([RUNTIME-INTEROPERABILITY-EVIDENCE.md](acceptance/RUNTIME-INTEROPERABILITY-EVIDENCE.md)), and the ADR 019 native HTTPS browser-acceptance record ([ADR019-HTTPS-BROWSER-ACCEPTANCE.md](acceptance/ADR019-HTTPS-BROWSER-ACCEPTANCE.md)), and the ADR 018 portable import / restore browser-acceptance record ([ADR018-PORTABLE-IMPORT-BROWSER-ACCEPTANCE.md](acceptance/ADR018-PORTABLE-IMPORT-BROWSER-ACCEPTANCE.md)) |

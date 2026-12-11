@@ -2,15 +2,14 @@ package process
 
 import (
 	"context"
-	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"testing"
 	"time"
 
 	"github.com/dsdred/goal/internal/domain"
 	"github.com/dsdred/goal/internal/platform"
+	fakeruntime "github.com/dsdred/goal/testdata/fake-runtime/testutil"
 )
 
 // TestRecovery_E2E_Orphan_Detect_Dismiss is a real end-to-end acceptance test:
@@ -23,7 +22,7 @@ import (
 //  7. Verify the process is STILL alive (no signal sent)
 //  8. Test harness cleans up the helper process
 func TestRecovery_E2E_Orphan_Detect_Dismiss(t *testing.T) {
-	fakePath := findFakeRuntime(t)
+	fakePath := fakeruntime.Path(t)
 
 	// Step 1: Start the helper process (simulates prior session).
 	cmd := exec.Command(fakePath, "infinite")
@@ -112,43 +111,6 @@ func TestRecovery_E2E_Orphan_Detect_Dismiss(t *testing.T) {
 		t.Errorf("helper process must still be alive after Dismiss: alive=%v err=%v", aliveAfter, err)
 	}
 	t.Log("✓ Helper process still alive after Dismiss (no signal sent)")
-}
-
-// findFakeRuntime locates or builds the fake-runtime test binary.
-func findFakeRuntime(t *testing.T) string {
-	t.Helper()
-	var name string
-	if runtime.GOOS == "windows" {
-		name = "fake-runtime.exe"
-	} else {
-		name = "fake-runtime"
-	}
-	binPath := filepath.Join("..", "..", "testdata", "fake-runtime", name)
-	srcDir := filepath.Join("..", "..", "testdata", "fake-runtime")
-
-	build := func() error {
-		cmd := exec.Command("go", "build", "-o", binPath, ".")
-		cmd.Dir = srcDir
-		return cmd.Run()
-	}
-
-	if info, err := os.Stat(binPath); err == nil && !info.IsDir() {
-		if runtime.GOOS != "windows" {
-			if info.Mode()&0111 == 0 {
-				if err := build(); err != nil {
-					t.Skipf("fake-runtime not executable and rebuild failed: %v", err)
-					return ""
-				}
-			}
-		}
-		return binPath
-	}
-
-	if err := build(); err != nil {
-		t.Skipf("fake-runtime binary not found and build failed: %v", err)
-		return ""
-	}
-	return binPath
 }
 
 // platform_IsProcessAlive wraps the platform prober for test use.

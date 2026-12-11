@@ -1676,12 +1676,22 @@ body.ins-editor-open { overflow: hidden; }
 /* FIX-21 (I-5A round 5, Owner 2026-12-10): the unsaved-changes dialog joins
    the COMMON GoAl dialog standard — the action group is ONE compact row
    right-aligned with the shared 8 px gap (the base .modal-actions contract),
-   the box is the shared content-sized width, and the three actions keep the
+   the box is content-sized (the I5A-CI-FIX-02 rule below), and the three actions keep the
    primary/secondary/danger hierarchy (outline danger leftmost, primary
    rightmost, equal heights). Below 768 px the group stacks as full-width rows
    so a 2+1 layout never appears. The save / keep / discard behaviour itself
    is unchanged. */
 #ins-editor-discard-modal .modal-actions .btn { flex: 0 0 auto; white-space: nowrap; }
+/* I5A-CI-FIX-02 (Owner 2026-12-11): the action group NEVER wraps 2+1 — it is
+   either ONE row or the <=768 px full-width stack. The shared .modal-box
+   max-width of 480 px is narrower than the three nowrap actions on wide-font
+   platforms (DejaVu Sans needs ~457 px of action row vs the 436 px the 480 px
+   box leaves), so this dialog's box is CONTENT-SIZED: it grows with the action
+   row up to the 560 px cap and to the viewport, which keeps the group on one
+   right-aligned row wherever the actions fit and never stretches it to the
+   640–680 px legacy dialog width. */
+#ins-editor-discard-modal .modal-actions { flex-wrap: nowrap; }
+#ins-editor-discard-modal .modal-box { width: max-content; max-width: min(100%, 560px); }
 /* The stacked (column) layout stretches widths, not heights, so the borderless
    primary would end up 2 px shorter than the bordered ghost/danger buttons;
    a same-color border keeps all three at one height without a visual change. */

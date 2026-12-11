@@ -18,6 +18,14 @@ Before completing a task, run:
 - The shipped file contents are checked (terminating newline, line endings); before a commit, the staged bytes are verified identical to the checked bytes.
 - Never claim PASS on partial or filtered output.
 
+## Verification environments
+
+Three environments verify the same bytes, in this order:
+
+1. **Windows (this host, `E:\PRJ\goal-starter`) — primary development.** All development, `gofmt`, `go vet`, `go test`, Windows builds and the full 23-suite browser chain run here first.
+2. **WSL Ubuntu (`/home/goalverify/goal-verify`) — local Linux verification, non-root.** A separate copy of the verifiable bytes lives inside the WSL filesystem (never under `/mnt/e`), isolated from every other project. All verification runs under the dedicated unprivileged user `goalverify` (uid 1000, Owner decision 2026-12-11) — never root and never the default Ubuntu user: its own workspace `/home/goalverify/goal-verify`, its own `tests/browser/node_modules`, its own Go toolchain under `/home/goalverify/toolchains/go<version>` (version = `.go-version`), its own Go module/build caches, npm cache and Playwright Chromium cache; Node.js 22 and the system browser libraries are shared read-only installs. No sudo is used for routine verification (`wsl.exe -d Ubuntu -u goalverify -- ...`). The sync direction is always Windows → WSL via `scripts/linux-verify.sh` with a CONTROLLED manifest: `git ls-files` (tracked bytes including uncommitted modifications) plus the explicitly allowed new files, rsync of exactly that set, a mirror sweep removing destination files outside the manifest (never `node_modules/`), and a destination guard (`.goal-verify-workspace` marker at the exact absolute path) that refuses any deletion-style sync to an unverified destination; arbitrary untracked files are never transferred. The WSL copy is never edited directly and never pushes anything. It runs `go vet`, `go test`, `go test -race` (CGO + GCC), the Linux build, `govulncheck` and the browser suites. WSL is a convenience mirror of the CI runner, NOT a replacement: fonts (no Segoe UI — `sans-serif` resolves to DejaVu Sans), system libraries and browser build can differ from `ubuntu-latest`, so GitHub Actions remains the authoritative exact-SHA verification. Never run `wsl --shutdown`, never reinstall or reconfigure the distribution, never touch another project's directories, dependencies or processes inside WSL; a conflicting change to a shared system dependency stops the work and goes to the Owner.
+3. **GitHub Actions — final exact-SHA verification.** Publication Gate evidence only; a local green run never substitutes for it.
+
 ## Development test host policy
 
 The current development computer is used only for developing and testing GoAl; permanent GoAl and model operation runs on a different computer, which is never touched by this policy.
