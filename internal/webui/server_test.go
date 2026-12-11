@@ -316,7 +316,12 @@ func TestEmbeddedAssetsNoRejectedUIMarkers(t *testing.T) {
 		"app.js": {
 			`data-tooltip="' + esc(label) + '"`,
 			"getElementById('goaltip')",
-			"scrollWidth <= wrap.clientWidth + 1",
+			// The fit verdict is a FRACTIONAL right-edge comparison (I5A-CI-FIX-01):
+			// the old integer `scrollWidth <= clientWidth + 1` rounded the table's
+			// fractional max-content width to nearest and could select table mode
+			// while the actions column rendered past wrap.right+1. Pin the corrected
+			// verdict so the mechanism stays guarded.
+			"table.getBoundingClientRect().right <= wrap.getBoundingClientRect().right + 1",
 			"bindFitObservers()",
 			"ResizeObserver",
 			"if (isPipelineModalOpen()) renderPlBuilder()",

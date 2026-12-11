@@ -1730,6 +1730,105 @@ async function main() {
         sweep[w].actionsInside === true && (sweep[w].tableFit !== sweep[w].cards)),
       JSON.stringify(sweep));
 
+    // F.11 I5A-CI-FIX-01 permanent regression — the integer-scrollWidth rounding
+    // band. The published build failed exact-SHA CI on F.10 at 1024 px (both
+    // attempts): the pre-fix verdict read the INTEGER wrap.scrollWidth, which rounds
+    // the table's fractional width to nearest, so inside the band
+    // (clientWidth+1, clientWidth+1.5] it reported "fits" while the rendered table
+    // and its rightmost actions column sat past wrap.right+1. The band is reproduced
+    // here with FORCED geometry — an explicit fractional table width solved from the
+    // live wrapper box — so it is independent of the system font and of the
+    // platform's natural text metrics (the Linux-CI font metrics were never measured:
+    // no Linux host). The verdict is always the PRODUCTION applyFit, re-run through
+    // the real render path; the pre-fix verdict is computed by the test on the same
+    // live geometry. No production test hook and no diagnostic tooling is carried
+    // over — the tuner style is removed again before the regression section runs.
+    const BAND_EPS = 0.06;
+    const fitBand = {
+      setWidth: (px) => page.evaluate((w) => {
+        const existing = document.getElementById('fit-band-tuner');
+        if (w === null) { if (existing) existing.remove(); return; }
+        const s = existing || document.createElement('style');
+        s.id = 'fit-band-tuner';
+        s.textContent = '#instructions-table-wrap .data-table { width: ' + w +
+          'px !important; min-width: ' + w + 'px !important; }';
+        if (!existing) document.head.appendChild(s);
+      }, px),
+      // The production re-fit path: a re-render ends in renderInstructions -> applyFit.
+      refit: async () => {
+        await page.evaluate(() => window.loadInstructions());
+        await page.waitForTimeout(350);
+      },
+      measure: () => page.evaluate(() => {
+        const wrap = document.getElementById('instructions-table-wrap');
+        const table = wrap.querySelector('table');
+        const compact = document.getElementById('instructions-compact');
+        const wr = wrap.getBoundingClientRect();
+        const tr = table.getBoundingClientRect();
+        const cells = Array.from(wrap.querySelectorAll('tbody tr .actions-cell'));
+        const over = cells.length
+          ? Math.max.apply(null, cells.map((td) => td.getBoundingClientRect().right - wr.right))
+          : null;
+        return {
+          // width-invariant anchor: the forced width is solved as k + target
+          k: +(wr.right - tr.left).toFixed(3),
+          tableWidth: +tr.width.toFixed(3),
+          delta: +(tr.right - wr.right).toFixed(3),
+          scrollWidth: wrap.scrollWidth,
+          clientWidth: wrap.clientWidth,
+          // the PRE-FIX verdict, evaluated on this same live geometry
+          oldVerdict: wrap.scrollWidth <= wrap.clientWidth + 1,
+          tableFit: wrap.classList.contains('fit-table'),
+          cards: compact.classList.contains('visible'),
+          actionsOver: over === null ? null : +over.toFixed(3),
+          rows: wrap.querySelectorAll('tbody tr').length,
+        };
+      }),
+    };
+    const probeBand = async (target) => {
+      await fitBand.setWidth(+(bandAnchor.k + target).toFixed(3));
+      await fitBand.refit();
+      const m = await fitBand.measure();
+      // Premise, not assumption: the forced width was really honored (auto layout
+      // refuses to render narrower than the table's min-content), the integer
+      // scrollWidth rounded DOWN to clientWidth+1, and the rendered table is
+      // genuinely past the +1 tolerance.
+      m.geomOk = Math.abs(m.delta - target) <= BAND_EPS;
+      return m;
+    };
+
+    await fitBand.setWidth(null);
+    await fitBand.refit();
+    const bandAnchor = await fitBand.measure();
+    const bandRuns = [];
+    let band = null;
+    for (const t of [1.05, 1.15, 1.25, 1.35, 1.45]) {
+      const m = await probeBand(t);
+      bandRuns.push(Object.assign({ target: t }, m));
+      if (!band && m.geomOk && m.oldVerdict === true && m.scrollWidth === m.clientWidth + 1 &&
+        m.delta > 1 && m.actionsOver > 1) band = Object.assign({ target: t }, m);
+    }
+    // Inside the +1 tolerance the corrected verdict must KEEP table mode.
+    await fitBand.setWidth(+(bandAnchor.k + 0.4).toFixed(3));
+    await fitBand.refit();
+    const tol = await fitBand.measure();
+    // Release the forced geometry so the regression section sees the real list.
+    await fitBand.setWidth(null);
+    await fitBand.refit();
+    const restored = await page.evaluate(() => ({
+      tunerGone: !document.getElementById('fit-band-tuner'),
+      tableFit: document.getElementById('instructions-table-wrap').classList.contains('fit-table'),
+      cards: document.getElementById('instructions-compact').classList.contains('visible'),
+      rows: document.querySelectorAll('#instructions-body tr').length,
+    }));
+
+    suite.log('F.11 Fit verdict is the FRACTIONAL right edge: the forced rounding band (integer scrollWidth says "fits" while the table renders past wrap.right+1) selects cards, a width inside the +1 tolerance keeps table mode',
+      !!band && band.geomOk === true && band.oldVerdict === true && band.scrollWidth === band.clientWidth + 1 &&
+      band.delta > 1 && band.actionsOver > 1 && band.tableFit === false && band.cards === true &&
+      Math.abs(tol.delta - 0.4) <= BAND_EPS && tol.tableFit === true && tol.cards === false && tol.actionsOver <= 1 &&
+      restored.tunerGone && restored.tableFit === true && restored.cards === false && restored.rows > 0,
+      JSON.stringify({ anchor: bandAnchor, bandRuns: bandRuns, band: band, tol: tol, restored: restored }));
+
     // ═══ G. Regression ═══
     const missing = await page.evaluate(() => Object.keys(window.i18nMissing || {}));
     suite.log('G.1 Session i18nMissing set is empty (EN + RU)', missing.length === 0, `missing=${JSON.stringify(missing)}`);

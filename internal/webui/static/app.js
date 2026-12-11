@@ -2883,7 +2883,15 @@ function applyFit(view) {
         cards.classList.remove('visible');
         return;
     }
-    const fits = wrap.scrollWidth <= wrap.clientWidth + 1;
+    // FRACTIONAL right-edge comparison, not the integer scrollWidth: scrollWidth
+    // rounds the table's fractional max-content width to nearest, so a natural
+    // width in (clientWidth+1, clientWidth+1.5] rounded DOWN to clientWidth+1 and
+    // passed a +1 tolerance while the table actually rendered wider — selecting
+    // table mode with the actions column past wrap.right+1. The wrapper box is
+    // mode-invariant (static width:auto vs absolute width:100% of the same
+    // positioned .view), so this verdict is stable across both modes.
+    const table = wrap.querySelector('table');
+    const fits = table.getBoundingClientRect().right <= wrap.getBoundingClientRect().right + 1;
     wrap.classList.toggle('fit-table', fits);
     cards.classList.toggle('visible', !fits);
 }
