@@ -1569,9 +1569,14 @@ async function main() {
     // never an artificial one) sits before the title and the agent badge
     // stays a separate element in the meta row, never mixed with the run
     // state. User text stays escaped (goaltip assigns it via textContent).
+    // The long description text (F.9 + the re-pin): with the
+    // FIX-DESCRIPTION-MULTILINE contract (Owner 2026-12-12) it WRAPS and stays
+    // fully visible at both representations instead of being truncated behind
+    // the canonical hint.
+    const ML9_DESC = 'A deliberately long single-line description that must wrap and stay fully visible at both table and compact widths instead of being truncated behind a hint.';
     const longIns = await api('POST', '/api/v1/instructions', {
       name: 'ins-consistency-long', title: 'Consistency instruction with a deliberately long title for truncation probes',
-      description: 'A deliberately long description that must be truncated at both table and compact widths so the canonical hint exposes the full text safely.',
+      description: ML9_DESC,
       inputs: [], output: [{ name: 'result', type: 'json' }], blocks: minimalTemplate(), edges: [],
       execution: { timeout_seconds: 30, max_steps: 128 }, agent_visible: true,
     });
@@ -1585,8 +1590,9 @@ async function main() {
       return n === rowsBefore + 1 ? n : null;
     }, 8000, 150);
     // In TABLE mode the shared max-content contract never squeezes a column, so
-    // a title that fits shows NO hint; the long DESCRIPTION is clipped even at
-    // 1920 and must carry the hint.
+    // a title that fits shows NO hint. The DESCRIPTION re-pinned by
+    // FIX-DESCRIPTION-MULTILINE (Owner 2026-12-12) wraps and stays fully
+    // visible: never clipped, so it carries NO hint either.
     const tableTrunc = await page.evaluate(() => {
       const row = Array.from(document.querySelectorAll('#instructions-body tr')).find((r) =>
         (r.querySelector('.ins-title') || {}).textContent === 'Consistency instruction with a deliberately long title for truncation probes');
@@ -1628,6 +1634,21 @@ async function main() {
       const longL1Badges = long ? long.querySelectorAll('.compact-l1 .status-badge').length : -1;
       return {
         longDescHint: longDesc ? longDesc.getAttribute('data-tooltip') !== null : null,
+        // FIX-DESCRIPTION-MULTILINE re-pin: the long compact description is
+        // never clipped, renders fully (no horizontal or vertical overflow)
+        // and carries NO hint; the hint system is proven on the clipped title.
+        longDescFits: longDesc ? longDesc.scrollWidth <= longDesc.clientWidth + 1 &&
+          longDesc.scrollHeight <= longDesc.clientHeight + 1 : null,
+        // The element is a BLOCK (the compact rule sets display:block): its
+        // own getClientRects() is ONE box regardless of the wrapped lines, so
+        // the line-box count comes from a Range over its contents — one rect
+        // per rendered line box (probe-proven against the live element).
+        longDescLineBoxes: longDesc ? (() => {
+          const r = document.createRange();
+          r.selectNodeContents(longDesc);
+          return r.getClientRects().length;
+        })() : -1,
+        longDescText: longDesc ? longDesc.textContent : null,
         plainDescHint: plainDesc ? plainDesc.getAttribute('data-tooltip') !== null : 'absent',
         badgeBeforeTitle: firstBadge && firstTitle ? firstBadge.getBoundingClientRect().left < firstTitle.getBoundingClientRect().left : null,
         agentInTitleRow: !!longL1Badges,
@@ -1640,9 +1661,12 @@ async function main() {
         overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
       };
     });
-    // Compact hover probe: the clipped compact description carries the hint
-    // and hover shows it through the single canonical system.
-    await page.locator('#instructions-compact .ins-desc-full[data-tooltip]').first().hover();
+    // Compact hover probe: a clipped compact element carries the hint and
+    // hover shows it through the single canonical system — the long TITLE
+    // keeps the nowrap/ellipsis contract and is the deterministic clipped
+    // trigger after the FIX-DESCRIPTION-MULTILINE re-pin (descriptions wrap
+    // in full and carry no hint anymore).
+    await page.locator('#instructions-compact .compact-title[data-tooltip]').first().hover();
     const descHoverTip = await page.waitForFunction(() => document.getElementById('goaltip').classList.contains('visible'),
       null, { timeout: 3000, polling: 100 }).then(() => true, () => false);
     await page.keyboard.press('Escape');
@@ -1650,7 +1674,7 @@ async function main() {
     // Synchronous focus probe: focus() dispatches focusin (and the hint) in
     // the same task, so the 3 s list re-render cannot race the observation.
     const descFocusTip = await page.evaluate(() => {
-      const el = document.querySelector('#instructions-compact .ins-desc-full[data-tooltip]');
+      const el = document.querySelector('#instructions-compact .compact-title[data-tooltip]');
       if (!el) return null;
       el.focus();
       return document.getElementById('goaltip').classList.contains('visible');
@@ -1672,7 +1696,9 @@ async function main() {
       tableTrunc.machineHint === tableTrunc.machineClipped &&
       tableTrunc.titleHint === tableTrunc.titleClipped &&
       tableTrunc.descHint === tableTrunc.descClipped && tableTrunc.titleNoNativeTitle &&
-      compactTrunc.longDescHint === true && compactTrunc.plainDescHint === false &&
+      compactTrunc.longDescHint === false && compactTrunc.longDescFits === true &&
+      compactTrunc.longDescLineBoxes >= 2 && compactTrunc.longDescText === ML9_DESC &&
+      compactTrunc.plainDescHint === false &&
       compactTrunc.badgeBeforeTitle === true &&
       compactTrunc.agentInTitleRow && compactTrunc.badgesInTitleRow === 1 &&
       compactTrunc.metaWithoutRevision && compactTrunc.actionsInside && compactTrunc.overflow <= 1 &&
@@ -1828,6 +1854,130 @@ async function main() {
       Math.abs(tol.delta - 0.4) <= BAND_EPS && tol.tableFit === true && tol.cards === false && tol.actionsOver <= 1 &&
       restored.tunerGone && restored.tableFit === true && restored.cards === false && restored.rows > 0,
       JSON.stringify({ anchor: bandAnchor, bandRuns: bandRuns, band: band, tol: tol, restored: restored }));
+
+    // F.12 FIX-DESCRIPTION-MULTILINE (Owner 2026-12-12): explicit line breaks
+    // in a stored description render as REAL line boxes (never collapsed to
+    // one line), the blank line between paragraphs survives, long lines wrap
+    // at the available width with no horizontal overflow and no clipping,
+    // HTML-like text stays inert plain text, and an empty description leaves
+    // no element and no reserved space. The proof is the RENDERED geometry
+    // (client rects per line box), never the mere presence of \n characters
+    // in textContent.
+    const ML_SHORT = 'Первая строка: ёлка → стрелка, 🎯, 目标.\n\nВторая — пустая строка выше.\nТретья строка.';
+    const ML_LONG = 'Длинная строка, которая обязательно должна перенестись по доступной ширине, потому что она намеренно очень длинная и не помещается в одну строку ни в таблице, ни в карточке.超级длинноjedнословобезпробеловкотороедолжнопереноситься <img src=x onerror=window.__mlXss=1><b>bold?</b>';
+    const mlSeed = async (name, description) => {
+      const body = {
+        name, title: 'Multiline probe ' + name,
+        inputs: [], output: [{ name: 'result', type: 'json' }],
+        blocks: minimalTemplate(), edges: [],
+        execution: { timeout_seconds: 30, max_steps: 128 }, agent_visible: false,
+      };
+      if (description !== undefined) body.description = description;
+      return (await api('POST', '/api/v1/instructions', body)).data;
+    };
+    const mlShortId = (await mlSeed('ml_short', ML_SHORT)).id;
+    const mlLongId = (await mlSeed('ml_long', ML_LONG)).id;
+    const mlEmptyId = (await mlSeed('ml_empty')).id;
+    // Mid-session API seeds need a list refetch before any row locator
+    // (the CC run-1 lesson); loadInstructions is the proven refresh path.
+    await page.evaluate(() => window.loadInstructions());
+    await waitFor(async () =>
+      (await page.locator('#instructions-body tr:has(.ins-machine:text-is("ml_short"))').count()) === 1);
+
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await page.waitForTimeout(600);
+    const mlArg = { short: ML_SHORT, long: ML_LONG };
+    const mlTable = await page.evaluate((arg) => {
+      const rowOf = (machine) => Array.from(document.querySelectorAll('#instructions-body tr')).find((r) =>
+        (r.querySelector('.ins-machine') || {}).textContent === machine);
+      // A description is a BLOCK-level box (a flex item in .ins-cell; the
+      // compact rule sets display:block): its own getClientRects() is ONE
+      // rect regardless of wrapped lines, so the rendered line-box count —
+      // the actual visual proof that an explicit \n became a real line —
+      // comes from a Range over the element contents (probe-proven).
+      const rects = (el) => {
+        if (!el) return -1;
+        const r = document.createRange();
+        r.selectNodeContents(el);
+        return r.getClientRects().length;
+      };
+      const fits = (el) => !!el && el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1;
+      const shortRow = rowOf('ml_short');
+      const shortDesc = shortRow ? shortRow.querySelector('.ins-desc') : null;
+      const longRow = rowOf('ml_long');
+      const longDesc = longRow ? longRow.querySelector('.ins-desc') : null;
+      const emptyRow = rowOf('ml_empty');
+      return {
+        tableMode: document.getElementById('instructions-table-wrap').classList.contains('fit-table'),
+        shortRects: rects(shortDesc),
+        shortTextExact: shortDesc ? shortDesc.textContent === arg.short : null,
+        shortFits: fits(shortDesc),
+        shortHint: shortDesc ? shortDesc.getAttribute('data-tooltip') !== null : null,
+        longRects: rects(longDesc),
+        longFits: fits(longDesc),
+        longTextExact: longDesc ? longDesc.textContent === arg.long : null,
+        longHint: longDesc ? longDesc.getAttribute('data-tooltip') !== null : null,
+        longInjected: longRow ? longRow.querySelectorAll('img,b,script').length : -1,
+        xssFlag: window.__mlXss === undefined,
+        emptyDescAbsent: emptyRow ? !emptyRow.querySelector('.ins-desc') : null,
+        overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      };
+    }, mlArg);
+    await page.setViewportSize({ width: 480, height: 800 });
+    await page.waitForTimeout(600);
+    const mlCompact = await page.evaluate((arg) => {
+      const cards = Array.from(document.querySelectorAll('#instructions-compact .compact-row'));
+      const cardOf = (t) => cards.find((r) => (r.querySelector('.compact-title') || {}).textContent === t);
+      // Range-based line-box count — the same visual proof as the table probe
+      // (the element's own getClientRects() is one box for a block element).
+      const rects = (el) => {
+        if (!el) return -1;
+        const r = document.createRange();
+        r.selectNodeContents(el);
+        return r.getClientRects().length;
+      };
+      const fits = (el) => !!el && el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1;
+      const shortCard = cardOf('Multiline probe ml_short');
+      const shortDesc = shortCard ? shortCard.querySelector('.ins-desc-full') : null;
+      const longCard = cardOf('Multiline probe ml_long');
+      const longDesc = longCard ? longCard.querySelector('.ins-desc-full') : null;
+      const emptyCard = cardOf('Multiline probe ml_empty');
+      return {
+        cardsMode: document.getElementById('instructions-compact').classList.contains('visible'),
+        shortRects: rects(shortDesc),
+        shortTextExact: shortDesc ? shortDesc.textContent === arg.short : null,
+        shortFits: fits(shortDesc),
+        longRects: rects(longDesc),
+        longFits: fits(longDesc),
+        longTextExact: longDesc ? longDesc.textContent === arg.long : null,
+        longInjected: longCard ? longCard.querySelectorAll('img,b,script').length : -1,
+        xssFlag: window.__mlXss === undefined,
+        emptyDescAbsent: emptyCard ? !emptyCard.querySelector('.ins-desc-full') : null,
+        overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      };
+    }, mlArg);
+    if (mlShortId) await api('DELETE', '/api/v1/instructions/' + mlShortId);
+    if (mlLongId) await api('DELETE', '/api/v1/instructions/' + mlLongId);
+    if (mlEmptyId) await api('DELETE', '/api/v1/instructions/' + mlEmptyId);
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await page.evaluate(() => window.loadInstructions());
+    await page.waitForTimeout(400);
+    const minLines = ML_SHORT.split('\n').length;
+    suite.log('F.12 Multi-line descriptions render their explicit breaks as real line boxes (table + compact): blank line kept, long line wraps without overflow or clipping, HTML-like text stays inert, empty description leaves nothing behind',
+      mlTable.tableMode === true && mlCompact.cardsMode === true &&
+      mlTable.shortRects >= minLines && mlCompact.shortRects >= minLines &&
+      mlTable.shortTextExact === true && mlCompact.shortTextExact === true &&
+      mlTable.shortFits === true && mlCompact.shortFits === true &&
+      mlTable.shortHint === false &&
+      mlTable.longRects >= 2 && mlCompact.longRects >= 2 &&
+      mlTable.longFits === true && mlCompact.longFits === true &&
+      mlTable.longTextExact === true && mlCompact.longTextExact === true &&
+      mlTable.longHint === false &&
+      mlTable.longInjected === 0 && mlCompact.longInjected === 0 &&
+      mlTable.xssFlag === true && mlCompact.xssFlag === true &&
+      mlTable.emptyDescAbsent === true && mlCompact.emptyDescAbsent === true &&
+      mlTable.overflow <= 1 && mlCompact.overflow <= 1,
+      JSON.stringify({ minLines, mlTable, mlCompact }));
 
     // ═══ G. Regression ═══
     const missing = await page.evaluate(() => Object.keys(window.i18nMissing || {}));

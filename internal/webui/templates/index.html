@@ -7,6 +7,24 @@
     <link rel="icon" type="image/svg+xml" href="/static/brand/favicon.svg">
     <link rel="icon" href="/static/brand/favicon.ico">
     <link rel="stylesheet" href="/static/style.css">
+    <script>
+        // FIX-UI-RESTORE-FLICKER (Owner 2026-12-12): apply the stored theme
+        // BEFORE the first paint. The CSS :root tokens are the dark set and
+        // [data-theme="light"] overrides them, so without this boot a light
+        // (or system-light) preference could paint a dark background on every
+        // reload before app.js runs. The app's applyTheme() remains the single
+        // applier for later changes; this only pre-resolves the stored
+        // preference with the same "system" rule, and a storage failure leaves
+        // the CSS default untouched.
+        (function () {
+            try {
+                var t = localStorage.getItem('goal_theme') || 'system';
+                var sysDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+                var mode = (t === 'system') ? (sysDark ? 'dark' : 'light') : (t === 'dark' ? 'dark' : 'light');
+                document.documentElement.setAttribute('data-theme', mode);
+            } catch (e) { /* storage unavailable: the CSS default applies */ }
+        })();
+    </script>
 </head>
 <body>
     <!-- Login Modal -->

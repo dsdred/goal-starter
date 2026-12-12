@@ -151,7 +151,7 @@
 
     function emptyState() {
         return {
-            id: null, name: '', title: '', revision: null,
+            id: null, name: '', title: '', description: '', revision: null,
             blocks: [], edges: [], inputs: [], output: [],
             execution: { timeout_seconds: 30, max_steps: 128 },
             agentVisible: false,
@@ -201,7 +201,34 @@
     }
 
     function markDirty() {
-        if (!st.dirty) { st.dirty = true; updateTopBar(); }
+        if (!st.dirty) { st.dirty = true; updateTopBar(); bindBeforeUnloadGuard(); }
+    }
+
+    // FIX-F5-DIRTY-GUARD (Owner 2026-12-12): a browser reload or tab close with
+    // unsaved editor changes gets the NATIVE beforeunload warning — the internal
+    // discard dialog guards in-app closes only, and the two never double-warn
+    // because they listen to different events. The browser owns the dialog (its
+    // text, its prior-interaction requirement and its platform quirks are the
+    // browser's own); GoAl never replaces it with a custom modal and never uses
+    // it to run async work (beforeunload is not a reliable execution context,
+    // so nothing is saved here). The listener exists only while the editor is
+    // dirty: it is installed with the first change and removed on a successful
+    // save and on close, and stays inert if anything ever leaves it bound.
+    let beforeUnloadGuardBound = false;
+    function onBeforeUnloadGuard(e) {
+        if (!st || !st.dirty) return;
+        e.preventDefault();
+        e.returnValue = '';
+    }
+    function bindBeforeUnloadGuard() {
+        if (beforeUnloadGuardBound) return;
+        beforeUnloadGuardBound = true;
+        window.addEventListener('beforeunload', onBeforeUnloadGuard);
+    }
+    function unbindBeforeUnloadGuard() {
+        if (!beforeUnloadGuardBound) return;
+        beforeUnloadGuardBound = false;
+        window.removeEventListener('beforeunload', onBeforeUnloadGuard);
     }
 
     function toCanvas(clientX, clientY) {
@@ -787,6 +814,10 @@
         return {
             name: st.name,
             title: st.title,
+            // Round-tripped, never edited here: the wholesale PUT must not
+            // drop a stored description the editor has no UI for
+            // (INST-EDITOR-DESCRIPTION-LOSS-01).
+            description: st.description,
             blocks: blocks,
             edges: edges,
             inputs: st.inputs,
@@ -858,6 +889,7 @@
             });
             if (res && typeof res.revision === 'number') st.revision = res.revision;
             st.dirty = false;
+            unbindBeforeUnloadGuard();
             toast(tr('editor.saved'), 'success');
             return true;
         } catch (err) {
@@ -919,6 +951,12 @@
 
     // ─── open / close ───────────────────────────────────────────────────────
 
+    // FIX-F5 (Owner 2026-12-12): the id of the instruction whose editor is
+    // open is a pure local view state — like the FIX-18 active-section
+    // preference and the panel-collapse states — stored in the browser and
+    // restored on the next open/reload through the same openEditor path.
+    const EDITOR_INSTRUCTION_KEY = 'goal_editor_instruction';
+
     async function openEditor(id) {
         if (st) return;
         let def = null;
@@ -942,6 +980,10 @@
         st.id = def.id;
         st.name = def.name || '';
         st.title = def.title || '';
+        // The editor has no description UI, but PUT replaces the entry
+        // wholesale: the loaded value must round-trip unchanged
+        // (INST-EDITOR-DESCRIPTION-LOSS-01).
+        st.description = def.description || '';
         st.revision = typeof def.revision === 'number' ? def.revision : null;
         st.blocks = (def.blocks || []).map(function (b) {
             return { id: b.id, type: b.type, config: b.config === undefined ? undefined : deepCopy(b.config) };
@@ -1004,6 +1046,10 @@
         bindKeys();
         renderAll();
         if (st.nodes.cancel) st.nodes.cancel.focus();
+        // FIX-F5: persist the open instruction so a full page reload restores
+        // THIS editor (the app init hook below); the restore is read-only and
+        // never bumps the revision.
+        try { localStorage.setItem(EDITOR_INSTRUCTION_KEY, st.id); } catch (e) { /* storage unavailable */ }
     }
 
     function closeEditor() {
@@ -1015,7 +1061,10 @@
         });
         if (host) { host.style.display = 'none'; host.innerHTML = ''; }
         document.body.classList.remove('ins-editor-open');
+        unbindBeforeUnloadGuard();
         st = null;
+        // FIX-F5: the editor is no longer open — the restore state dies with it.
+        try { localStorage.removeItem(EDITOR_INSTRUCTION_KEY); } catch (e) { /* storage unavailable */ }
         if (typeof window.refreshInstructionsAfterEditor === 'function') {
             window.refreshInstructionsAfterEditor();
         }
@@ -2562,5 +2611,37 @@
         if (!st || !st.nodes.catList) return;
         renderShell();
         renderAll();
+    };
+
+    // FIX-F5 (Owner 2026-12-12): app.js calls this hook during init(), BEFORE
+    // the shell's first visible frame (FIX-UI-RESTORE-FLICKER), with the
+    // restored view's identity. A stored id outside the instructions section
+    // is stale and is cleared; a failed open (deleted/unavailable instruction)
+    // also clears it, so the next reload falls back to the plain list instead
+    // of retrying forever. The restore is read-only: no revision bump, no
+    // auto-save of an unsaved draft (the reload discards it, as the browser
+    // contract requires) and never an instruction run. Returns whether the
+    // editor actually opened.
+    window.__insEditorRestore = async function (isInstructionsView) {
+        let id = null;
+        try { id = localStorage.getItem(EDITOR_INSTRUCTION_KEY); } catch (e) { return false; }
+        if (!id) return false;
+        if (!isInstructionsView) {
+            try { localStorage.removeItem(EDITOR_INSTRUCTION_KEY); } catch (e) { /* storage unavailable */ }
+            return false;
+        }
+        await window.openInstructionEditor(id);
+        if (!st) {
+            try { localStorage.removeItem(EDITOR_INSTRUCTION_KEY); } catch (e) { /* storage unavailable */ }
+            return false;
+        }
+        return true;
+    };
+
+    // FIX-UI-RESTORE-FLICKER (Owner 2026-12-12): the read-only peek app.js
+    // needs BEFORE the shell's first visible frame — whether an editor restore
+    // is pending at all — without opening anything. The key stays private here.
+    window.__insEditorRestoreTarget = function () {
+        try { return localStorage.getItem(EDITOR_INSTRUCTION_KEY) || null; } catch (e) { return null; }
     };
 })();

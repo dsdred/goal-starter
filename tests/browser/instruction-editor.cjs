@@ -2924,6 +2924,20 @@ async function main() {
     // opens / F5 never leave stale routes, detached arrows or DOM/listener
     // accumulation. Only REAL user actions drive the editor (mouse drags, the
     // zoom controls, the real save/cancel flow) — never the debug hooks.
+
+    // FIX-F5 (Owner 2026-12-12): after a full page reload the editor may
+    // auto-restore the instruction that was open before it. The bounded wait
+    // lets a post-reload leg observe the restore without racing the editor's
+    // own openEditor fetches; returning false is a fact, never a FATAL.
+    const waitAutoRestore = async (budgetMs) => {
+      const opened = await page.waitForFunction(() => {
+        const h = document.getElementById('ins-editor-host');
+        return !!(h && h.style.display === 'flex');
+      }, null, { timeout: budgetMs, polling: 100 }).then(() => true, () => false);
+      if (opened) await sleep(600); // let the restored render settle
+      return opened;
+    };
+
     const xGeom = () => page.evaluate(() => {
       const portCenters = {};
       const blockRects = {};
@@ -3059,28 +3073,40 @@ async function main() {
     suite.log('X.1 Move + zoom 144 % + pan → «Сохранить и выйти» → reopen: the graph is restored EXACTLY — every endpoint on its real port centre (≤1 CSS px, screen space), the same routes, the same viewport',
       x2ok, JSON.stringify({ xInSession, xReopen }));
 
-    // X.3 F5 after the save: the same persisted state re-renders identically.
+    // X.2 F5 after the save (re-pinned by FIX-F5, Owner 2026-12-12): the
+    // editor AUTO-RESTORES the same instruction after a full page reload —
+    // no reopen from the list — and the same persisted state re-renders
+    // identically.
     await page.reload({ waitUntil: 'networkidle' });
     await page.waitForFunction(() => typeof window.navigate === 'function' &&
       document.getElementById('app-shell') &&
       document.getElementById('app-shell').style.display === 'flex',
       null, { timeout: 20000, polling: 200 }).catch(() => {});
-    await page.evaluate(() => window.navigate('instructions'));
-    const xEditorBtnF5 = page.locator('#instructions-body tr:has(.ins-machine:text-is("visual_demo")) .icon-btn[aria-label="Редактор"]');
-    await xEditorBtnF5.waitFor({ state: 'visible', timeout: 20000 });
-    await xEditorBtnF5.click();
-    await page.waitForFunction(() => document.getElementById('ins-editor-host').style.display === 'flex',
-      null, { timeout: 10000, polling: 100 });
-    await sleep(500);
-    const xF5 = await xGeom();
-    const x3ok = xF5.maxDev <= 1 && xF5.maxDev === xReopen.maxDev &&
+    const xAuto = await waitAutoRestore(10000);
+    const xF5Name = xAuto ? await page.evaluate(() =>
+      (document.querySelector('.ins-ed-name') || {}).textContent || null) : null;
+    const xF5 = xAuto ? await xGeom() : null;
+    const x3ok = xAuto && xF5Name === 'visual_demo' &&
+      xF5.maxDev <= 1 && xF5.maxDev === xReopen.maxDev &&
       xF5.interiorHits === xReopen.interiorHits && xF5.zoomLabel === xReopen.zoomLabel;
-    suite.log('X.2 F5 after the save: the reopened graph matches the pre-reload geometry exactly (no stale routes, no detached arrows)',
-      x3ok, JSON.stringify({ xF5, xReopen: { maxDev: xReopen.maxDev, interiorHits: xReopen.interiorHits, zoomLabel: xReopen.zoomLabel } }));
+    suite.log('X.2 F5 after the save: the editor auto-restores the same instruction and the graph matches the pre-reload geometry exactly (no stale routes, no detached arrows)',
+      x3ok, JSON.stringify({ xAuto, xF5Name, xF5, xReopen: { maxDev: xReopen.maxDev, interiorHits: xReopen.interiorHits, zoomLabel: xReopen.zoomLabel } }));
 
     // X.4 Close, reopen the SECOND instruction, reopen the first again: no
     // artifact accumulation (one SVG layer, one group per edge) and the
     // pristine-layout endpoints still sit on the ports.
+    // Entry state is "the editor is open": the FIX-F5 auto-restore leaves it
+    // open after X.2's reload; a bounded manual reopen keeps THIS leg's own
+    // close/reopen contract on bytes without the restore.
+    const x4WasOpen = await page.evaluate(() =>
+      document.getElementById('ins-editor-host').style.display === 'flex');
+    if (!x4WasOpen) {
+      await page.evaluate(() => window.navigate('instructions'));
+      await page.locator('#instructions-body tr:has(.ins-machine:text-is("visual_demo")) .icon-btn[aria-label="Редактор"]').click();
+      await page.waitForFunction(() => document.getElementById('ins-editor-host').style.display === 'flex',
+        null, { timeout: 10000, polling: 100 });
+      await sleep(400);
+    }
     await page.locator('.ins-ed-cancel').click();
     await waitFor(async () => page.evaluate(() => {
       const m = document.getElementById('ins-editor-discard-modal').style.display === 'flex';
@@ -3690,6 +3716,170 @@ async function main() {
     suite.log('BB.7 FIX-23 a long comment shows in a bounded, wrapping, scrollable tooltip with the full content',
       bb11ok, JSON.stringify(bb11));
 
+    // BB.17 FIX-BLOCK-COMMENT-MULTILINE (Owner 2026-12-12): the block-comment
+    // tooltip renders the REAL line boxes — breaks and blank lines survive
+    // (never collapsed into spaces), long/unbreakable lines wrap inside the
+    // capped box, a tall hint below a mid-screen trigger is clamped into the
+    // viewport, the raw text is never HTML, and the rule is theme-independent.
+    // The proof is RENDERED geometry (Range line boxes + real rects), never
+    // DOM content alone: the content-based BB.5/BB.7 legs passed while every
+    // break collapsed to a space.
+    const bb17T4 = 'Раз\n\nДва\nТри';
+    const bb17Flat = 'Раз Два Три';
+    const bb17T3 = 'Раз\nДва\nТри';
+    const bb17Brk = 'А\nБ';
+    const bb17Spc = 'А Б';
+    const bb17Tok = 'Ура'.repeat(60);
+    const bb17Html = '<b>bold</b>\nвторая строка';
+    const bb17Long = Array.from({ length: 60 }, (_, i) =>
+      'Строка ' + (i + 1) + ' многострочного комментария с ёлочкой ✓ и unicode \u{1F3AF}').join('\n');
+    let bb17err = null;
+    let bb17Restore = null;
+    const bb17Measure = async (text) => {
+      await page.locator('#ins-ed-comment-query1').fill(text);
+      await sleep(250);
+      await page.locator('#ins-editor-host .ins-ed-block-info').first().focus();
+      await sleep(250);
+      const m = await page.evaluate(() => {
+        const tip = document.getElementById('goaltip');
+        const cs = getComputedStyle(tip);
+        const r = tip.getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(tip);
+        return {
+          visible: tip.classList.contains('visible'),
+          scrollable: tip.classList.contains('is-scrollable'),
+          whiteSpace: cs.whiteSpace, overflowWrap: cs.overflowWrap,
+          rects: range.getClientRects().length,
+          top: r.top, bottom: r.bottom, left: r.left, right: r.right,
+          width: r.width, height: r.height,
+          text: tip.textContent,
+          htmlEls: tip.querySelectorAll('b, i, a, script, img').length,
+          scrollHeight: tip.scrollHeight,
+          vpH: window.innerHeight, vpW: window.innerWidth,
+        };
+      });
+      await page.evaluate(() => { if (document.activeElement) document.activeElement.blur(); });
+      await sleep(150);
+      return m;
+    };
+    try {
+      const m4 = await bb17Measure(bb17T4);
+      const mFlat = await bb17Measure(bb17Flat);
+      const m3 = await bb17Measure(bb17T3);
+      const mBrk = await bb17Measure(bb17Brk);
+      const mSpc = await bb17Measure(bb17Spc);
+      const mTok = await bb17Measure(bb17Tok);
+      const mHtml = await bb17Measure(bb17Html);
+      const mLong = await bb17Measure(bb17Long);
+      // Viewport-bottom clamp: with the 50vh-capped hint in the field, place
+      // query1 so its comment icon sits in the below-placement overflow band
+      // (world coords recovered by a two-point probe at zoom 1 / pan 0), then
+      // focus the icon and assert the hint stays inside the viewport.
+      let mClamp = null;
+      await page.locator('#ins-ed-comment-query1').fill(bb17Long);
+      await sleep(250);
+      await page.evaluate(() => window.__insEditorSetView(1, 0, 0));
+      await sleep(200);
+      const iconRect = () => page.evaluate(() => {
+        const icon = document.querySelector('#ins-editor-host .ins-ed-block[data-block-id="query1"] .ins-ed-block-info');
+        if (!icon) return null;
+        const r = icon.getBoundingClientRect();
+        return { top: r.top, bottom: r.bottom, left: r.left };
+      });
+      // Save the ORIGINAL world position before any probe overwrite: the leg
+      // must hand the canvas back exactly as it found it (BB.8 clicks the
+      // query1 block centre, and a moved-onto-overlap position would let a
+      // foreign block head intercept the click).
+      const orig = await iconRect();
+      if (!orig) throw new Error('query1 comment icon not found');
+      await page.evaluate(() => window.__insEditorSetPos('query1', 0, 0));
+      await sleep(250);
+      const p0 = await iconRect();
+      if (!p0) throw new Error('query1 comment icon not found');
+      await page.evaluate(() => window.__insEditorSetPos('query1', 0, 100));
+      await sleep(250);
+      const p1 = await iconRect();
+      if (!p1) throw new Error('query1 comment icon not found after probe');
+      const k = (p1.top - p0.top) / 100;
+      if (!(k > 0.5 && k < 1.5)) throw new Error('world→screen scale not ~1 at zoom 1: ' + k);
+      const origWorldX = Math.round((orig.left - p0.left) / k);
+      const origWorldY = Math.round((orig.top - p0.top) / k);
+      bb17Restore = { x: origWorldX, y: origWorldY };
+      const trH = mLong.height;
+      const iconH = p0.bottom - p0.top;
+      const bandLo = mLong.vpH - 8 - trH - iconH + 2;
+      const bandHi = trH + 16 - 2;
+      if (bandHi <= bandLo) throw new Error('overflow band unreachable: vpH=' + mLong.vpH + ' trH=' + trH);
+      const targetTop = Math.round((bandLo + bandHi) / 2);
+      const worldY = Math.round((targetTop - p0.top) / k);
+      let clampedIcon = null;
+      let curWorldY = worldY;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        await page.evaluate((y) => window.__insEditorSetPos('query1', 0, y), curWorldY);
+        await sleep(250);
+        const ir = await iconRect();
+        if (!ir) throw new Error('query1 comment icon not found in clamp loop');
+        clampedIcon = ir;
+        if (Math.abs(ir.top - targetTop) <= 6) break;
+        curWorldY += (targetTop - ir.top) / k;
+      }
+      if (!clampedIcon || Math.abs(clampedIcon.top - targetTop) > 6) {
+        throw new Error('icon not positioned in the clamp band: top=' + (clampedIcon && clampedIcon.top) + ' target=' + targetTop);
+      }
+      await page.locator('#ins-editor-host .ins-ed-block[data-block-id="query1"] .ins-ed-block-info').first().focus();
+      await sleep(250);
+      mClamp = await page.evaluate(() => {
+        const tip = document.getElementById('goaltip');
+        const r = tip.getBoundingClientRect();
+        return {
+          visible: tip.classList.contains('visible'),
+          top: r.top, bottom: r.bottom, left: r.left, right: r.right, height: r.height,
+          vpH: window.innerHeight, vpW: window.innerWidth,
+        };
+      });
+      await page.evaluate(() => { if (document.activeElement) document.activeElement.blur(); });
+      await sleep(150);
+      // Light-theme pass: the same rendered contract under data-theme="light".
+      const themeBefore = await page.evaluate(() => document.documentElement.getAttribute('data-theme'));
+      await page.evaluate(() => window.setTheme('light'));
+      await sleep(250);
+      const mLight = await bb17Measure(bb17T4);
+      await page.evaluate((t) => window.setTheme(t), themeBefore);
+      await sleep(250);
+      const bb17ok =
+        m4.visible && m4.scrollable && m4.whiteSpace === 'pre-wrap' && m4.overflowWrap === 'break-word' &&
+        m4.text === bb17T4 && m4.rects >= 4 && m4.rects > mFlat.rects &&
+        m4.height > m3.height + 8 &&
+        mBrk.rects > mSpc.rects &&
+        mTok.width <= 302 && mTok.rects >= 2 && mTok.right <= mTok.vpW - 4 && mTok.text === bb17Tok &&
+        mHtml.text === bb17Html && mHtml.htmlEls === 0 &&
+        mLong.height <= mLong.vpH * 0.5 + 2 && mLong.scrollHeight > mLong.height && mLong.text === bb17Long &&
+        mClamp && mClamp.visible && mClamp.bottom <= mClamp.vpH - 4 && mClamp.top >= 4 &&
+        mClamp.right <= mClamp.vpW - 4 && mClamp.left >= 4 &&
+        mLight.visible && mLight.whiteSpace === 'pre-wrap' && mLight.rects >= 4 && mLight.text === bb17T4;
+      suite.log('BB.17 FIX-BLOCK-COMMENT-MULTILINE the comment tooltip renders real line boxes: breaks and blank lines kept, long lines wrapped in the capped box, the tall hint clamped inside the viewport, text never HTML, theme-independent',
+        bb17ok, JSON.stringify({ m4, mFlat, m3, mBrk, mSpc, mTok, mHtml, mLong, mClamp, mLight, err: bb17err }));
+    } catch (e) {
+      bb17err = e.message;
+      suite.log('BB.17 FIX-BLOCK-COMMENT-MULTILINE the comment tooltip renders real line boxes: breaks and blank lines kept, long lines wrapped in the capped box, the tall hint clamped inside the viewport, text never HTML, theme-independent',
+        false, JSON.stringify({ err: bb17err }));
+    } finally {
+      // Hand the canvas and the field back to BB.8: the block goes back to its
+      // original world position (a foreign block head must never intercept
+      // BB.8's query1 click) and the field again holds exactly bb11comment.
+      if (bb17Restore) {
+        try {
+          await page.evaluate((p) => window.__insEditorSetPos('query1', p.x, p.y), bb17Restore);
+          await sleep(250);
+        } catch (e) { /* BB.8 will surface the failure itself */ }
+      }
+      try {
+        await page.locator('#ins-ed-comment-query1').fill(bb11comment);
+        await sleep(250);
+      } catch (e) { /* BB.8 will surface the failure itself */ }
+    }
+
     // BB.8 persistence: save → reopen → F5 → reopen all restore the comment.
     await page.locator('.ins-ed-save').click();
     await sleep(700);
@@ -3709,7 +3899,9 @@ async function main() {
       document.getElementById('app-shell') &&
       document.getElementById('app-shell').style.display === 'flex',
       null, { timeout: 20000, polling: 200 }).catch(() => {});
-    await sleep(400);
+    // FIX-F5: the reload may auto-restore the open editor; bbOpen is
+    // idempotent either way, the bounded wait just removes the race.
+    await waitAutoRestore(8000);
     await bbOpen();
     const bb8c = await page.evaluate(() => {
       const icon = document.querySelector('.ins-ed-block[data-block-id="query1"] .ins-ed-block-info');
@@ -3989,7 +4181,9 @@ async function main() {
       document.getElementById('app-shell') &&
       document.getElementById('app-shell').style.display === 'flex',
       null, { timeout: 20000, polling: 200 }).catch(() => {});
-    await sleep(400);
+    // FIX-F5: the reload may auto-restore the open editor; bbOpen is
+    // idempotent either way, the bounded wait just removes the race.
+    await waitAutoRestore(8000);
     await bbOpen();
     const bb15b = await page.evaluate((k) => {
       const g = document.querySelector('.ins-ed-edge[data-edge-key="' + k + '"]');
@@ -4124,12 +4318,714 @@ async function main() {
       await sleep(300);
     }
 
+    // ── CC. INST-EDITOR-DESCRIPTION-LOSS-01 (registered 2026-12-12): the
+    // visual editor's semantic save must NEVER lose the stored instruction
+    // description. PUT /instructions/{id} replaces the entry wholesale and
+    // the editor carries no description UI, so definitionPayload must
+    // round-trip the loaded value unchanged: non-empty stays non-empty
+    // (byte-exact, no hidden normalization), empty stays empty. The graph
+    // mutation is the same proven-saveable condition block as B.1. ───────────
+    const DESC1 = 'Многострочное описание приёмки INST-EDITOR-DESCRIPTION-LOSS-01.\nВторая строка: «ёлка» → стрелка, emoji 🎯, 目标, é Ü ß.';
+    const rtSeed = {
+      name: 'desc_roundtrip',
+      title: 'Description roundtrip',
+      description: DESC1,
+      inputs: [{ name: 'threshold', type: 'number', required: false, default: 50 }],
+      output: [{ name: 'result', type: 'string' }],
+      blocks: [
+        { id: 'input', type: 'goalm.input' },
+        { id: 'output', type: 'goalm.output', config: { fields: [{ name: 'result', source: '{{inputs.threshold}}' }] } },
+      ],
+      edges: [{ from: 'input', to: 'output' }],
+      execution: { timeout_seconds: 30, max_steps: 128 },
+      agent_visible: true,
+    };
+    const rtSeedNoDesc = Object.assign({}, rtSeed, { name: 'desc_empty', title: 'Empty description' });
+    delete rtSeedNoDesc.description;
+    const rtSeeded = (await api('POST', '/api/v1/instructions', rtSeed)).data;
+    const rtSeededNoDesc = (await api('POST', '/api/v1/instructions', rtSeedNoDesc)).data;
+    const rtId = rtSeeded.id;
+    const rtIdNoDesc = rtSeededNoDesc.id;
+
+    // The seeds arrived through the Node-side API mid-session, so the DOM
+    // instruction list is stale until a reload; the active section is
+    // restored by the FIX-18 navigation persistence (the list refetches).
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForTimeout(400);
+    await page.evaluate(() => window.navigate('instructions'));
+    await waitFor(async () => (await page.locator('#instructions-body tr').count()) > 0);
+
+    const openRowEditor = async (machine) => {
+      const target = page.locator(`#instructions-body tr:has(.ins-machine:text-is("${machine}")) .icon-btn`).nth(3);
+      // Bounded retry: the standing 3 s list refresh rebuilds the row
+      // innerHTML; a click dispatched to a node replaced mid-dispatch never
+      // reaches the handler (the one-shot race class of the bounded re-focus
+      // pattern). Each attempt re-resolves the locator and re-checks the open
+      // state first; opening is idempotent (openEditor guards on st).
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const alreadyOpen = await page.evaluate(() => {
+          const h = document.getElementById('ins-editor-host');
+          return !!(h && h.style.display === 'flex');
+        });
+        if (alreadyOpen) return;
+        await target.waitFor({ state: 'visible', timeout: 8000 });
+        // A click dispatched to a node the standing 3 s refresh replaces
+        // mid-actionability-check throws instead of retrying (the round-4
+        // FATAL); the bounded retry below re-resolves and re-checks first.
+        try {
+          await target.click({ timeout: 5000 });
+        } catch (e) { continue; }
+        const opened = await page.waitForFunction(() => {
+          const h = document.getElementById('ins-editor-host');
+          return h && h.style.display === 'flex';
+        }, null, { timeout: 8000, polling: 100 }).then(() => true, () => false);
+        if (opened) return;
+      }
+      throw new Error('openRowEditor: the editor did not open after 3 bounded attempts (' + machine + ')');
+    };
+    const closeEditorQuiet = async () => {
+      const open = await page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'flex');
+      if (!open) return;
+      await page.locator('.ins-ed-cancel').click();
+      await sleep(300);
+      const modal = await page.evaluate(() => document.getElementById('ins-editor-discard-modal').style.display === 'flex');
+      if (modal) await page.locator('#ins-editor-discard-modal [data-act="discard"]').click();
+      await sleep(300);
+    };
+    const saveSemanticAndWait = async () => {
+      await page.locator('.ins-ed-save').click();
+      const saved = await waitFor(async () => {
+        const dirty = await page.evaluate(() => document.querySelector('.ins-ed-state').classList.contains('is-dirty'));
+        return !dirty ? true : null;
+      }, 10000);
+      await sleep(400);
+      return saved === true;
+    };
+    const descOf = async (id) => {
+      const full = await getInstruction(id);
+      return full.description === undefined ? '' : full.description;
+    };
+
+    // CC.1 Preconditions: the seeded descriptions are stored verbatim (the
+    // multiline Cyrillic + Unicode one vs the empty one) and the roundtrip
+    // instruction opens cleanly in the visual editor.
+    const ccDescBefore = await descOf(rtId);
+    const ccDescEmptyBefore = await descOf(rtIdNoDesc);
+    await openRowEditor('desc_roundtrip');
+    const ccOpened = await page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'flex');
+    suite.log('CC.1 Preconditions: the seeded description is stored verbatim (multiline Cyrillic + Unicode vs empty) and the editor opens',
+      ccDescBefore === DESC1 && ccDescEmptyBefore === '' && ccOpened,
+      JSON.stringify({ equal: ccDescBefore === DESC1, emptyBefore: ccDescEmptyBefore === '', ccOpened }));
+
+    // CC.2 A semantic save after a graph change (the added condition block)
+    // preserves the description byte-exactly; the change itself persists.
+    await addFromCatalog('goalm.logic.condition');
+    const ccSaved2 = await saveSemanticAndWait();
+    const ccAfter2 = await getInstruction(rtId);
+    suite.log('CC.2 Saving after a graph change preserves the description byte-exactly and persists the change',
+      ccSaved2 && (ccAfter2.description || '') === DESC1 && ccAfter2.blocks.length === 3,
+      JSON.stringify({ ccSaved2, descEqual: (ccAfter2.description || '') === DESC1, got: (ccAfter2.description || '').slice(0, 60), blocks: ccAfter2.blocks.length }));
+
+    // CC.3 Reopening the instruction: the description survived the close and
+    // reopen cycle.
+    await closeEditorQuiet();
+    await openRowEditor('desc_roundtrip');
+    const ccAfter3 = await descOf(rtId);
+    suite.log('CC.3 Reopening the instruction preserves the description',
+      ccAfter3 === DESC1, JSON.stringify({ descEqual: ccAfter3 === DESC1, got: ccAfter3.slice(0, 60) }));
+
+    // CC.4 A second semantic save (another graph change) still preserves the
+    // description — the loss is not a one-off seed artifact.
+    await addFromCatalog('goalm.logic.condition');
+    const ccSaved4 = await saveSemanticAndWait();
+    const ccAfter4 = await descOf(rtId);
+    const ccBlocks4 = (await getInstruction(rtId)).blocks.length;
+    suite.log('CC.4 A repeated semantic save preserves the description',
+      ccSaved4 && ccAfter4 === DESC1 && ccBlocks4 === 4,
+      JSON.stringify({ ccSaved4, descEqual: ccAfter4 === DESC1, blocks: ccBlocks4 }));
+
+    // CC.5 After a full page reload (F5) the stored description and the
+    // editor's round-trip are both intact.
+    await closeEditorQuiet();
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForTimeout(400);
+    const ccAfter5store = await descOf(rtId);
+    await page.evaluate(() => window.navigate('instructions'));
+    await waitFor(async () => (await page.locator('#instructions-body tr').count()) > 0);
+    await openRowEditor('desc_roundtrip');
+    await addFromCatalog('goalm.logic.condition');
+    const ccSaved5 = await saveSemanticAndWait();
+    const ccAfter5 = await descOf(rtId);
+    suite.log('CC.5 The description survives F5: the stored value is intact and the post-reload save still round-trips it',
+      ccAfter5store === DESC1 && ccSaved5 && ccAfter5 === DESC1,
+      JSON.stringify({ storeEqual: ccAfter5store === DESC1, ccSaved5, afterEqual: ccAfter5 === DESC1 }));
+
+    // CC.6 «Сохранить и выйти» from a dirty editor: the guard's save path
+    // preserves the description, persists the change and closes the editor.
+    await addFromCatalog('goalm.logic.condition');
+    await page.locator('.ins-ed-cancel').click();
+    await sleep(300);
+    const ccModal = await page.evaluate(() => document.getElementById('ins-editor-discard-modal').style.display === 'flex');
+    if (ccModal) await page.locator('#ins-editor-discard-modal [data-act="save"]').click();
+    await sleep(700);
+    const ccClosed6 = await page.evaluate(() => document.getElementById('ins-editor-host').style.display !== 'flex');
+    const ccAfter6 = await getInstruction(rtId);
+    suite.log('CC.6 «Сохранить и выйти» preserves the description and closes the editor with the change persisted',
+      ccModal && ccClosed6 && (ccAfter6.description || '') === DESC1 && ccAfter6.blocks.length === 6,
+      JSON.stringify({ ccModal, ccClosed6, descEqual: (ccAfter6.description || '') === DESC1, blocks: ccAfter6.blocks.length }));
+
+    // CC.7 An instruction with an EMPTY description stays empty after an
+    // editor save — the round-trip never invents a description.
+    await openRowEditor('desc_empty');
+    await addFromCatalog('goalm.logic.condition');
+    const ccSaved7 = await saveSemanticAndWait();
+    const ccAfter7 = await getInstruction(rtIdNoDesc);
+    const ccRaw7 = ccAfter7.description;
+    await closeEditorQuiet();
+    suite.log('CC.7 An empty description stays empty after an editor save',
+      ccSaved7 && (ccRaw7 === undefined || ccRaw7 === '') && ccAfter7.blocks.length === 3,
+      JSON.stringify({ ccSaved7, raw: ccRaw7 === undefined ? 'absent' : JSON.stringify(ccRaw7), blocks: ccAfter7.blocks.length }));
+
+    // CC.8 Byte-exact preservation through the WHOLE cycle: after every save
+    // (graph change, repeated save, F5, save-and-leave) the stored
+    // description equals the seeded string exactly — newline, «ёлка», arrow,
+    // emoji, CJK and Latin-1 intact, never trimmed or otherwise normalized.
+    const ccFinal = await descOf(rtId);
+    suite.log('CC.8 Byte-exact preservation through the whole cycle (no trimming/normalization of newline, Cyrillic, emoji, CJK, Latin-1)',
+      ccFinal === DESC1,
+      JSON.stringify({ equal: ccFinal === DESC1, len: ccFinal.length, head: ccFinal.slice(0, 40) }));
+
+    // ── DD. FIX-F5 (Owner 2026-12-12): a full page reload (F5) keeps the
+    // user in the visual editor of the SAME instruction — the open editor is
+    // a pure local view state (like the FIX-18 section), restored through the
+    // same openEditor path a manual row click uses. The restore never bumps
+    // the revision, never auto-saves an unsaved draft, never runs anything;
+    // a deleted/unavailable instruction falls back to the plain list and the
+    // stored id is cleared. ──────────────────────────────────────────────────
+    await closeEditorQuiet();
+    let dd404Expected = false;
+    let dd404Seen = 0;
+    const ddCount404 = () => suite.consoleErrors.filter((e) => e.includes('404 (Not Found)')).length;
+    const ddReady = async () => {
+      await page.waitForFunction(() => typeof window.navigate === 'function' &&
+        document.getElementById('app-shell') &&
+        document.getElementById('app-shell').style.display === 'flex',
+        null, { timeout: 20000, polling: 200 }).catch(() => {});
+    };
+    const DD_DESC = 'F5 restore description.\n\nВторая абзац: ёлка → стрелка, 🎯, 目标.';
+    const ddSeed = {
+      name: 'f5_restore',
+      title: 'F5 editor restore probe',
+      description: DD_DESC,
+      inputs: [{ name: 'threshold', type: 'number', required: false, default: 50 }],
+      output: [{ name: 'result', type: 'string' }],
+      blocks: [
+        { id: 'input', type: 'goalm.input' },
+        { id: 'output', type: 'goalm.output', config: { fields: [{ name: 'result', source: '{{inputs.threshold}}' }] } },
+      ],
+      edges: [{ from: 'input', to: 'output' }],
+      execution: { timeout_seconds: 30, max_steps: 128 },
+      agent_visible: true,
+    };
+    const ddSeeded = (await api('POST', '/api/v1/instructions', ddSeed)).data;
+    const ddId = ddSeeded && ddSeeded.id;
+    // The seed arrived through the Node-side API mid-session: the DOM list is
+    // stale until a reload (the CC run-1 lesson); FIX-18 restores the section.
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForTimeout(400);
+    await page.evaluate(() => window.navigate('instructions'));
+    await waitFor(async () => (await page.locator('#instructions-body tr').count()) > 0);
+
+    // DD.1 Saved state → F5 → F5: the editor auto-restores the SAME
+    // instruction twice; identity, graph and description survive; the
+    // revision is never bumped by a restore; closing clears the stored id.
+    await openRowEditor('f5_restore');
+    await addFromCatalog('goalm.logic.condition');
+    const ddSaved1 = await saveSemanticAndWait();
+    const ddStored1 = await getInstruction(ddId);
+    const ddRev1 = ddStored1.revision;
+    const ddBlocks1 = ddStored1.blocks.length;
+    await page.reload({ waitUntil: 'networkidle' });
+    await ddReady();
+    const ddAuto1 = await waitAutoRestore(10000);
+    const ddState1 = await page.evaluate(() => ({
+      name: (document.querySelector('.ins-ed-name') || {}).textContent || null,
+      blocks: document.querySelectorAll('.ins-ed-block').length,
+    }));
+    await page.reload({ waitUntil: 'networkidle' });
+    await ddReady();
+    const ddAuto2 = await waitAutoRestore(10000);
+    const ddState2 = await page.evaluate(() => ({
+      name: (document.querySelector('.ins-ed-name') || {}).textContent || null,
+      blocks: document.querySelectorAll('.ins-ed-block').length,
+    }));
+    const ddStored2 = await getInstruction(ddId);
+    await closeEditorQuiet();
+    const ddKeyAfterClose = await page.evaluate(() => {
+      try { return localStorage.getItem('goal_editor_instruction'); } catch (e) { return 'storage-error'; }
+    });
+    const dd1ok = ddSaved1 && ddAuto1 && ddAuto2 &&
+      ddState1.name === 'f5_restore' && ddState2.name === 'f5_restore' &&
+      ddState1.blocks === ddBlocks1 && ddState2.blocks === ddBlocks1 &&
+      ddStored2.revision === ddRev1 && (ddStored2.description || '') === DD_DESC &&
+      ddKeyAfterClose === null;
+    suite.log('DD.1 FIX-F5 F5 keeps the user in the editor of the same instruction: identity, graph and description restored, repeated reloads identical, no new revision, the stored id cleared on close',
+      dd1ok,
+      JSON.stringify({ ddSaved1, ddAuto1, ddAuto2, ddState1, ddState2, ddRev1, rev2: ddStored2.revision, blocks1: ddBlocks1, descEqual: (ddStored2.description || '') === DD_DESC, ddKeyAfterClose }));
+
+    // DD.2 An UNSAVED draft is never auto-saved by F5: the restore shows the
+    // saved state, the dirty flag is gone and the revision is untouched.
+    await openRowEditor('f5_restore');
+    await addFromCatalog('goalm.logic.condition');
+    const ddDirty2 = await page.evaluate(() =>
+      document.querySelector('.ins-ed-state').classList.contains('is-dirty'));
+    await page.reload({ waitUntil: 'networkidle' });
+    await ddReady();
+    const ddAuto3 = await waitAutoRestore(10000);
+    await sleep(400);
+    const ddState3 = await page.evaluate(() => {
+      const state = document.querySelector('.ins-ed-state');
+      return {
+        name: (document.querySelector('.ins-ed-name') || {}).textContent || null,
+        blocks: document.querySelectorAll('.ins-ed-block').length,
+        // Guarded: when the editor did NOT auto-restore, the missing state
+        // badge is the recorded fact (null), never an evaluate FATAL.
+        dirty: state ? state.classList.contains('is-dirty') : null,
+      };
+    });
+    const ddStored3 = await getInstruction(ddId);
+    const dd2ok = ddDirty2 && ddAuto3 &&
+      ddState3.name === 'f5_restore' && ddState3.blocks === ddBlocks1 && ddState3.dirty === false &&
+      ddStored3.blocks.length === ddBlocks1 && ddStored3.revision === ddRev1 &&
+      (ddStored3.description || '') === DD_DESC;
+    suite.log('DD.2 FIX-F5 an unsaved draft is never auto-saved by F5: the restore shows the saved graph, the dirty state is cleared and the revision/description are untouched',
+      dd2ok,
+      JSON.stringify({ ddDirty2, ddAuto3, ddState3, rev3: ddStored3.revision, blocks3: ddStored3.blocks.length }));
+
+    // DD.3 A deleted instruction: the restore attempt fails gracefully — the
+    // plain list stays usable, the stored id is cleared and the next reload
+    // does not retry. The single intentional 404 is an expected contract
+    // surface (the same treatment as the F.5 400 in H.1).
+    await closeEditorQuiet();
+    await openRowEditor('f5_restore');
+    const ddOpen3 = await page.evaluate(() =>
+      document.getElementById('ins-editor-host').style.display === 'flex');
+    await api('DELETE', '/api/v1/instructions/' + ddId);
+    dd404Expected = true;
+    await page.reload({ waitUntil: 'networkidle' });
+    await ddReady();
+    const ddAuto4 = await page.waitForFunction(() => {
+      const h = document.getElementById('ins-editor-host');
+      return !!(h && h.style.display === 'flex');
+    }, null, { timeout: 6000, polling: 100 }).then(() => true, () => false);
+    await sleep(400);
+    dd404Seen = ddCount404();
+    const ddState4 = await page.evaluate(() => ({
+      rows: document.querySelectorAll('#instructions-body tr').length,
+      key: (() => { try { return localStorage.getItem('goal_editor_instruction'); } catch (e) { return 'storage-error'; } })(),
+    }));
+    // A second reload must not retry a dead id.
+    await page.reload({ waitUntil: 'networkidle' });
+    await ddReady();
+    await sleep(600);
+    const ddState5 = await page.evaluate(() => ({
+      hostOpen: document.getElementById('ins-editor-host').style.display === 'flex',
+      rows: document.querySelectorAll('#instructions-body tr').length,
+      key: (() => { try { return localStorage.getItem('goal_editor_instruction'); } catch (e) { return 'storage-error'; } })(),
+    }));
+    const dd3ok = ddOpen3 && ddAuto4 === false &&
+      ddState4.rows > 0 && ddState4.key === null && dd404Seen <= 1 &&
+      ddState5.hostOpen === false && ddState5.key === null;
+    suite.log('DD.3 FIX-F5 a deleted instruction falls back to the plain list: no editor opens, the stored id is cleared, the next reload does not retry and at most one intentional 404 surface appears',
+      dd3ok,
+      JSON.stringify({ ddOpen3, ddAuto4, ddState4, ddState5, dd404Seen }));
+
+    // ── EE. The re-acceptance remarks cycle (Owner 2026-12-12): FIX-F5-DIRTY-
+    // GUARD (the native browser warning for unsaved changes), FIX-LAYOUT-
+    // PERSISTENCE (saved coordinates/viewport restore after F5; nothing unsaved
+    // reaches the store through a reload) and FIX-UI-RESTORE-FLICKER (the
+    // restore sequence never paints the forbidden intermediate states). ───────
+    const eeSeed = await api('POST', '/api/v1/instructions', {
+      name: 'ee_guard', title: 'Dirty guard and restore pins', description: 'ee',
+      inputs: [], output: [{ name: 'result', type: 'json' }],
+      blocks: [
+        { id: 'input', type: 'goalm.input' },
+        { id: 'output', type: 'goalm.output', config: { fields: [{ name: 'result', source: '{{blocks.input.output.values}}' }] } },
+      ],
+      edges: [{ from: 'input', to: 'output' }],
+      execution: { timeout_seconds: 30, max_steps: 128 }, agent_visible: false,
+    });
+    const eeId = eeSeed.data && eeSeed.data.id;
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForTimeout(400);
+    await page.evaluate(() => window.navigate('instructions'));
+    await waitFor(async () => (await page.locator('#instructions-body tr').count()) > 0);
+
+    // A synthetic cancelable beforeunload dispatch exercises the REAL product
+    // handler at the handler level (an untrusted event never raises the native
+    // dialog, so this is safe in headless runs).
+    const eeDispatch = () => page.evaluate(() => {
+      const e = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(e);
+      return e.defaultPrevented;
+    });
+
+    // EE.1 The native guard is active ONLY while unsaved changes exist: a clean
+    // editor never warns, the first change warns, and a successful save and the
+    // close silence it again.
+    await openRowEditor('ee_guard');
+    const eeClean1 = await eeDispatch();
+    await addFromCatalog('goalm.logic.condition');
+    const eeDirty1 = await eeDispatch();
+    const eeSaved1 = await saveSemanticAndWait();
+    const eeAfterSave1 = await eeDispatch();
+    await closeEditorQuiet();
+    const eeAfterClose1 = await eeDispatch();
+    const ee1ok = eeSaved1 === true && eeClean1 === false && eeDirty1 === true &&
+      eeAfterSave1 === false && eeAfterClose1 === false;
+    suite.log('EE.1 FIX-F5-DIRTY-GUARD the native beforeunload guard is active only while unsaved changes exist (clean silent, first change warns, save and close silence it)',
+      ee1ok, JSON.stringify({ eeClean1, eeDirty1, eeSaved1, eeAfterSave1, eeAfterClose1 }));
+
+    // EE.2 A REAL reload of a dirty editor raises the browser's OWN beforeunload
+    // dialog: dismissing it keeps the draft in the current editor, accepting it
+    // reloads into the LAST SAVED state. A headless build that raises no dialog
+    // is disclosed in the leg output, never silently passed.
+    await openRowEditor('ee_guard');
+    await addFromCatalog('goalm.logic.condition');
+    const eeDraftBlocks = await page.evaluate(() => document.querySelectorAll('.ins-ed-block').length);
+    const eeRevBefore2 = (await getInstruction(eeId)).revision;
+    const eeSeen = [];
+    let eeDismissMode = 'dismiss';
+    const eeDlg = (d) => {
+      eeSeen.push(d.type());
+      if (eeDismissMode === 'dismiss') d.dismiss().catch(() => {});
+      else d.accept().catch(() => {});
+    };
+    page.on('dialog', eeDlg);
+    let eeReloadErr1 = null;
+    try { await page.reload({ waitUntil: 'domcontentloaded', timeout: 10000 }); }
+    catch (e) { eeReloadErr1 = e.message.split('\n')[0]; }
+    await sleep(500);
+    const eeAfterDismiss = await page.evaluate(() => ({
+      hostOpen: document.getElementById('ins-editor-host').style.display === 'flex',
+      dirty: (() => { const s = document.querySelector('.ins-ed-state'); return s ? s.classList.contains('is-dirty') : null; })(),
+      blocks: document.querySelectorAll('.ins-ed-block').length,
+    }));
+    // Second reload: accept → the page reloads into the saved state.
+    eeDismissMode = 'accept';
+    let eeReloadErr2 = null;
+    try { await page.reload({ waitUntil: 'domcontentloaded', timeout: 10000 }); }
+    catch (e) { eeReloadErr2 = e.message.split('\n')[0]; }
+    await page.waitForFunction(() => {
+      const h = document.getElementById('ins-editor-host');
+      return !!(h && h.style.display === 'flex');
+    }, null, { timeout: 15000, polling: 100 }).catch(() => {});
+    await sleep(400);
+    const eeAfterAccept = await page.evaluate(() => ({
+      hostOpen: document.getElementById('ins-editor-host').style.display === 'flex',
+      dirty: (() => { const s = document.querySelector('.ins-ed-state'); return s ? s.classList.contains('is-dirty') : null; })(),
+      blocks: document.querySelectorAll('.ins-ed-block').length,
+    }));
+    page.off('dialog', eeDlg);
+    const eeStored2 = await getInstruction(eeId);
+    const ee2DialogRaised = eeSeen.indexOf('beforeunload') >= 0;
+    const ee2ok = ee2DialogRaised &&
+      eeAfterDismiss.hostOpen === true && eeAfterDismiss.dirty === true &&
+      eeAfterDismiss.blocks === eeDraftBlocks &&
+      eeAfterAccept.hostOpen === true && eeAfterAccept.dirty === false &&
+      eeAfterAccept.blocks === eeStored2.blocks.length &&
+      eeStored2.revision === eeRevBefore2;
+    suite.log('EE.2 FIX-F5-DIRTY-GUARD a real reload of a dirty editor raises the native beforeunload dialog: dismiss keeps the draft, accept reloads into the last saved state (headless builds raising no dialog are disclosed, never passed)',
+      ee2ok,
+      JSON.stringify({ eeSeen, eeReloadErr1, eeReloadErr2, eeDraftBlocks, eeAfterDismiss, eeAfterAccept, blocks2: eeStored2.blocks.length, dialogRaised: ee2DialogRaised }));
+
+    // EE.3 The internal discard dialog is untouched by the browser guard and the
+    // two never double-warn: closing a dirty editor in-app shows ONLY the
+    // internal dialog (zero native dialogs during the whole interaction) and
+    // «Остаться» keeps the draft.
+    let eeNativeDuringInternal = 0;
+    const eeDlg3 = (d) => { eeNativeDuringInternal++; d.dismiss().catch(() => {}); };
+    page.on('dialog', eeDlg3);
+    // The editor arrives CLEAN here (EE.2's accepted reload restored the saved
+    // state): make it dirty first, otherwise the clean close shows no dialog.
+    await addFromCatalog('goalm.logic.condition');
+    await page.locator('.ins-ed-cancel').click();
+    await sleep(400);
+    const eeInternalModal = await page.evaluate(() =>
+      document.getElementById('ins-editor-discard-modal').style.display === 'flex');
+    if (eeInternalModal) await page.locator('#ins-editor-discard-modal [data-act="keep"]').click();
+    await sleep(300);
+    page.off('dialog', eeDlg3);
+    const eeStill3 = await page.evaluate(() => ({
+      hostOpen: document.getElementById('ins-editor-host').style.display === 'flex',
+      dirty: (() => { const s = document.querySelector('.ins-ed-state'); return s ? s.classList.contains('is-dirty') : null; })(),
+    }));
+    const ee3ok = eeInternalModal === true && eeNativeDuringInternal === 0 &&
+      eeStill3.hostOpen === true && eeStill3.dirty === true;
+    suite.log('EE.3 FIX-F5-DIRTY-GUARD the internal discard dialog keeps working and never doubles with the native warning (zero native dialogs during the in-app close interaction, «Остаться» keeps the draft)',
+      ee3ok, JSON.stringify({ eeInternalModal, eeNativeDuringInternal, eeStill3 }));
+    // Drop the EE.3 draft so the following pins start from the saved state.
+    await closeEditorQuiet();
+
+    // FF.1 Saved coordinates and the viewport (zoom + pan) are persisted by an
+    // explicit save and restored EXACTLY by the F5 auto-restore; a layout-only
+    // change never bumps the revision.
+    const eeRevBefore = (await getInstruction(eeId)).revision;
+    await openRowEditor('ee_guard');
+    await page.evaluate(() => {
+      window.__insEditorSetPos('input', 400, 300);
+      window.__insEditorSetView(1.25, 50, 20);
+    });
+    await page.locator('.ins-ed-save').click();
+    await sleep(700);
+    const eeStoredFF1 = await getInstruction(eeId);
+    const eeLayoutFF1 = eeStoredFF1.layout || {};
+    const eePosFF1 = (eeLayoutFF1.blocks || {}).input || {};
+    const eeVpFF1 = eeLayoutFF1.viewport || {};
+    await page.reload({ waitUntil: 'networkidle' });
+    await ddReady();
+    const eeAutoFF1 = await waitAutoRestore(10000);
+    await sleep(300);
+    const eeDomFF1 = await page.evaluate(() => {
+      const blocks = Array.from(document.querySelectorAll('.ins-ed-block'));
+      const input = blocks.find((b) => (b.textContent || '').indexOf('input') >= 0);
+      const world = document.querySelector('.ins-ed-world');
+      const zoomVal = document.querySelector('.ins-ed-zoom-val');
+      return {
+        left: input ? input.style.left : null,
+        top: input ? input.style.top : null,
+        transform: world ? world.style.transform : null,
+        zoomLabel: zoomVal ? zoomVal.textContent : null,
+      };
+    });
+    const ee1ffok = eeAutoFF1 &&
+      eePosFF1.x === 400 && eePosFF1.y === 300 &&
+      eeVpFF1.zoom === 1.25 && eeVpFF1.x === 50 && eeVpFF1.y === 20 &&
+      eeDomFF1.left === '400px' && eeDomFF1.top === '300px' &&
+      /scale\(1\.25\)/.test(eeDomFF1.transform || '') &&
+      /translate\(50px,\s*20px\)/.test(eeDomFF1.transform || '') &&
+      (eeDomFF1.zoomLabel || '').indexOf('125') >= 0 &&
+      eeStoredFF1.revision === eeRevBefore;
+    suite.log('FF.1 FIX-LAYOUT-PERSISTENCE saved coordinates and the viewport (zoom + pan) are restored exactly by the F5 auto-restore and a layout-only change never bumps the revision',
+      ee1ffok, JSON.stringify({ eePosFF1, eeVpFF1, eeDomFF1, revBefore: eeRevBefore, revAfter: eeStoredFF1.revision, eeAutoFF1 }));
+
+    // FF.2 A NEW unsaved block never reaches the store through a reload: the
+    // layout auto-restore path writes nothing, the stored graph and its layout
+    // keys are exactly the saved ones and the revision is untouched.
+    const eeRevFF2 = eeStoredFF1.revision;
+    // The saved layout keys BEFORE the draft (an earlier leg's save already
+    // persisted its own added block): the pin is that the draft adds NOTHING.
+    const eeKeysFF2 = Object.keys((await getInstruction(eeId)).layout.blocks || {}).sort().join(',');
+    await addFromCatalog('goalm.logic.condition');
+    const eeDraftFF2 = await page.evaluate(() => document.querySelectorAll('.ins-ed-block').length);
+    await page.reload({ waitUntil: 'networkidle' });
+    await ddReady();
+    const eeAutoFF2 = await waitAutoRestore(10000);
+    await sleep(400);
+    const eeDomFF2 = await page.evaluate(() => document.querySelectorAll('.ins-ed-block').length);
+    const eeStoredFF2 = await getInstruction(eeId);
+    const ee2ffok = eeAutoFF2 && eeDraftFF2 === 4 && eeDomFF2 === 3 &&
+      eeStoredFF2.blocks.length === 3 &&
+      Object.keys((eeStoredFF2.layout || {}).blocks || {}).sort().join(',') === eeKeysFF2 &&
+      eeStoredFF2.revision === eeRevFF2;
+    suite.log('FF.2 FIX-LAYOUT-PERSISTENCE a new unsaved block never reaches the store through a reload: the restored graph and the stored layout keys are exactly the saved ones and the revision is untouched',
+      ee2ffok, JSON.stringify({ eeKeysFF2, eeDraftFF2, eeDomFF2, blocks2: eeStoredFF2.blocks.length, layoutKeys: Object.keys((eeStoredFF2.layout || {}).blocks || {}), revFF2: eeStoredFF2.revision, eeAutoFF2 }));
+
+    // FF.3 A draft block comment is NOT persisted through a reload (the layout
+    // path never writes user metadata that was not saved): the reopened editor
+    // shows no comment and the stored layout carries no comment key.
+    await openRowEditor('ee_guard');
+    await page.locator('.ins-ed-block').first().click();
+    await sleep(300);
+    await page.locator('.ins-ed-comment').fill('draft comment never stored ' + '🎯');
+    await sleep(300);
+    const eeDirtyFF3 = await page.evaluate(() =>
+      document.querySelector('.ins-ed-state').classList.contains('is-dirty'));
+    await page.reload({ waitUntil: 'networkidle' });
+    await ddReady();
+    const eeAutoFF3 = await waitAutoRestore(10000);
+    await sleep(400);
+    const eeStoredFF3 = await getInstruction(eeId);
+    const eeCommentKeys = Object.keys((eeStoredFF3.layout || {}).blocks || {})
+      .filter((k) => (eeStoredFF3.layout.blocks[k] || {}).comment);
+    const ee3ffok = eeDirtyFF3 && eeAutoFF3 && eeCommentKeys.length === 0 &&
+      eeStoredFF3.revision === eeRevFF2;
+    suite.log('FF.3 FIX-LAYOUT-PERSISTENCE a draft block comment is not persisted through a reload: the reopened editor shows no comment and the stored layout carries no comment key',
+      ee3ffok, JSON.stringify({ eeDirtyFF3, eeCommentKeys, revFF3: eeStoredFF3.revision, eeAutoFF3 }));
+    await closeEditorQuiet();
+
+    // GG. FIX-UI-RESTORE-FLICKER: the restore sequence. A recorder installed
+    // with addInitScript samples the VISIBLE state every 5 ms across the reload
+    // (theme attribute, shell reveal, active section, editor host, list rows)
+    // plus head-phase markers. Route delays widen the intermediate windows so
+    // the forbidden tuples are deterministic on the pre-fix bytes instead of
+    // depending on sampling luck.
+    // Poll-based recorder: at addInitScript time document.documentElement does
+    // not exist yet, so a MutationObserver on it throws (the first run proved
+    // it and poisoned H.1). A 1 ms poll from the very first task observes the
+    // theme attribute and the body creation in parse order without any observer.
+    const GG_RECORDER = `(function () {
+      var KEY = '__cc3gg';
+      // Per-document token: sessionStorage is origin-wide, so the PREVIOUS
+      // document's poll interval can still write after the new document cleared
+      // the key; every event carries its document id and the reader keeps only
+      // the newest document's events (the round-2 pollution proof).
+      var DOC = Math.random().toString(36).slice(2);
+      try { sessionStorage.removeItem(KEY); } catch (e) {}
+      function push(ev, d) {
+        try {
+          var a = JSON.parse(sessionStorage.getItem(KEY) || '[]');
+          a.push({ doc: DOC, ms: Date.now(), ev: ev, d: d === undefined ? null : d });
+          sessionStorage.setItem(KEY, JSON.stringify(a));
+        } catch (e) {}
+      }
+      push('doc:start');
+      var themeSeen = false;
+      var bodySeen = false;
+      var last = {};
+      function poll() {
+        var de = document.documentElement;
+        if (!themeSeen && de) {
+          var v = de.getAttribute('data-theme');
+          if (v !== null) { themeSeen = true; push('theme-set', v); }
+        }
+        if (!bodySeen && document.body) {
+          bodySeen = true;
+          push('body-exists');
+          // The theme value AT the moment the body first exists: the head-phase
+          // boot script has already set it (post-fix), while the pre-fix
+          // end-of-body applier has not run yet when app.js is delayed.
+          push('theme-at-body', de ? de.getAttribute('data-theme') : null);
+        }
+        var s;
+        try {
+          var shell = document.getElementById('app-shell');
+          var host = document.getElementById('ins-editor-host');
+          var act = document.querySelector('.view.active');
+          var body = document.getElementById('instructions-body');
+          s = {
+            shell: shell ? shell.style.display : null,
+            view: act ? act.id : null,
+            editor: host ? host.style.display : null,
+            rows: body ? body.querySelectorAll('tr').length : -1
+          };
+        } catch (e) { return; }
+        // ONE consistent snapshot per tick: per-field events let the reader
+        // pair a half-updated tick (shell flex still beside view models) and
+        // invent a flash that never existed (the round-5 false positive).
+        var key = JSON.stringify(s);
+        if (last.key !== key) { last.key = key; push('state', s); }
+      }
+      document.addEventListener('DOMContentLoaded', function () { push('dom-ready'); });
+      setInterval(poll, 1);
+    })();`;
+    const ggSeq = async () => {
+      const raw = await page.evaluate(() => {
+        try { return JSON.parse(sessionStorage.getItem('__cc3gg') || '[]'); } catch (e) { return []; }
+      });
+      let lastDoc = null;
+      for (const e of raw) if (e.ev === 'doc:start') lastDoc = e.doc;
+      return lastDoc ? raw.filter((e) => e.doc === lastDoc) : raw;
+    };
+    // Replay the snapshot stream: a snapshot is forbidden when the shell is
+    // visible while the default section is still the active one, or (editor
+    // path) while the instructions list shows ahead of the editor overlay.
+    const ggForbidden = (seq, t0) => {
+      const win = seq.filter((e) => e.ms >= t0 - 50 && e.ev === 'state');
+      const bad = [];
+      for (const e of win) {
+        const s = e.d || {};
+        if (s.shell === 'flex' && s.view === 'view-models') bad.push('models-flash@' + e.ms);
+        if (s.shell === 'flex' && s.editor !== 'flex' && s.view === 'view-instructions') bad.push('list-frame@' + e.ms);
+      }
+      return bad.slice(0, 6);
+    };
+
+    // GG.1 The editor-pending reload: the editor overlay opens BEFORE the shell
+    // becomes visible, so no frame ever shows the instructions list (or the
+    // default section) ahead of the editor.
+    await openRowEditor('ee_guard');
+    await page.addInitScript(GG_RECORDER);
+    // The route delays widen the pre-fix intermediate windows (the editor's
+    // blocks fetch and the shell-data fetch) so the forbidden tuples are
+    // deterministic instead of sampling luck; they change no product behaviour.
+    await page.route('**/api/v1/blocks', async (r) => { await sleep(350); await r.continue(); });
+    await page.route('**/api/v1/models', async (r) => { await sleep(300); await r.continue(); });
+    const ggT0 = Date.now();
+    await page.reload({ waitUntil: 'commit' });
+    await ddReady();
+    const ggAuto1 = await waitAutoRestore(10000);
+    await sleep(800);
+    await page.unroute('**/api/v1/blocks');
+    await page.unroute('**/api/v1/models');
+    const ggSeq1 = await ggSeq();
+    const ggF1 = ggForbidden(ggSeq1, ggT0);
+    const ggTheme1 = ggSeq1.findIndex((e) => e.ev === 'theme-set');
+    const ggBody1 = ggSeq1.findIndex((e) => e.ev === 'body-exists');
+    const gg1ok = ggAuto1 && ggF1.length === 0 && ggTheme1 >= 0 && ggBody1 >= 0 && ggTheme1 < ggBody1;
+    suite.log('GG.1 FIX-UI-RESTORE-FLICKER the editor-pending reload never paints the instructions list or the default section ahead of the editor, and the theme is applied in the head phase (before the body exists)',
+      gg1ok, JSON.stringify({ ggAuto1, bad: ggF1, themeIdx: ggTheme1, bodyIdx: ggBody1, events: ggSeq1.length, seq: ggSeq1.slice(0, 40) }));
+
+    // GG.2 The plain section reload (no editor pending): the saved section is
+    // active from the shell's first visible frame — no default-section flash.
+    await closeEditorQuiet();
+    await page.route('**/api/v1/models', async (r) => { await sleep(300); await r.continue(); });
+    await page.reload({ waitUntil: 'commit' });
+    await ddReady();
+    await sleep(800);
+    await page.unroute('**/api/v1/models');
+    const ggSeq2 = await ggSeq();
+    const ggF2 = ggForbidden(ggSeq2, 0);
+    const gg2ok = ggF2.filter((b) => b.indexOf('models-flash') === 0).length === 0;
+    suite.log('GG.2 FIX-UI-RESTORE-FLICKER the plain section reload shows the saved section from the shell\'s first visible frame (no default-section flash)',
+      gg2ok, JSON.stringify({ bad: ggF2, events: ggSeq2.length, seq: ggSeq2.slice(0, 40) }));
+
+    // GG.3 The theme boot script: the stored preference (light AND dark) is on
+    // <html> BEFORE the body exists. Delaying app.js (the only pre-fix theme
+    // applier, an end-of-body script) makes the phase difference deterministic:
+    // post-fix the head boot has already set the theme when the body appears;
+    // pre-fix the theme is still absent at that moment.
+    await page.route('**/static/app.js', async (r) => { await sleep(500); await r.continue(); });
+    await page.evaluate(() => window.setTheme('light'));
+    await sleep(200);
+    await page.reload({ waitUntil: 'commit' });
+    await ddReady();
+    await sleep(700);
+    const ggSeq3 = await ggSeq();
+    const ggLight = ggSeq3.filter((e) => e.ev === 'theme-set').map((e) => e.d);
+    const ggLightAtBody = (ggSeq3.filter((e) => e.ev === 'theme-at-body').map((e) => e.d) || [])[0];
+    await page.evaluate(() => window.setTheme('dark'));
+    await sleep(200);
+    await page.reload({ waitUntil: 'commit' });
+    await ddReady();
+    await sleep(700);
+    await page.unroute('**/static/app.js');
+    const ggSeq4 = await ggSeq();
+    const ggDark = ggSeq4.filter((e) => e.ev === 'theme-set').map((e) => e.d);
+    const ggDarkAtBody = (ggSeq4.filter((e) => e.ev === 'theme-at-body').map((e) => e.d) || [])[0];
+    const gg3ok = ggLight.length > 0 && ggLight[0] === 'light' &&
+      ggDark.length > 0 && ggDark[0] === 'dark' &&
+      ggLightAtBody === 'light' && ggDarkAtBody === 'dark' &&
+      ggSeq3.findIndex((e) => e.ev === 'theme-set') < ggSeq3.findIndex((e) => e.ev === 'body-exists') &&
+      ggSeq4.findIndex((e) => e.ev === 'theme-set') < ggSeq4.findIndex((e) => e.ev === 'body-exists');
+    suite.log('GG.3 FIX-UI-RESTORE-FLICKER the stored theme (light and dark) is applied in the head phase before the body exists — the first paint already wears the correct theme',
+      gg3ok, JSON.stringify({ ggLight: ggLight.slice(0, 3), ggDark: ggDark.slice(0, 3), ggLightAtBody, ggDarkAtBody }));
+    await page.evaluate(() => window.setTheme('system'));
+
+    await api('DELETE', '/api/v1/instructions/' + eeId);
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.evaluate(() => window.navigate('instructions'));
+    await waitFor(async () => (await page.locator('#instructions-body tr').count()) > 0);
+
     // ── H. No console errors ─────────────────────────────────────────────────
     // The F.5 leg DELIBERATELY triggers one server-side 400 (the contract's
     // bounded rejection surface); its console resource line is expected and
     // excluded. Any other console/page error fails the leg.
     const unexpectedErrors = suite.consoleErrors.filter(
-      (e) => !e.includes('400 (Bad Request)') && !e.startsWith('pageerror'));
+      (e) => !e.includes('400 (Bad Request)') && !e.startsWith('pageerror') &&
+        // DD.3 deliberately loads a deleted instruction once: its 404
+        // resource line is an expected contract surface (as the F.5 400 is).
+        !(dd404Expected && e.includes('404 (Not Found)')));
     const realPageErrors = suite.consoleErrors.filter((e) => e.startsWith('pageerror'));
     suite.log('H.1 No page errors and no unexpected console errors (the F.5 400 is the intended contract surface)',
       realPageErrors.length === 0 && unexpectedErrors.length === 0,

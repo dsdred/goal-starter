@@ -835,7 +835,15 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
    canonical tooltip — long block comments wrap inside a capped box and stay
    pointer-interactive so the full content is reachable; every other hint
    keeps the plain pointer-events-none contract above. */
-.goal-tooltip.is-scrollable { max-height: 50vh; overflow-y: auto; pointer-events: auto; }
+/* FIX-BLOCK-COMMENT-MULTILINE (I-5A, Owner 2026-12-12): a block user comment
+   keeps its line breaks, blank lines and spacing in the hint — pre-wrap inside
+   the SAME capped, scrollable box, with unbreakable tokens wrapping at the
+   300 px cap. Scoped to the comment-only variant (data-tip-scroll); every
+   other hint keeps the plain white-space of the base rule above. */
+.goal-tooltip.is-scrollable {
+    max-height: 50vh; overflow-y: auto; pointer-events: auto;
+    white-space: pre-wrap; overflow-wrap: break-word;
+}
 .empty-state-desc { font-size: 0.8rem; color: var(--text-muted); margin: 0 0 0.9rem; max-width: 440px; margin-left: auto; margin-right: auto; }
 
 /* Shared responsive contract (TABLE iff the table fits the ACTUAL content
@@ -1268,7 +1276,11 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
    .cmd-name column so the TABLE-iff-fits measurement contract is unchanged. */
 .ins-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .ins-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ins-desc { color: var(--text-muted); font-size: 0.78rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* FIX-DESCRIPTION-MULTILINE (Owner 2026-12-12): the stored description renders
+   faithfully — explicit line breaks stay visible as real line boxes, long lines
+   wrap at the available width (never clipped, never normalized). The text stays
+   escaped plain text; the truncation hint simply never fires for a description. */
+.ins-desc { color: var(--text-muted); font-size: 0.78rem; white-space: pre-wrap; overflow-wrap: break-word; }
 
 /* Required/optional markers and the provide toggle of the run-input form. */
 .ins-input-group label { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -1276,14 +1288,17 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
    <small> hints ran together with no gap ("По умолчанию: 0Required number…"). */
 .ins-input-group small.hint-text { display: block; margin-top: 2px; }
 
-/* Compact-card description (I-4 UI consistency): a truncated description stays
-   visually compact but becomes a truncation-conditional hint trigger riding the
-   SINGLE canonical #goaltip system (mouse, keyboard focus, tap); a description
-   that fits or is empty shows no hint and no interactive affordance. */
+/* Compact-card description (I-4 UI consistency, re-pinned by
+   FIX-DESCRIPTION-MULTILINE, Owner 2026-12-12): the stored line breaks render
+   as real line boxes and long lines wrap at the card width — the description
+   is never clipped, so the truncation-conditional hint of the SINGLE canonical
+   #goaltip system never fires for it; an empty description renders no element
+   and reserves no space. The truncation hint remains for the other compact
+   surfaces (title, meta line), which keep the nowrap/ellipsis contract. */
 .compact-l3.ins-desc-full {
     display: block; width: 100%; font-family: inherit;
     font-size: 0.72rem; line-height: 1.4; margin-top: 1px; opacity: 0.8;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    white-space: pre-wrap; overflow-wrap: break-word;
 }
 
 /* Truncation-conditional hint triggers (Commands + Instructions, all four
@@ -1291,7 +1306,12 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
    the typography of each surface stays its own. */
 .trunc-candidate[data-tooltip] { cursor: pointer; }
 .trunc-candidate:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 3px; }
-.cmd-name .trunc-candidate { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The instruction table reuses the td.cmd-name cell, but its name column owns
+   its own typography (.ins-title / .ins-machine keep the nowrap/ellipsis
+   contract; .ins-desc must WRAP per FIX-DESCRIPTION-MULTILINE) — this
+   command-surface rule therefore excludes the instruction column, whose
+   lower-specificity .ins-desc rule was otherwise overridden by it. */
+.cmd-name:not(.ins-col) .trunc-candidate { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .ins-req { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.03em; color: var(--warning); }
 .ins-req.ins-opt { color: var(--text-muted); }

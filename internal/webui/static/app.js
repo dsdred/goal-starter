@@ -262,12 +262,34 @@ async function init() {
         showLogin();
         return;
     }
+    // FIX-UI-RESTORE-FLICKER (Owner 2026-12-12): the restore decision happens
+    // BEFORE the shell's first visible frame. A pending editor restore opens
+    // the editor overlay (which lives outside #app-shell) first, so the user
+    // never sees the forbidden default-section → instructions-list → editor
+    // sequence; the FIX-18 section restore switches the active view before any
+    // section paints, so no default-section flash remains either. The only
+    // transient state is the blank page in the correctly applied theme (the
+    // allowed neutral loading state) — no artificial delay, no hidden
+    // interface, no re-opening of the editor.
+    let savedView = null;
+    try { savedView = localStorage.getItem(ACTIVE_VIEW_KEY); } catch (e) { savedView = null; }
+    const editorPending = savedView === 'instructions' &&
+        typeof window.__insEditorRestoreTarget === 'function' &&
+        !!window.__insEditorRestoreTarget();
+    if (editorPending) {
+        // FIX-F5 (Owner 2026-12-12): a full page reload returns the user to
+        // the visual editor of the same instruction; a stale id or a
+        // deleted/unavailable instruction clears the key and falls back to
+        // the plain list below.
+        await window.__insEditorRestore(true);
+    }
+    // FIX-18: restore the last active section before the shell becomes
+    // visible, through the same navigate() as a manual click.
+    restoreInitialView();
     document.getElementById('app-shell').style.display = 'flex';
     await reloadAllData();
     renderAll();
     startRefresh();
-    // FIX-18: restore the last active section after the data is on the page.
-    restoreInitialView();
 }
 
 // Restore the stored active section (FIX-18). An unknown or missing value is
@@ -2651,6 +2673,11 @@ function tipShow(target) {
     if (left < margin) left = margin;
     let top = r.top - tr.height - 8;
     if (top < margin) top = r.bottom + 8;
+    // FIX-BLOCK-COMMENT-MULTILINE (Owner 2026-12-12): a tall hint placed
+    // below its trigger must never leave the viewport bottom (the comment
+    // variant is capped at 50vh, so the clamp always fits).
+    if (top + tr.height > window.innerHeight - margin) top = window.innerHeight - margin - tr.height;
+    if (top < margin) top = margin;
     tipEl.style.left = Math.round(left) + 'px';
     tipEl.style.top = Math.round(top) + 'px';
     target.setAttribute('aria-describedby', 'goaltip');
