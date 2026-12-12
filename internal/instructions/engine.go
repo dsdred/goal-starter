@@ -428,11 +428,17 @@ func (e *Engine) execute(ar *activeRun, runCtx context.Context, snap *domain.Ins
 		}
 		block := blockByID[blockID]
 		if !blockActive(blockID, typeByID, inEdges, executed, takenPort) {
+			// INST-RACE-01: ar.result is mutated ONLY under Engine.mu (the
+			// activeRun contract) — an unlocked skipped-step append races
+			// with the GetRun/ListActiveRuns deep copies taken under the
+			// same lock.
+			e.mu.Lock()
 			ar.result.Steps = append(ar.result.Steps, StepResult{
 				BlockID: blockID,
 				Type:    typeByID[blockID],
 				State:   StepStateSkipped,
 			})
+			e.mu.Unlock()
 			continue
 		}
 		if stepsExecuted >= snap.Execution.MaxSteps {
