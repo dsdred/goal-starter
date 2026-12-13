@@ -836,7 +836,11 @@ narrow screens it reflows into cards automatically.
 6. Save. The command is stored by the target's stable ID.
 
 A new command must point at a target that exists; GoAl refuses to save a command for a target
-that is not there.
+that is not there. The form checks this before sending anything: «Цель» is a required field, and
+saving without a selected target highlights the field, focuses it and shows the inline message
+**"Select a command target"** ("Выберите цель команды" in Russian) instead of a server error. Your
+other entries stay as you typed them and the form stays open; picking a live target clears the
+message.
 
 ### Editing a command
 

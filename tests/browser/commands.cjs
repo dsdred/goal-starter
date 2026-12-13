@@ -241,6 +241,12 @@ async function main() {
     }, mOrphanId);
     await page.click('#command-modal .btn-primary');
     await page.waitForTimeout(800);
+    // CMD-EDIT-MISSING-TARGET-01: a DEDICATED second command on the same
+    // orphan target, created BEFORE the deletion (a create requires an
+    // existing target, ADR 028 D-6(b)). The EDIT-missing legs below run on
+    // cmdE4 so the shared cmdA keeps its E.3 state for the historical
+    // E.4/E.5, and no leg deletes a shared model/pipeline.
+    const cmdE4 = (await api('POST', '/api/v1/commands', { name: 'Orphan Src', target_type: 'model', action: 'start', target_id: mOrphanId })).data.id;
     const delOrphan = await api('DELETE', `/api/v1/models/${mOrphanId}`);
     await page.evaluate(() => window.navigate('commands'));
     await page.waitForTimeout(600);
@@ -267,16 +273,208 @@ async function main() {
       delOrphan.status === 200 && serverMissing.target_missing === true && serverMissing.target_name === '' && serverMissing.target_id === mOrphanId,
       `delStatus=${delOrphan.status} target=${serverMissing.target_id} missing=${serverMissing.target_missing}`);
 
-    // E.4 Name-only edit on the missing-target command succeeds (no repair required).
-    await page.evaluate((id) => window.openCommandModal(id), cmdA);
-    await page.waitForTimeout(300);
-    await page.evaluate((id) => { document.querySelector('#command-form [name=name]').value = 'Orphan Cmd'; }, cmdA);
+    // ── CMD-EDIT-MISSING-TARGET-01 (Owner Decision B, 2026-12-13): the EDIT
+    // path must preserve a missing target instead of silently falling back to
+    // the first live option. Freshness is deterministic: every open below runs
+    // after a page reload + the app's initial-data-ready hook, never an
+    // arbitrary sleep (the historical E.4 PASS rested on a STALE in-page cache).
+    const freshOpen = async (cmdId) => {
+      await page.reload({ waitUntil: 'networkidle' });
+      await page.waitForFunction(() => window.__goalDataReady === true, null, { timeout: 15000 });
+      await page.evaluate(() => window.navigate('commands'));
+      await page.waitForTimeout(400);
+      await page.evaluate((id) => window.openCommandModal(id), cmdId);
+      await page.waitForTimeout(300);
+    };
+    const editSelCensus = () => page.evaluate(() => {
+      const sel = document.getElementById('command-target-select');
+      const hint = document.getElementById('command-copy-hint');
+      const opt = sel && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
+      return {
+        value: sel ? sel.value : null,
+        optionCount: sel ? sel.options.length : -1,
+        selectedText: opt ? opt.textContent : null,
+        selectedDisabled: opt ? opt.disabled : null,
+        placeholder: sel ? Array.from(sel.options).some(o => o.disabled && o.selected) : false,
+        hintVisible: hint ? hint.style.display !== 'none' : false,
+        hintText: hint ? hint.textContent : null,
+      };
+    });
+
+    // The EDIT-missing legs run on the DEDICATED cmdE4 (created before the
+    // orphan deletion); the destructive all-targets-missing leg lives in the
+    // isolated SECTION R at the suite end, so no shared entity is touched here.
+
+    // E.4a FRESH-cache open of the missing-target EDIT modal: the stored target
+    // is an explicitly selected inert placeholder; NO live option is auto-chosen.
+    await freshOpen(cmdE4);
+    const e4a = await editSelCensus();
+    const e4aEnPlaceholder = await page.evaluate(() => t('commands.edit.missing_target'));
+    const e4aEnHint = await page.evaluate(() => t('commands.edit.missing_hint'));
+    suite.log('E.4a EDIT of a missing-target command (fresh cache): the stored target is the explicitly selected inert placeholder; no live target auto-chosen',
+      e4a.placeholder && e4a.value === mOrphanId && e4a.selectedText === e4aEnPlaceholder && e4a.hintVisible && e4a.hintText === e4aEnHint,
+      JSON.stringify(e4a));
+
+    // E.4 Name-only edit on the missing-target command succeeds (no repair
+    // required). The modal is still open from the fresh-cache E.4a open — the
+    // historical E.4 re-opened it against a possibly-STALE cache; the
+    // freshness control now lives in E.4a (CMD-EDIT-MISSING-TARGET-01).
+    await page.evaluate(() => { document.querySelector('#command-form [name=name]').value = 'Orphan Cmd'; });
     await page.click('#command-modal .btn-primary');
     await page.waitForTimeout(800);
-    const afterOrphanEdit = (await api('GET', `/api/v1/commands/${cmdA}`)).data;
+    const afterOrphanEdit = (await api('GET', `/api/v1/commands/${cmdE4}`)).data;
     suite.log('E.4 Name-only edit on a missing-target command succeeds + target_id preserved',
       afterOrphanEdit.name === 'Orphan Cmd' && afterOrphanEdit.target_id === mOrphanId && afterOrphanEdit.target_missing === true,
       JSON.stringify(afterOrphanEdit));
+    suite.log('E.4c The preserved target_id is byte-exact and target_type is unchanged',
+      afterOrphanEdit.target_id === mOrphanId && afterOrphanEdit.target_type === 'model',
+      `target=${afterOrphanEdit.target_id} type=${afterOrphanEdit.target_type}`);
+
+    // E.4d Reopen after the save: the missing target is still the selected placeholder.
+    await freshOpen(cmdE4);
+    const e4d = await editSelCensus();
+    suite.log('E.4d Reopening the editor after a missing-target save shows the placeholder selected again',
+      e4d.placeholder && e4d.value === mOrphanId, JSON.stringify(e4d));
+
+    // E.4e F5 (full reload) then reopen: same contract.
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForFunction(() => window.__goalDataReady === true, null, { timeout: 15000 });
+    await page.evaluate(() => window.navigate('commands'));
+    await page.waitForTimeout(400);
+    await page.evaluate((id) => window.openCommandModal(id), cmdE4);
+    await page.waitForTimeout(300);
+    const e4e = await editSelCensus();
+    suite.log('E.4e After F5 the missing target still renders as the selected placeholder in the edit modal',
+      e4e.placeholder && e4e.value === mOrphanId, JSON.stringify(e4e));
+    await page.evaluate(() => window.closeModal('command-modal'));
+
+    // E.4f Cancel: an edited name is never persisted when the modal is cancelled.
+    const e4fBefore = (await api('GET', `/api/v1/commands/${cmdE4}`)).data;
+    await page.evaluate((id) => window.openCommandModal(id), cmdE4);
+    await page.waitForTimeout(300);
+    await page.evaluate(() => { document.querySelector('#command-form [name=name]').value = 'Discard Me'; });
+    await page.evaluate(() => window.closeModal('command-modal'));
+    await page.waitForTimeout(400);
+    const e4fAfter = (await api('GET', `/api/v1/commands/${cmdE4}`)).data;
+    suite.log('E.4f Cancelling the edit changes nothing on the server (name + target intact)',
+      e4fAfter.name === e4fBefore.name && e4fAfter.target_id === mOrphanId && e4fAfter.target_missing === true,
+      `name=${e4fAfter.name}`);
+
+    // E.4m RU/EN hint + placeholder parity for the EDIT and COPY semantics
+    // (two distinct keys: COPY requires a new target, EDIT allows saving).
+    // Runs BEFORE E.4g while cmdE4 still has the missing target.
+    await page.evaluate(() => window.setLanguage('ru'));
+    await page.waitForTimeout(600);
+    await freshOpen(cmdE4);
+    const e4mRuEdit = await editSelCensus();
+    const e4mRuKeys = await page.evaluate(() => ({ ph: t('commands.edit.missing_target'), hint: t('commands.edit.missing_hint') }));
+    await page.evaluate(() => window.closeModal('command-modal'));
+    await page.evaluate((id) => window.copyCommand(id), cmdE4);
+    await page.waitForTimeout(300);
+    const e4mRuCopy = await editSelCensus();
+    const e4mRuCopyKey = await page.evaluate(() => t('commands.copy.missing_target'));
+    await page.evaluate(() => window.closeModal('command-modal'));
+    await page.evaluate(() => window.setLanguage('en'));
+    await page.waitForTimeout(600);
+    await freshOpen(cmdE4);
+    const e4mEnEdit = await editSelCensus();
+    const e4mEnKeys = await page.evaluate(() => ({ ph: t('commands.edit.missing_target'), hint: t('commands.edit.missing_hint') }));
+    await page.evaluate(() => window.closeModal('command-modal'));
+    await page.evaluate((id) => window.copyCommand(id), cmdE4);
+    await page.waitForTimeout(300);
+    const e4mEnCopy = await editSelCensus();
+    const e4mEnCopyKey = await page.evaluate(() => t('commands.copy.missing_target'));
+    await page.evaluate(() => window.closeModal('command-modal'));
+    suite.log('E.4m EDIT hint/placeholder differ from the COPY hint in RU and EN (no mixed semantics)',
+      e4mRuEdit.hintText === e4mRuKeys.hint && e4mRuEdit.selectedText === e4mRuKeys.ph &&
+      e4mRuCopy.hintText === e4mRuCopyKey && e4mRuCopy.value === '' &&
+      e4mEnEdit.hintText === e4mEnKeys.hint && e4mEnEdit.selectedText === e4mEnKeys.ph &&
+      e4mEnCopy.hintText === e4mEnCopyKey && e4mEnCopy.value === '',
+      JSON.stringify({ ruEdit: e4mRuEdit, ruCopy: e4mRuCopy, enEdit: e4mEnEdit, enCopy: e4mEnCopy }));
+
+    // E.4g Explicit live-target selection saves through the EXISTING contract
+    // (target_id changes => server re-validates existence, ADR 028 D-6(b)).
+    await freshOpen(cmdE4);
+    await page.selectOption('#command-form select[name=target_id]', m1Id);
+    await page.waitForTimeout(200);
+    await page.click('#command-modal .btn-primary');
+    await page.waitForTimeout(800);
+    const e4g = (await api('GET', `/api/v1/commands/${cmdE4}`)).data;
+    suite.log('E.4g Explicitly selecting a live target saves through the existing contract (target_missing=false)',
+      e4g.target_id === m1Id && e4g.target_missing === false && e4g.name === 'Orphan Cmd',
+      JSON.stringify(e4g));
+
+    // E.4i Pipeline-type missing target: same preserved-placeholder contract.
+    // A pipeline requires at least one model (ValidatePipelineEntry), so it gets
+    // a DEDICATED model; the pipeline, the model and the command are all removed
+    // right after (pipeline before the model it references), so no shared entity
+    // is touched.
+    const mPlB = (await api('POST', '/api/v1/models', { name: 'Cmd Pl Model B', runtime_id: rtId })).data;
+    const plB = (await api('POST', '/api/v1/pipelines', { name: 'Cmd Pipeline B', active: false, models: [{ model_id: mPlB.id }] })).data;
+    const cmdPl = (await api('POST', '/api/v1/commands', { name: 'Pl Cmd', target_type: 'pipeline', action: 'restart', target_id: plB.id })).data;
+    await api('DELETE', `/api/v1/pipelines/${plB.id}`);
+    await freshOpen(cmdPl.id);
+    const e4i = await editSelCensus();
+    const e4iType = await page.evaluate(() => document.querySelector('#command-form [name=target_type]').value);
+    suite.log('E.4i EDIT of a missing-target PIPELINE command preserves the pipeline target (type kept)',
+      e4iType === 'pipeline' && e4i.placeholder && e4i.value === plB.id,
+      JSON.stringify({ type: e4iType, e4i }));
+    await page.evaluate(() => { document.querySelector('#command-form [name=name]').value = 'Pl Cmd Renamed'; });
+    await page.click('#command-modal .btn-primary');
+    await page.waitForTimeout(800);
+    const e4iSaved = (await api('GET', `/api/v1/commands/${cmdPl.id}`)).data;
+    suite.log('E.4j The pipeline name-only edit saves with the target_id preserved',
+      e4iSaved.name === 'Pl Cmd Renamed' && e4iSaved.target_id === plB.id && e4iSaved.target_type === 'pipeline' && e4iSaved.target_missing === true,
+      JSON.stringify(e4iSaved));
+    await api('DELETE', `/api/v1/commands/${cmdPl.id}`);
+    await api('DELETE', `/api/v1/models/${mPlB.id}`);
+
+    // E.4k EDIT with an EXISTING target is regression-free: live option
+    // selected, no placeholder, no hint (cmdE4 was repointed to m1 in E.4g).
+    await freshOpen(cmdE4);
+    const e4k = await editSelCensus();
+    await page.selectOption('#command-form select[name=action]', 'stop');
+    await page.click('#command-modal .btn-primary');
+    await page.waitForTimeout(800);
+    const e4kSaved = (await api('GET', `/api/v1/commands/${cmdE4}`)).data;
+    suite.log('E.4k EDIT with an existing target: live option selected, no placeholder/hint, save regression-free',
+      !e4k.placeholder && e4k.value === m1Id && !e4k.hintVisible &&
+      e4kSaved.action === 'stop' && e4kSaved.target_id === m1Id && e4kSaved.target_missing === false,
+      JSON.stringify({ e4k, saved: e4kSaved }));
+
+    // E.4l The 3 s auto-reload never silently changes the selection of an OPEN
+    // modal: the census is identical before and after a full refresh cycle.
+    await freshOpen(cmdE4);
+    const e4lBefore = await editSelCensus();
+    await page.waitForTimeout(4000);
+    const e4lAfter = await editSelCensus();
+    suite.log('E.4l An open edit modal survives the auto-reload cycle without its selected target changing',
+      e4lBefore.value === e4lAfter.value && e4lBefore.value === m1Id && e4lBefore.placeholder === e4lAfter.placeholder,
+      JSON.stringify({ before: e4lBefore, after: e4lAfter }));
+    await page.evaluate(() => window.closeModal('command-modal'));
+
+    // E.4n CREATE is unchanged: a fresh modal auto-selects the first live target
+    // and a create with an explicit target succeeds.
+    await page.evaluate(() => window.openCommandModal());
+    await page.waitForTimeout(300);
+    const e4nOpen = await editSelCensus();
+    await page.evaluate((n) => { document.querySelector('#command-form [name=name]').value = n; }, 'Create After Fix');
+    await page.selectOption('#command-form select[name=target_id]', m1Id);
+    await page.click('#command-modal .btn-primary');
+    await page.waitForTimeout(800);
+    const e4nList = await listCommands();
+    const e4nCmd = e4nList.find(c => c.name === 'Create After Fix');
+    suite.log('E.4n CREATE regression-free: fresh modal has no placeholder and the create saves',
+      !e4nOpen.placeholder && !!e4nCmd && e4nCmd.target_id === m1Id && e4nCmd.target_missing === false,
+      JSON.stringify({ open: e4nOpen, cmd: e4nCmd || null }));
+    if (e4nCmd) await api('DELETE', `/api/v1/commands/${e4nCmd.id}`);
+
+    // cmdE4 served its purpose; remove it now (a PUT back to the missing target
+    // would be a target change to a non-existent target — rejected by D-6(b),
+    // so an explicit delete is the correct cleanup).
+    await api('DELETE', `/api/v1/commands/${cmdE4}`);
+    await page.evaluate(() => window.navigate('commands'));
+    await page.waitForTimeout(400);
 
     // E.5 A valid replacement restores execution (re-point to an existing model).
     const m2 = await api('POST', '/api/v1/models', { name: 'Cmd Model B', runtime_id: rtId });
@@ -769,12 +967,298 @@ async function main() {
       qModels.radius === qCmds.radius && qModels.bg === qCmds.bg && qModels.text === qCmds.text && qModels.text.length > 0,
       JSON.stringify({ qModels, qCmds }));
 
+    // ═══ S. FIX-COMMAND-TARGET-VALIDATION (Owner finding on the first
+    // CMD-EDIT-MISSING-TARGET-01 acceptance, 2026-12-13): CREATE / COPY block
+    // an empty target LOCALLY (inline localized error + field highlight +
+    // focus, no server request); EDIT of a missing target stays variant B
+    // (name-only save allowed, no validation). The legs run BEFORE section R,
+    // which deletes every target. ═══
+    const valCensus = () => page.evaluate(() => {
+      const err = document.getElementById('command-target-error');
+      const sel = document.getElementById('command-target-select');
+      const lab = document.getElementById('command-target-label');
+      const legend = document.querySelector('#command-form .form-legend');
+      const actions = document.querySelector('#command-modal .modal-actions');
+      const errVis = err ? (err.getBoundingClientRect().width > 0 && err.getBoundingClientRect().height > 0) : false;
+      return {
+        errText: err ? (err.textContent || '').trim() : null,
+        errVisible: errVis,
+        // The element may not exist at all before the fix (RED) — a null
+        // getComputedStyle() argument would abort the whole census.
+        errDanger: errVis && err ? getComputedStyle(err).color : null,
+        errBeforeActions: !!(err && actions && (err.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING)),
+        invalidClass: sel ? sel.classList.contains('is-invalid') : null,
+        invalidBorder: sel ? getComputedStyle(sel).borderColor : null,
+        focusOnSelect: document.activeElement === sel,
+        labelRequired: lab ? lab.hasAttribute('data-required') : null,
+        legendVisible: legend ? !legend.hidden && legend.getBoundingClientRect().width > 0 : null,
+        selectedValue: sel ? sel.value : null,
+        nameValue: document.querySelector('#command-form [name=name]').value,
+      };
+    });
+    // Danger accent: the computed --danger token of the CURRENT theme (both
+    // light and dark), so the highlight check never hardcodes a color.
+    const dangerNow = () => page.evaluate(() => {
+      const v = getComputedStyle(document.documentElement).getPropertyValue('--danger').trim();
+      const m = v.match(/^#([0-9a-f]{6})$/i);
+      if (!m) return v;
+      const n = parseInt(m[1], 16);
+      return `rgb(${(n >> 16) & 255}, ${(n & 0xff00) >> 8}, ${n & 255})`;
+    });
+    // Every POST /api/v1/commands that reaches the server from this moment.
+    let postCount = 0;
+    await page.exposeFunction('__mtm01Post', () => { postCount++; });
+    await page.route('**/api/v1/commands', (route) => {
+      if (route.request().method() === 'POST') route.continue().then(() => page.evaluate(() => window.__mtm01Post()).catch(() => {}));
+      else route.continue();
+    });
+
+    // S.1 COPY of a missing-target source: the «Создать» click is blocked
+    // LOCALLY — inline localized error, danger highlight, focus on «Цель»,
+    // the server never sees a POST (the Owner's exact scenario).
+    const mS = await api('POST', '/api/v1/models', { name: 'Cmd S Model', runtime_id: rtId });
+    const mSId = mS.data && mS.data.id;
+    const cmdS = await api('POST', '/api/v1/commands', { name: 'S Orphan Src', target_type: 'model', action: 'stop', target_id: mSId });
+    const cmdSId = cmdS.data && cmdS.data.id;
+    await api('DELETE', `/api/v1/models/${mSId}`);
+    await page.evaluate(() => window.reloadAllData());
+    await page.waitForTimeout(600);
+    await page.evaluate(() => window.navigate('commands'));
+    await page.waitForTimeout(400);
+    await page.evaluate((id) => window.copyCommand(id), cmdSId);
+    await page.waitForTimeout(400);
+    postCount = 0;
+    await page.evaluate(() => { document.querySelector('#command-form [name=name]').value = 'S Copy Keep Me'; });
+    await page.click('#command-modal .btn-primary');
+    await page.waitForTimeout(600);
+    const s1c = await valCensus();
+    const s1Exp = await page.evaluate(() => t('commands.create.target_required'));
+    suite.log('S.1 COPY without a target: the create click is blocked locally with the localized inline error (the server never sees a POST)',
+      s1c.errVisible && s1c.errText === s1Exp && postCount === 0,
+      JSON.stringify({ ...s1c, expected: s1Exp, postCount }));
+    suite.log('S.2 The blocked submit keeps the form open and preserves the entered name',
+      await page.evaluate(() => document.getElementById('command-modal').style.display !== 'none') && s1c.nameValue === 'S Copy Keep Me',
+      `name=${JSON.stringify(s1c.nameValue)}`);
+    suite.log('S.3 The target field carries the highlight (danger border) and the focus',
+      s1c.invalidClass === true && s1c.invalidBorder === (await dangerNow()) && s1c.focusOnSelect === true,
+      JSON.stringify({ invalidClass: s1c.invalidClass, border: s1c.invalidBorder, danger: await dangerNow(), focus: s1c.focusOnSelect }));
+    suite.log('S.4 The error stays inline inside the form, above the actions, with the danger color',
+      s1c.errBeforeActions === true && s1c.errDanger === (await dangerNow()),
+      JSON.stringify({ beforeActions: s1c.errBeforeActions, color: s1c.errDanger }));
+    // A copy without a target never creates a command.
+    const s1List = await listCommands();
+    suite.log('S.5 No command was created by the blocked submit',
+      !s1List.some(c => c.name === 'S Copy Keep Me'), `count=${s1List.length}`);
+    // Selecting a live target clears the error immediately (the form stays open).
+    await page.selectOption('#command-form select[name=target_id]', m1Id);
+    await page.waitForTimeout(400);
+    const s1Clear = await valCensus();
+    suite.log('S.6 Selecting a live target clears the error and the highlight without any request',
+      !s1Clear.errVisible && s1Clear.errText === '' && s1Clear.invalidClass === false && s1Clear.selectedValue === m1Id && postCount === 0,
+      JSON.stringify({ ...s1Clear, postCount }));
+    // The successful create after the correction persists through the existing
+    // contract. The target selected in S.6 is m1 (the live model), not the
+    // deleted source target, so the created command points at m1.
+    await page.click('#command-modal .btn-primary');
+    await page.waitForTimeout(800);
+    const s1Created = (await listCommands()).find(c => c.name === 'S Copy Keep Me');
+    suite.log('S.7 The corrected copy creates through the existing contract (new id, the selected live target)',
+      !!s1Created && s1Created.id !== cmdSId && s1Created.target_id === m1Id && s1Created.target_missing === false,
+      JSON.stringify({ created: s1Created, sourceCommand: cmdSId, selectedTarget: m1Id }));
+    await page.evaluate(() => window.closeModal('command-modal'));
+
+    // S.8 CREATE without a target: the same local block. The empty-target
+    // state is created for REAL (pipelines first, then every model, then a
+    // cache refresh) instead of assuming an empty list: a model left alive by
+    // an earlier section makes the form auto-select the first live option, and
+    // that is a VALID create, not the defect under test. The pipelines go
+    // first because a model still held by a pipeline is refused deletion.
+    for (const p of ((await api('GET', '/api/v1/pipelines')).data || [])) await api('DELETE', `/api/v1/pipelines/${p.id}`);
+    for (const m of ((await api('GET', '/api/v1/models')).data || [])) await api('DELETE', `/api/v1/models/${m.id}`);
+    await page.evaluate(() => window.reloadAllData());
+    await page.waitForTimeout(600);
+    await page.evaluate(() => window.navigate('commands'));
+    await page.waitForTimeout(400);
+    await page.evaluate(() => window.openCommandModal());
+    await page.waitForTimeout(300);
+    const s8Models = (await api('GET', '/api/v1/models')).data || [];
+    const s8Open = await valCensus();
+    postCount = 0;
+    await page.evaluate(() => { document.querySelector('#command-form [name=name]').value = 'S No Target Keep'; });
+    await page.click('#command-modal .btn-primary');
+    await page.waitForTimeout(600);
+    const s8c = await valCensus();
+    suite.log('S.8 CREATE without a target is blocked locally with the same inline error (no POST)',
+      s8Models.length === 0 && s8Open.selectedValue === '' &&
+      s8c.errVisible && s8c.errText === s1Exp && s8c.invalidClass === true && s8c.focusOnSelect === true && postCount === 0 &&
+      s8c.nameValue === 'S No Target Keep',
+      JSON.stringify({ ...s8c, models: s8Models.length, openValue: s8Open.selectedValue, postCount }));
+    // The correction path: a live target appears and the user picks it. The
+    // target list is rebuilt by the APP only when the modal opens or the target
+    // type changes (populateCommandTargets), never by a background cache
+    // refresh — measured: the select still carried ZERO options after a
+    // reloadAllData() that added a model (probe-s9c.json, optionCount 0 on a
+    // visible, enabled select). So the correction re-reads the cache and
+    // re-opens the form exactly like a user would. The re-opened form is a
+    // fresh one (form.reset() clears the fields), so the name is entered again
+    // — the "entered data is kept" contract is pinned by S.2 on the blocked
+    // submit itself, not across a re-open.
+    const mSFix = await api('POST', '/api/v1/models', { name: 'Cmd S Fix', runtime_id: rtId });
+    const mSFixId = mSFix.data.id;
+    await page.evaluate(() => window.closeModal('command-modal'));
+    await page.evaluate(() => window.reloadAllData());
+    await page.waitForTimeout(600);
+    await page.evaluate(() => window.openCommandModal());
+    await page.waitForTimeout(300);
+    await page.evaluate(() => { document.querySelector('#command-form [name=name]').value = 'S No Target Keep'; });
+    await page.selectOption('#command-form select[name=target_id]', mSFixId);
+    await page.waitForTimeout(300);
+    const s8Clear = await valCensus();
+    await page.click('#command-modal .btn-primary');
+    await page.waitForTimeout(800);
+    const s8Created = (await listCommands()).find(c => c.name === 'S No Target Keep');
+    suite.log('S.9 After selecting a live target the error clears and the create succeeds',
+      !s8Clear.errVisible && s8Clear.invalidClass === false && s8Clear.nameValue === 'S No Target Keep' &&
+      !!s8Created && s8Created.target_id === mSFixId && s8Created.target_missing === false,
+      JSON.stringify({ afterSelect: s8Clear, created: s8Created || null }));
+    if (s8Created) await api('DELETE', `/api/v1/commands/${s8Created.id}`);
+    await api('DELETE', `/api/v1/models/${mSFixId}`);
+    await page.evaluate(() => window.closeModal('command-modal'));
+    await page.waitForTimeout(300);
+
+    // S.10/S.11 The «Цель» label carries the required marker in CREATE (dot on
+    // the theme accent + the shared legend), in RU and EN.
+    await page.evaluate(() => window.openCommandModal());
+    await page.waitForTimeout(300);
+    const s10c = await valCensus();
+    // The label id is introduced by the fix; before it the probe reports null
+    // instead of aborting the suite on a null getComputedStyle() argument.
+    const s10Dot = await page.evaluate(() => {
+      const lab = document.getElementById('command-target-label');
+      if (!lab) return null;
+      const cs = getComputedStyle(lab, '::before');
+      return { w: cs.width, h: cs.height, r: cs.borderRadius, bg: cs.backgroundColor };
+    });
+    const s10Accent = await page.evaluate(() => {
+      const v = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
+      const m = v.match(/^#([0-9a-f]{6})$/i);
+      if (!m) return v;
+      const n = parseInt(m[1], 16);
+      return `rgb(${(n >> 16) & 255}, ${(n & 0xff00) >> 8}, ${n & 255})`;
+    });
+    suite.log('S.10 CREATE: the «Цель» label carries the required marker (accent dot) + the shared legend is visible (EN)',
+      s10c.labelRequired === true && s10c.legendVisible === true &&
+      s10Dot.w === '6px' && s10Dot.h === '6px' && s10Dot.r === '50%' && s10Dot.bg === s10Accent,
+      JSON.stringify({ ...s10c, dot: s10Dot, accent: s10Accent }));
+    await page.evaluate(() => window.setLanguage('ru'));
+    await page.waitForTimeout(600);
+    await page.evaluate(() => window.openCommandModal());
+    await page.waitForTimeout(300);
+    const s10cRu = await valCensus();
+    suite.log('S.11 CREATE: the required marker survives the RU switch (label stays required, legend visible)',
+      s10cRu.labelRequired === true && s10cRu.legendVisible === true,
+      JSON.stringify(s10cRu));
+    await page.evaluate(() => window.closeModal('command-modal'));
+    await page.evaluate(() => window.setLanguage('en'));
+    await page.waitForTimeout(600);
+
+    // S.12 COPY without a target in RU: the message is the EXACT localized RU
+    // sentence. The UI is switched to RU BEFORE the submit so the error is
+    // raised in RU (the message is set from the dictionary at raise time).
+    await page.evaluate(() => window.setLanguage('ru'));
+    await page.waitForTimeout(600);
+    await page.evaluate((id) => window.copyCommand(id), cmdSId);
+    await page.waitForTimeout(400);
+    await page.click('#command-modal .btn-primary');
+    await page.waitForTimeout(600);
+    const s12c = await valCensus();
+    const s12RuExp = await page.evaluate(() => t('commands.create.target_required'));
+    suite.log('S.12 COPY without a target in RU shows «Выберите цель команды» (exact RU sentence)',
+      s12RuExp === 'Выберите цель команды' && s12c.errText === s12RuExp && s12c.errVisible,
+      JSON.stringify({ census: s12c, expected: s12RuExp }));
+    // Same app contract as S.9: the target list is rebuilt when the form opens,
+    // so the correction re-reads the cache and re-opens the COPY form before
+    // picking the live target. The live model is created HERE (S.8 deleted
+    // every model to build the empty-target state).
+    const mSKeep = await api('POST', '/api/v1/models', { name: 'Cmd S Keep', runtime_id: rtId });
+    const mSKeepId = mSKeep.data.id;
+    await page.evaluate(() => window.closeModal('command-modal'));
+    await page.evaluate(() => window.reloadAllData());
+    await page.waitForTimeout(600);
+    await page.evaluate((id) => window.copyCommand(id), cmdSId);
+    await page.waitForTimeout(400);
+    await page.selectOption('#command-form select[name=target_id]', mSKeepId);
+    await page.waitForTimeout(400);
+    const s12Clear = await valCensus();
+    // The selection assertion is the meaningful half of this leg: pre-fix the
+    // error-clearing halves are vacuous (no error element exists to be hidden),
+    // so the selection proves the correction path really works.
+    suite.log('S.13 Selecting a live target clears the RU error as well',
+      !s12Clear.errVisible && s12Clear.invalidClass === false && s12Clear.selectedValue === mSKeepId,
+      JSON.stringify({ census: s12Clear, expectedTarget: mSKeepId }));
+    await page.evaluate(() => window.closeModal('command-modal'));
+    await page.waitForTimeout(300);
+    await api('DELETE', `/api/v1/models/${mSKeepId}`);
+    await page.evaluate(() => window.setLanguage('en'));
+    await page.waitForTimeout(600);
+
+    // S.14 The EDIT variant-B legs never trigger the new validation: opening a
+    // missing-target command (dedicated model+command, created before the
+    // deletion) shows the inert placeholder, the label is OPTIONAL again, the
+    // legend hides, and the name-only save still succeeds (PUT, no block).
+    const mS2 = await api('POST', '/api/v1/models', { name: 'Cmd S2 Model', runtime_id: rtId });
+    const mS2Id = mS2.data && mS2.data.id;
+    const cmdS2 = (await api('POST', '/api/v1/commands', { name: 'S2 Orphan Src', target_type: 'model', action: 'restart', target_id: mS2Id })).data;
+    await api('DELETE', `/api/v1/models/${mS2Id}`);
+    await freshOpen(cmdS2.id);
+    const s14c = await valCensus();
+    // The EDIT placeholder carries the stored MODEL id (the command's target),
+    // not the command's own id.
+    suite.log('S.14 EDIT of a missing-target command: no validation on open (the stored target stays selected, label optional, legend hidden)',
+      s14c.selectedValue === mS2Id && s14c.labelRequired === false && s14c.legendVisible === false && !s14c.errVisible,
+      JSON.stringify({ census: s14c, expectedTarget: mS2Id }));
+    postCount = 0;
+    await page.evaluate(() => { document.querySelector('#command-form [name=name]').value = 'S2 Renamed'; });
+    await page.click('#command-modal .btn-primary');
+    await page.waitForTimeout(800);
+    const s14Saved = (await api('GET', `/api/v1/commands/${cmdS2.id}`)).data;
+    suite.log('S.15 EDIT name-only save on a missing target is never blocked (variant B intact, a PUT goes through)',
+      s14Saved.name === 'S2 Renamed' && s14Saved.target_id === mS2Id && s14Saved.target_type === 'model' &&
+      s14Saved.target_missing === true && postCount === 0,
+      JSON.stringify({ saved: s14Saved, expectedTarget: mS2Id, postCount }));
+    await page.evaluate(() => window.closeModal('command-modal'));
+    if (cmdS) await api('DELETE', `/api/v1/commands/${cmdSId}`).catch(() => {});
+    if (s1Created) await api('DELETE', `/api/v1/commands/${s1Created.id}`).catch(() => {});
+
     // ═══ J. i18n hard rule + console / server health ═══
     const missing = await page.evaluate(() => Object.keys(window.i18nMissing || {}));
     suite.log('J.1 Session i18nMissing set is empty (EN + RU)', missing.length === 0, `missing=${JSON.stringify(missing)}`);
     suite.log('J.2 No server 5xx errors', suite.serverErrors.length === 0, JSON.stringify(suite.serverErrors.slice(0, 3)));
     const pageErrors = suite.consoleErrors.filter(e => /pageerror:/.test(e));
     suite.log('J.3 No uncaught page errors', pageErrors.length === 0, JSON.stringify(pageErrors.slice(0, 3)));
+
+    // ═══ R. EDIT with EVERY target missing (CMD-EDIT-MISSING-TARGET-01; the
+    // suite's last leg — it deletes ALL models and pipelines, so nothing that
+    // runs afterwards may depend on a shared target). ═══
+    await page.evaluate(() => window.setLanguage('en'));
+    await page.waitForTimeout(400);
+    const cmdR = (await api('POST', '/api/v1/models', { name: 'Cmd R Model', runtime_id: rtId })).data;
+    const cmdRId = (await api('POST', '/api/v1/commands', { name: 'R Cmd', target_type: 'model', action: 'start', target_id: cmdR.id })).data.id;
+    const rPls = await api('GET', '/api/v1/pipelines');
+    for (const p of (rPls.data || [])) await api('DELETE', `/api/v1/pipelines/${p.id}`);
+    const rMs = await api('GET', '/api/v1/models');
+    for (const m of (rMs.data || [])) await api('DELETE', `/api/v1/models/${m.id}`);
+    await freshOpen(cmdRId);
+    const e4r = await editSelCensus();
+    await page.evaluate(() => { document.querySelector('#command-form [name=name]').value = 'R Cmd Renamed'; });
+    await page.click('#command-modal .btn-primary');
+    await page.waitForTimeout(800);
+    const e4rSaved = (await api('GET', `/api/v1/commands/${cmdRId}`)).data;
+    suite.log('R.1 EDIT with every target missing: the placeholder is the only option and the name-only save succeeds',
+      e4r.placeholder && e4r.optionCount === 1 && e4r.value === cmdR.id &&
+      e4rSaved.name === 'R Cmd Renamed' && e4rSaved.target_id === cmdR.id && e4rSaved.target_missing === true,
+      JSON.stringify({ e4r, saved: e4rSaved }));
+    await page.evaluate(() => window.closeModal('command-modal'));
 
     // Cleanup: delete remaining commands, then targets in dependency order
     // (the pipeline must go before the model it references).

@@ -290,6 +290,11 @@ async function init() {
     await reloadAllData();
     renderAll();
     startRefresh();
+    // Test hook (browser suites): resolves the "initial data loaded" moment so
+    // a post-reload freshness check never rests on an arbitrary sleep. It is a
+    // plain boolean mirror of the completed initial load; no production
+    // behaviour depends on it.
+    window.__goalDataReady = true;
 }
 
 // Restore the stored active section (FIX-18). An unknown or missing value is
@@ -4449,18 +4454,79 @@ function commandTargetOptions(type, selectedId) {
     }).join('');
 }
 
-function populateCommandTargets(selectedId, missing) {
+function populateCommandTargets(selectedId, missing, mode) {
     const typeSel = document.getElementById('command-target-type');
     const targetSel = document.getElementById('command-target-select');
     if (!typeSel || !targetSel) return;
     let html = commandTargetOptions(typeSel.value, selectedId);
-    // A copied missing-target command keeps its original target reference as an
-    // inert (unselectable) placeholder: value="" so the server rejects a save
-    // until the user picks a live target — never re-binding by name.
-    if (missing) {
+    if (missing && mode === 'edit') {
+        // CMD-EDIT-MISSING-TARGET-01 (Owner Decision B, 2026-12-13): EDITING a
+        // command whose target is missing keeps the stored reference as an
+        // inert (unselectable) placeholder whose value IS the stored target_id,
+        // so a name-only save round-trips it byte-exactly (the server treats an
+        // unchanged target_id as a no-op, ADR 028 D-6(b)) and the first live
+        // option is never auto-chosen. Picking a live target explicitly still
+        // saves through the existing contract. COPY keeps its own semantics
+        // (value="" — a new command requires an existing target).
+        html = '<option value="' + esc(selectedId) + '" disabled selected>' + esc(t('commands.edit.missing_target')) + '</option>' + html;
+    } else if (missing) {
+        // A copied missing-target command keeps its original target reference as an
+        // inert (unselectable) placeholder: value="" so the server rejects a save
+        // until the user picks a live target — never re-binding by name.
         html = '<option value="" disabled selected>' + esc(t('commands.copy.missing_target')) + '</option>' + html;
     }
     targetSel.innerHTML = html;
+}
+
+// The single repoint-hint element (#command-copy-hint) serves both missing
+// semantics: COPY (a new command requires an existing target) and EDIT (the
+// command can be saved as-is, or repointed explicitly). The text is set per
+// open; the markup keeps the COPY default for the static template.
+function showCommandHint(text) {
+    const hint = document.getElementById('command-copy-hint');
+    if (!hint) return;
+    hint.textContent = text;
+    hint.style.display = '';
+}
+
+// FIX-COMMAND-TARGET-VALIDATION: the «Цель» field is required for CREATE and
+// COPY (a new command must point at an existing target) and OPTIONAL for EDIT
+// of a command whose target is missing (Owner Decision B keeps that stored
+// reference saveable). The required marker and the shared legend follow that
+// state, exactly like the conditional admin-credential markers.
+function syncCommandTargetFieldMode(required) {
+    const label = document.getElementById('command-target-label');
+    if (label) {
+        if (required) label.setAttribute('data-required', '');
+        else label.removeAttribute('data-required');
+    }
+    const legend = document.querySelector('#command-form .form-legend');
+    if (legend) legend.hidden = !required;
+}
+
+function clearCommandTargetError() {
+    const err = document.getElementById('command-target-error');
+    if (err) { err.textContent = ''; err.style.display = 'none'; }
+    const sel = document.getElementById('command-target-select');
+    if (sel) sel.classList.remove('is-invalid');
+}
+
+// Local validation of the required target: the request is never sent, the form
+// stays open with the entered data, and the field is highlighted and focused.
+function commandTargetRequiredError() {
+    const err = document.getElementById('command-target-error');
+    const sel = document.getElementById('command-target-select');
+    if (err) { err.textContent = t('commands.create.target_required'); err.style.display = ''; }
+    if (sel) {
+        sel.classList.add('is-invalid');
+        sel.focus();
+    }
+}
+
+// Picking any target (including the first live option a type change selects)
+// makes the field valid, so the local error goes away without a submit.
+function onCommandTargetChange() {
+    clearCommandTargetError();
 }
 
 function onCommandTargetTypeChange() {
@@ -4469,6 +4535,7 @@ function onCommandTargetTypeChange() {
     // placeholder; the new (live) target is valid, so clear the repoint hint.
     const copyHint = document.getElementById('command-copy-hint');
     if (copyHint) copyHint.style.display = 'none';
+    clearCommandTargetError();
 }
 
 function openCommandModal(id) {
@@ -4486,11 +4553,22 @@ function openCommandModal(id) {
     form.querySelector('[name=name]').value = entry ? entry.name : '';
     form.querySelector('[name=target_type]').value = entry ? entry.target_type : 'model';
     form.querySelector('[name=action]').value = entry ? entry.action : 'start';
-    populateCommandTargets(entry ? entry.target_id : '');
+    populateCommandTargets(entry ? entry.target_id : '', entry ? entry.target_missing : false, isEdit ? 'edit' : 'create');
+    // A freshly opened form never shows a stale validation error.
+    clearCommandTargetError();
+    // FIX-COMMAND-TARGET-VALIDATION: required for CREATE (and COPY, which
+    // opens this same form); EDIT keeps the field optional so a missing stored
+    // target stays saveable (Owner Decision B).
+    syncCommandTargetFieldMode(!isEdit);
     document.getElementById('command-modal-title').textContent = isEdit ? t('commands.edit.title') : t('commands.create.title');
     document.getElementById('command-submit-btn').textContent = isEdit ? t('commands.btn.save') : t('commands.btn.create');
     const copyHint = document.getElementById('command-copy-hint');
     if (copyHint) copyHint.style.display = 'none';
+    // CMD-EDIT-MISSING-TARGET-01: the EDIT hint says the rest of the command
+    // can still be saved; the COPY hint (below) requires a new target.
+    if (isEdit && entry && entry.target_missing) {
+        showCommandHint(t('commands.edit.missing_hint'));
+    }
     modal.style.display = 'flex';
 }
 
@@ -4510,15 +4588,30 @@ function copyCommand(id) {
     form.querySelector('[name=name]').value = t('entity.copy.name', { name: src.name });
     form.querySelector('[name=target_type]').value = src.target_type;
     form.querySelector('[name=action]').value = src.action;
-    populateCommandTargets(src.target_id, src.target_missing);
+    populateCommandTargets(src.target_id, src.target_missing, 'copy');
+    // A copy is a NEW command: the target is required here too, and a copy of
+    // a missing-target source starts without a valid one (openCommandModal
+    // already marked the field required and cleared any previous error).
     const copyHint = document.getElementById('command-copy-hint');
-    if (copyHint) copyHint.style.display = src.target_missing ? '' : 'none';
+    if (src.target_missing) {
+        showCommandHint(t('commands.copy.missing_target'));
+    } else if (copyHint) {
+        copyHint.style.display = 'none';
+    }
 }
 
 async function handleCommandSubmit(e) {
     e.preventDefault();
     const f = e.target;
     const id = f.querySelector('[name=id]').value;
+    // FIX-COMMAND-TARGET-VALIDATION: a CREATE / COPY without a target is
+    // refused LOCALLY — the server's "target_id is required" 400 is never
+    // shown to the user in this scenario. The form stays open, the entered
+    // data is kept, and EDIT is untouched (its stored target may be missing).
+    if (!id && !f.target_id.value) {
+        commandTargetRequiredError();
+        return false;
+    }
     const body = {
         name: f.name.value,
         target_type: f.target_type.value,
@@ -5367,6 +5460,7 @@ window.openCommandModal = openCommandModal;
 window.copyCommand = copyCommand;
 window.handleCommandSubmit = handleCommandSubmit;
 window.onCommandTargetTypeChange = onCommandTargetTypeChange;
+window.onCommandTargetChange = onCommandTargetChange;
 window.deleteCommand = deleteCommand;
 window.runCommand = runCommand;
 window.showToast = showToast;

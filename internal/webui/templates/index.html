@@ -751,7 +751,7 @@
                     <option value="model" data-i18n="commands.target_type.model">Сервис</option>
                     <option value="pipeline" data-i18n="commands.target_type.pipeline">Пайплайн</option>
                 </select></div>
-                <div class="form-group"><label data-i18n="commands.field.target" data-optional>Цель</label><select name="target_id" id="command-target-select"></select><div id="command-copy-hint" class="hint-text" style="display:none; margin-top:6px;" data-i18n="commands.copy.missing_target">Сохранённая цель больше не существует. Выберите действующую цель перед сохранением.</div></div>
+                <div class="form-group"><label id="command-target-label" data-i18n="commands.field.target" data-optional>Цель</label><select name="target_id" id="command-target-select" onchange="onCommandTargetChange()"></select><div id="command-copy-hint" class="hint-text" style="display:none; margin-top:6px;" data-i18n="commands.copy.missing_target">Сохранённая цель больше не существует. Выберите действующую цель перед сохранением.</div><div id="command-target-error" class="error-msg" style="display:none; margin-top:6px;"></div></div>
                 <div class="form-group"><label data-i18n="commands.field.action" data-optional>Действие</label><select name="action">
                     <option value="start" data-i18n="commands.action.start">Запустить</option>
                     <option value="stop" data-i18n="commands.action.stop">Остановить</option>

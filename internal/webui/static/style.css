@@ -1685,7 +1685,10 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
 /* Destructive actions live in one separated danger zone at the bottom of the
    panel, apart from the editing fields. */
 .ins-ed-props-danger { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
-textarea.is-invalid, input.is-invalid { border-color: var(--danger); }
+textarea.is-invalid, input.is-invalid, select.is-invalid { border-color: var(--danger); }
+/* FIX-COMMAND-TARGET-VALIDATION: the invalid border must survive the focus
+   ring (the focus rule above paints the accent border on the same element). */
+.form-group select.is-invalid, .form-group select.is-invalid:focus { border-color: var(--danger); }
 body.ins-editor-open { overflow: hidden; }
 @media (max-width: 900px) {
     .ins-ed-body { flex-direction: column; overflow-y: auto; }
