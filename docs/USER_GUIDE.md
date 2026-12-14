@@ -915,7 +915,29 @@ a table; on narrow screens it reflows into compact cards automatically.
 > draft to the stored value — block coordinates and the view position are still saved on close in every
 > case. Escape closes one effect per press: an open information hint first, then the selection, then the
 > editor. The «Blocks» and «Properties» panels, like the main menu, collapse
-> independently (the state is stored in the browser). Next to a block name an info button appears
+> independently (the state is stored in the browser). Once the canvas carries
+> blocks, the canvas control bar offers an **Auto-layout** action (I-5B) as its
+> last element, right after **Reset**: one click arranges the blocks in layers
+> along the connection direction — entry blocks first, every connection pointing
+> left to right — and centers the whole graph in the viewport. Blocks that carry
+> no connection at all are placed as one compact group below the connected graph,
+> at even spacing and without overlapping anything; the arrangement is
+> deterministic, so repeating the action reproduces exactly the same result. It
+> is a layout-only change: it never affects execution and never increments the
+> revision, and like any other arrangement it is kept only through **Save** (the
+> action is disabled while the canvas is empty). A field whose registry type
+> declares a name pattern — the variable name of «Set variable» — is checked
+> locally before the save is sent: an invalid or empty value is flagged with a
+> red border and a short localized message under the field, the entered data is
+> kept, and no request leaves the editor until the value is corrected. The
+> detailed rules of a field (the allowed characters, the first-character
+> restriction, the maximum length and whether the field accepts `{{…}}`
+> references) live in the single ⓘ hint beside its label, so no standing
+> reference text sits under the field. The editor top bar also carries the
+> application's own **theme** and **language** controls, between the save state
+> and «Cancel»: they are the same shared controls as the sidebar footer, they
+> switch in place without leaving the editor, reloading, saving or creating a
+> revision, and they never mark the instruction as changed. Next to a block name an info button appears
 > **only** when the block carries a user comment, and its hint shows that comment — the block type
 > description lives in the catalog's own hints and is never mixed with the user text; a block
 > without a comment shows no icon and no empty placeholder. The properties panel of a selected
@@ -927,8 +949,8 @@ a table; on narrow screens it reflows into compact cards automatically.
 > head together — without touching the graph semantics, the «Да»/«Нет» branch labels or the route
 > geometry; reset restores the semantic branch color. The block delete control is anchored to the
 > block's top-right corner, and deleting a block or a connection deletes its comment / color
-> metadata with it. The prototype does not replace the full I-5 editor and does not carry all of
-> its capabilities.
+> metadata with it. The visual editor is still a stage of the I-5 plan: the auto-layout action
+> (I-5B) is in place, while the remaining planned editor capabilities stay deferred.
 
 ### The list
 

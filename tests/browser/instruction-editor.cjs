@@ -5012,7 +5012,1112 @@ async function main() {
       gg3ok, JSON.stringify({ ggLight: ggLight.slice(0, 3), ggDark: ggDark.slice(0, 3), ggLightAtBody, ggDarkAtBody }));
     await page.evaluate(() => window.setTheme('system'));
 
+    // HH. I-5B auto-layout (ADR 029 D-11): the layered topological placement
+    // action in the editor top bar. Pins: the button contract (shared
+    // .icon-btn, localized tooltip, disabled with an empty canvas); the
+    // LAYERED arrangement (every edge points left-to-right and forward in
+    // time, same-layer blocks share one column, no overlap); the dirty-state
+    // and save-on-close semantics (a layout-only change never bumps the
+    // revision, the arrangement persists through save + reopen, «Выйти без
+    // сохранения» reverts it); the viewport follow-up keeps the whole graph
+    // visible; disconnected components get a bounded, non-overlapping place;
+    // and the RU localization.
+    const hhSeedRes = await api('POST', '/api/v1/instructions', {
+      name: 'hh_autolayout',
+      title: 'HH авто-раскладка',
+      inputs: [{ name: 'threshold', type: 'number', required: false, default: 50 }],
+      output: [{ name: 'result', type: 'string' }],
+      blocks: [
+        { id: 'hin', type: 'goalm.input' },
+        { id: 'hcond', type: 'goalm.logic.condition', config: { left: '{{inputs.threshold}}', op: 'gt', right: 40 } },
+        { id: 'hset', type: 'goalm.logic.set_variable', config: { name: 'level', value: '{{inputs.threshold}}' } },
+        { id: 'hout', type: 'goalm.output', config: { fields: [{ name: 'result', source: '{{vars.level}}' }] } }
+      ],
+      edges: [
+        { from: 'hin', to: 'hcond' },
+        { from: 'hcond', from_port: 'true', to: 'hset' },
+        { from: 'hset', to: 'hout' }
+      ]
+    });
+    const hhSeed = hhSeedRes.data;
+    if (!hhSeed || !hhSeed.id) {
+      throw new Error('HH seed rejected: ' + JSON.stringify(hhSeedRes).slice(0, 300));
+    }
+    // The standing 3 s list refresh can rebuild the row while an action is in
+    // flight (the openRowEditor bounded-retry class); the editor clicks below
+    // re-resolve and retry rather than racing the refresh.
+    const hhClickLayout = async () => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const open = await page.evaluate(() => {
+          const h = document.getElementById('ins-editor-host');
+          const b = document.querySelector('.ins-ed-auto-layout');
+          return !!(h && h.style.display === 'flex' && b && !b.disabled);
+        });
+        if (!open) return;
+        try {
+          await page.locator('.ins-ed-auto-layout').click({ timeout: 3000 });
+          return;
+        } catch (e) { /* replaced mid-dispatch: retry */ }
+      }
+    };
+    const hhReadPos = async () => page.evaluate(() => {
+      const out = {};
+      document.querySelectorAll('.ins-ed-block').forEach((n) => {
+        out[n.getAttribute('data-block-id')] = { x: parseFloat(n.style.left), y: parseFloat(n.style.top) };
+      });
+      return out;
+    });
+    const hhState = async () => page.evaluate(() => ({
+      dirty: document.querySelector('.ins-ed-state').classList.contains('is-dirty'),
+      btnDisabled: document.querySelector('.ins-ed-auto-layout').disabled,
+      tooltip: document.querySelector('.ins-ed-auto-layout').getAttribute('data-tooltip')
+    }));
+
+    await page.evaluate(() => window.navigate('instructions'));
+    await waitFor(async () => (await page.locator('#instructions-body tr').count()) > 0);
+    await openRowEditor('hh_autolayout');
+    await sleep(400);
+
+    // HH.1 The button contract: present in the CANVAS control bar (Owner UX-01
+    // 2026-12-14 moved it out of the editor top bar), compact (.icon-btn at the
+    // zoom-button size), with the localized tooltip; enabled while the canvas
+    // carries blocks.
+    const hhBtn1 = await page.evaluate(() => {
+      const b = document.querySelector('.ins-ed-auto-layout');
+      if (!b) return null;
+      const r = b.getBoundingClientRect();
+      const inBox = (host) => {
+        if (!host) return false;
+        const h = host.getBoundingClientRect();
+        return r.left >= h.left - 1 && r.right <= h.right + 1 && r.top >= h.top - 1 && r.bottom <= h.bottom + 1;
+      };
+      return {
+        cls: b.className, w: r.width, h: r.height,
+        inTopRight: inBox(document.querySelector('.ins-ed-top-right')),
+        inCanvasBar: inBox(document.querySelector('.ins-ed-zoom')),
+        svg: !!b.querySelector('svg'), disabled: b.disabled,
+        tooltip: b.getAttribute('data-tooltip'), aria: b.getAttribute('aria-label')
+      };
+    });
+    const hh1ok = !!hhBtn1 && hhBtn1.cls.indexOf('icon-btn') >= 0 && hhBtn1.cls.indexOf('ins-ed-auto-layout') >= 0 &&
+      hhBtn1.w > 0 && hhBtn1.w <= 40 && hhBtn1.h <= 40 && hhBtn1.inCanvasBar && !hhBtn1.inTopRight && hhBtn1.svg &&
+      hhBtn1.disabled === false && !!hhBtn1.tooltip && !!hhBtn1.aria;
+    suite.log('HH.1 I-5B the canvas control bar carries the compact auto-layout action (shared .icon-btn, SVG glyph, localized tooltip, enabled with blocks)',
+      hh1ok, JSON.stringify(hhBtn1));
+
+    // HH.2 The layered arrangement: every edge points left-to-right and
+    // forward in time (source column strictly left of the target column),
+    // same-layer blocks share one column, and no two blocks overlap.
+    await hhClickLayout();
+    await sleep(400);
+    const hhPos2 = await hhReadPos();
+    const hhDirty2 = await page.evaluate(() => document.querySelector('.ins-ed-state').classList.contains('is-dirty'));
+    const hhForward = [['hin', 'hcond'], ['hcond', 'hset'], ['hset', 'hout']]
+      .every(([a, b]) => hhPos2[a] && hhPos2[b] && hhPos2[a].x < hhPos2[b].x);
+    const hhCols = new Set(Object.values(hhPos2).map((p) => p.x));
+    let hhOverlap = false;
+    const hhIds = Object.keys(hhPos2);
+    for (let i = 0; i < hhIds.length; i++) {
+      for (let j = i + 1; j < hhIds.length; j++) {
+        const a = hhPos2[hhIds[i]], b = hhPos2[hhIds[j]];
+        if (a.x < b.x + 220 && b.x < a.x + 220 && a.y < b.y + 110 && b.y < a.y + 110) hhOverlap = true;
+      }
+    }
+    const hh2ok = hhForward && hhCols.size === 4 && !hhOverlap && hhDirty2 === true;
+    suite.log('HH.2 I-5B auto-layout places the graph in layers: every edge points left-to-right, four columns for the four-step chain, no overlap, the change is dirty',
+      hh2ok, JSON.stringify({ hhPos2, hhDirty2, cols: Array.from(hhCols), hhOverlap }));
+
+    // HH.3 The viewport follow-up keeps the WHOLE graph visible inside the
+    // canvas after the click (real screen geometry, not a class check).
+    const hhFit3 = await page.evaluate(() => {
+      const cr = document.querySelector('.ins-ed-canvas').getBoundingClientRect();
+      let inside = true;
+      document.querySelectorAll('.ins-ed-block').forEach((n) => {
+        const r = n.getBoundingClientRect();
+        if (r.left < cr.left - 1 || r.right > cr.right + 1 || r.top < cr.top - 1 || r.bottom > cr.bottom + 1) inside = false;
+      });
+      return { inside, zoom: document.querySelector('.ins-ed-zoom-val').textContent };
+    });
+    const hh3ok = hhFit3.inside === true;
+    suite.log('HH.3 I-5B after the click the whole arrangement is visible in the viewport (every block rect inside the canvas)',
+      hh3ok, JSON.stringify(hhFit3));
+
+    // HH.4 A layout-only change never bumps the revision: «Сохранить»
+    // persists the new arrangement with the SAME revision, and reopening
+    // restores exactly those coordinates.
+    const hhRevBefore4 = (await getInstruction(hhSeed.id)).revision;
+    await saveSemanticAndWait();
+    const hhStored4 = await getInstruction(hhSeed.id);
+    const hhStoredKeys = Object.keys((hhStored4.layout || {}).blocks || {}).sort().join(',');
+    await closeEditorQuiet();
+    await openRowEditor('hh_autolayout');
+    await sleep(400);
+    const hhPosRe4 = await hhReadPos();
+    const hhSame4 = hhIds.every((id) =>
+      hhPosRe4[id] && Math.abs(hhPosRe4[id].x - hhPos2[id].x) < 0.01 && Math.abs(hhPosRe4[id].y - hhPos2[id].y) < 0.01);
+    const hh4ok = hhStored4.revision === hhRevBefore4 &&
+      hhStoredKeys === ['hin', 'hcond', 'hset', 'hout'].sort().join(',') && hhSame4;
+    suite.log('HH.4 I-5B the arrangement persists through save + reopen with the semantic revision untouched (layout-only contract)',
+      hh4ok, JSON.stringify({ revBefore: hhRevBefore4, revAfter: hhStored4.revision, hhStoredKeys, hhSame4 }));
+
+    // HH.5 «Выйти без сохранения» reverts an unsaved auto-layout: the stored
+    // arrangement survives, the reopened editor shows the pre-click positions.
+    // A draft comment makes the state dirty so the close hits the discard
+    // dialog (the graph itself is already layered, so the click alone cannot
+    // move it — the point is the revert path, not a visual delta).
+    const hhPosBefore5 = await hhReadPos();
+    await page.locator('.ins-ed-block[data-block-id="hout"]').click();
+    await sleep(200);
+    await page.locator('.ins-ed-comment').fill('hh discard probe');
+    await sleep(200);
+    await hhClickLayout();
+    await sleep(400);
+    const hhDirty5 = await page.evaluate(() => document.querySelector('.ins-ed-state').classList.contains('is-dirty'));
+    await closeEditorQuiet();
+    await openRowEditor('hh_autolayout');
+    await sleep(400);
+    const hhPosAfter5 = await hhReadPos();
+    const hhReverted5 = hhIds.every((id) =>
+      hhPosAfter5[id] && Math.abs(hhPosAfter5[id].x - hhPosBefore5[id].x) < 0.01 &&
+      Math.abs(hhPosAfter5[id].y - hhPosBefore5[id].y) < 0.01);
+    const hh5ok = hhDirty5 === true && hhReverted5 === true;
+    suite.log('HH.5 I-5B an unsaved auto-layout draft is reverted by «Выйти без сохранения» (the stored arrangement survives)',
+      hh5ok, JSON.stringify({ hhDirty5, hhReverted5 }));
+
+    // HH.6 A disconnected component gets a bounded, non-overlapping place:
+    // a new isolated block joins the layered graph without covering it.
+    await addFromCatalog('goalm.output');
+    const hhNewId = await page.evaluate(() => {
+      const nodes = Array.from(document.querySelectorAll('.ins-ed-block'));
+      const last = nodes[nodes.length - 1];
+      return last ? last.getAttribute('data-block-id') : null;
+    });
+    await hhClickLayout();
+    await sleep(400);
+    const hhPos6 = await hhReadPos();
+    let hhOverlap6 = false;
+    const hhIds6 = Object.keys(hhPos6);
+    for (let i = 0; i < hhIds6.length; i++) {
+      for (let j = i + 1; j < hhIds6.length; j++) {
+        const a = hhPos6[hhIds6[i]], b = hhPos6[hhIds6[j]];
+        if (a.x < b.x + 220 && b.x < a.x + 220 && a.y < b.y + 110 && b.y < a.y + 110) hhOverlap6 = true;
+      }
+    }
+    const hh6ok = !!hhNewId && !!hhPos6[hhNewId] && !hhOverlap6;
+    suite.log('HH.6 I-5B a disconnected block is placed beside the layered graph without overlapping any block',
+      hh6ok, JSON.stringify({ hhNewId, hhPos6, hhOverlap6 }));
+    await closeEditorQuiet();
+
+    // HH.7 The action is disabled with an EMPTY canvas (the server requires at
+    // least one block, so the canvas is emptied by deleting every block of the
+    // draft — discarded afterwards, the store is untouched) and the control
+    // carries the Russian localization.
+    await openRowEditor('hh_autolayout');
+    await sleep(400);
+    // Delete EVERY block: select it, then use the properties panel's
+    // always-actionable danger-zone button (the canvas delete X is an
+    // opacity-only hover/selection control — FIX-09). The loop stops when the
+    // canvas is empty; the button must then be disabled.
+    let hhDel7 = 0;
+    for (; hhDel7 < 8; hhDel7++) {
+      const n = await page.evaluate(() => document.querySelectorAll('.ins-ed-block').length);
+      if (n === 0) break;
+      await page.locator('.ins-ed-block').first().click();
+      await sleep(200);
+      await page.locator('.ins-ed-prop-del').click();
+      await sleep(250);
+    }
+    const hhState7 = await hhState();
+    const hhDisabled7 = hhState7.btnDisabled === true;
+    await page.evaluate(() => window.setLanguage('ru'));
+    await sleep(300);
+    const hhRu7 = await page.evaluate(() => document.querySelector('.ins-ed-auto-layout').getAttribute('data-tooltip'));
+    // The RU tooltip must name the REAL placement direction: layers advance
+    // left-to-right along the connection direction (the layer index is the X
+    // offset), so a "top to bottom" wording would contradict the geometry.
+    const hhRuDirOk = !!hhRu7 && hhRu7.indexOf('Автоматически расположить блоки по направлению потока слева направо') === 0;
+    const hh7ok = hhDisabled7 && hhRuDirOk;
+    suite.log('HH.7 I-5B the auto-layout action is disabled with an empty canvas and the RU tooltip names the action and the real left-to-right direction',
+      hh7ok, JSON.stringify({ hhDel7, hhState7, hhRu7, hhRuDirOk }));
+    await page.evaluate(() => window.setLanguage('en'));
+    await closeEditorQuiet();
+
+    // ── II. I-5B Owner Acceptance Round 1 (Owner 2026-12-14): UX-01 the canvas
+    // ── toolbar, UX-02 the disconnected blocks, UX-03 the variable-name check.
+    // Seed: one connected four-step chain PLUS four blocks with no connection.
+    const iiSeedRes = await api('POST', '/api/v1/instructions', {
+      name: 'ii_round1',
+      title: 'II round 1',
+      inputs: [{ name: 'threshold', type: 'number', required: false, default: 50 }],
+      output: [{ name: 'result', type: 'string' }],
+      blocks: [
+        { id: 'fin', type: 'goalm.input' },
+        { id: 'fcond', type: 'goalm.logic.condition', config: { left: '{{inputs.threshold}}', op: 'gt', right: 40 } },
+        { id: 'fset', type: 'goalm.logic.set_variable', config: { name: 'level', value: '{{inputs.threshold}}' } },
+        { id: 'fout', type: 'goalm.output', config: { fields: [{ name: 'result', source: '{{vars.level}}' }] } },
+        { id: 'fd1', type: 'goalm.logic.set_variable', config: { name: 'v1', value: '1' } },
+        { id: 'fd2', type: 'goalm.logic.set_variable', config: { name: 'v2', value: '2' } },
+        { id: 'fd3', type: 'goalm.logic.set_variable', config: { name: 'v3', value: '3' } },
+        { id: 'fd4', type: 'goalm.logic.set_variable', config: { name: 'v4', value: '4' } }
+      ],
+      edges: [
+        { from: 'fin', to: 'fcond' },
+        { from: 'fcond', from_port: 'true', to: 'fset' },
+        { from: 'fset', to: 'fout' }
+      ],
+      execution: { timeout_seconds: 30, max_steps: 128 }
+    });
+    const iiSeed = iiSeedRes.data;
+    if (!iiSeed || !iiSeed.id) {
+      throw new Error('II seed rejected: ' + JSON.stringify(iiSeedRes).slice(0, 300));
+    }
+
+    const iiOpen = async (machine) => {
+      const target = page.locator(`#instructions-body tr:has(.ins-machine:text-is("${machine}")) .icon-btn`).nth(3);
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (await page.evaluate(() => {
+          const h = document.getElementById('ins-editor-host');
+          return !!(h && h.style.display === 'flex');
+        })) return;
+        await target.waitFor({ state: 'visible', timeout: 8000 });
+        try { await target.click({ timeout: 5000 }); } catch (e) { /* replaced mid-dispatch */ }
+        if (await page.waitForFunction(() => {
+          const h = document.getElementById('ins-editor-host');
+          return h && h.style.display === 'flex';
+        }, null, { timeout: 8000, polling: 100 }).then(() => true, () => false)) return;
+      }
+      throw new Error('iiOpen: the editor did not open for ' + machine);
+    };
+
+    const iiPos = async () => page.evaluate(() => {
+      const pos = {};
+      document.querySelectorAll('.ins-ed-block').forEach((n) => {
+        pos[n.getAttribute('data-block-id')] = {
+          x: Math.round(parseFloat(n.style.left) || 0),
+          y: Math.round(parseFloat(n.style.top) || 0)
+        };
+      });
+      return pos;
+    });
+
+    // Real-geometry overlap test over a position map (block 220x110 world units).
+    const iiOverlaps = (pos) => {
+      const ids = Object.keys(pos);
+      for (let i = 0; i < ids.length; i++) {
+        for (let j = i + 1; j < ids.length; j++) {
+          const a = pos[ids[i]], b = pos[ids[j]];
+          if (a.x < b.x + 220 && b.x < a.x + 220 && a.y < b.y + 110 && b.y < a.y + 110) return ids[i] + '/' + ids[j];
+        }
+      }
+      return null;
+    };
+
+    const iiClickLayout = async () => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (!(await page.evaluate(() => {
+          const b = document.querySelector('.ins-ed-auto-layout');
+          return !!b && !b.disabled;
+        }))) return;
+        try { await page.locator('.ins-ed-auto-layout').click({ timeout: 3000 }); return; } catch (e) { /* retry */ }
+      }
+    };
+
+    await page.evaluate(() => window.navigate('instructions'));
+    await waitFor(async () => (await page.locator('#instructions-body tr').count()) > 0);
+    await iiOpen('ii_round1');
+    await sleep(400);
+
+    // II.1 UX-01 placement: the action is the LAST element of the canvas
+    // control bar and the editor top bar no longer carries it.
+    const iiBtn1 = await page.evaluate(() => {
+      const b = document.querySelector('.ins-ed-auto-layout');
+      const bar = document.querySelector('.ins-ed-zoom');
+      if (!b || !bar) return null;
+      const r = b.getBoundingClientRect();
+      const br = bar.getBoundingClientRect();
+      const inTop = document.querySelector('.ins-ed-top-right').contains(b);
+      return {
+        isLast: bar.lastElementChild === b,
+        insideBar: r.left >= br.left - 1 && r.right <= br.right + 1 && r.top >= br.top - 1 && r.bottom <= br.bottom + 1,
+        inTopRight: inTop,
+        w: Math.round(r.width), h: Math.round(r.height),
+        barBtnW: Math.round(document.querySelector('.ins-ed-zoom-btn').getBoundingClientRect().width),
+        cls: b.className
+      };
+    });
+    const ii1ok = !!iiBtn1 && iiBtn1.isLast && iiBtn1.insideBar && iiBtn1.inTopRight === false &&
+      iiBtn1.w === iiBtn1.barBtnW && iiBtn1.cls.indexOf('icon-btn') >= 0 &&
+      iiBtn1.cls.indexOf('ins-ed-zoom-btn') === -1;
+    suite.log('II.1 UX-01 the auto-layout action is the LAST element of the canvas control bar, sized like the zoom buttons, and gone from the top bar',
+      ii1ok, JSON.stringify(iiBtn1));
+
+    // II.2 UX-01 order: zoom out → current zoom → zoom in → «Сброс»/«Reset» →
+    // auto-layout, in real DOM order inside the bar.
+    const iiOrder2 = await page.evaluate(() => {
+      const bar = document.querySelector('.ins-ed-zoom');
+      return Array.from(bar.children).map((n) => ({
+        cls: n.className,
+        label: (n.textContent || '').trim(),
+        aria: n.getAttribute('aria-label')
+      }));
+    });
+    const ii2ok = iiOrder2.length === 5 &&
+      iiOrder2[0].cls.indexOf('ins-ed-zoom-btn') >= 0 &&
+      iiOrder2[1].cls.indexOf('ins-ed-zoom-val') >= 0 &&
+      iiOrder2[2].cls.indexOf('ins-ed-zoom-btn') >= 0 &&
+      iiOrder2[3].cls.indexOf('ins-ed-reset') >= 0 &&
+      iiOrder2[4].cls.indexOf('ins-ed-auto-layout') >= 0;
+    suite.log('II.2 UX-01 the canvas bar order is zoom out, current zoom, zoom in, Reset, auto-layout',
+      ii2ok, JSON.stringify(iiOrder2));
+
+    // II.3 UX-01 glyph: three connected blocks — one on the left feeding two on
+    // the right. The rejected corner-bracket (fullscreen / fit-to-screen) glyph
+    // is asserted absent by its own path data.
+    const iiGlyph3 = await page.evaluate(() => {
+      const svg = document.querySelector('.ins-ed-auto-layout svg');
+      if (!svg) return null;
+      const html = svg.innerHTML;
+      return {
+        rects: svg.querySelectorAll('rect').length,
+        paths: svg.querySelectorAll('path').length,
+        viewBox: svg.getAttribute('viewBox'),
+        rejectedFullscreenGlyph: html.indexOf('M10 2H4a2 2 0 00-2 2v6h2V4h6V2z') >= 0
+      };
+    });
+    const ii3ok = !!iiGlyph3 && iiGlyph3.rects === 3 && iiGlyph3.paths === 2 &&
+      iiGlyph3.viewBox === '0 0 24 24' && iiGlyph3.rejectedFullscreenGlyph === false;
+    suite.log('II.3 UX-01 the glyph is three blocks joined by two lines and is NOT the fullscreen / fit-to-screen corner glyph',
+      ii3ok, JSON.stringify(iiGlyph3));
+
+    // II.4 UX-01 localization: RU and EN tooltips on the button plus the
+    // «Сброс» / «Reset» label of the element ahead of it.
+    await page.evaluate(() => window.setLanguage('ru'));
+    await sleep(350);
+    const iiLoc4ru = await page.evaluate(() => ({
+      tip: document.querySelector('.ins-ed-auto-layout').getAttribute('data-tooltip'),
+      aria: document.querySelector('.ins-ed-auto-layout').getAttribute('aria-label'),
+      reset: document.querySelector('.ins-ed-reset').textContent.trim()
+    }));
+    await page.evaluate(() => window.setLanguage('en'));
+    await sleep(350);
+    const iiLoc4en = await page.evaluate(() => ({
+      tip: document.querySelector('.ins-ed-auto-layout').getAttribute('data-tooltip'),
+      aria: document.querySelector('.ins-ed-auto-layout').getAttribute('aria-label'),
+      reset: document.querySelector('.ins-ed-reset').textContent.trim()
+    }));
+    const ii4ok = iiLoc4ru.tip === 'Автоматически расположить блоки по направлению потока слева направо' &&
+      iiLoc4ru.aria === iiLoc4ru.tip && iiLoc4ru.reset === 'Сброс' &&
+      iiLoc4en.tip === 'Automatically arrange blocks along the flow from left to right' &&
+      iiLoc4en.aria === iiLoc4en.tip && iiLoc4en.reset === 'Reset';
+    suite.log('II.4 UX-01 RU/EN localization: the approved auto-layout tooltip on the moved button and the «Сброс» / «Reset» label',
+      ii4ok, JSON.stringify({ iiLoc4ru, iiLoc4en }));
+
+    // II.5 UX-01 responsive: at a narrow viewport the action stays inside the
+    // canvas bar, visible and hit-testable (real geometry, not a class check).
+    await page.setViewportSize({ width: 760, height: 700 });
+    await sleep(500);
+    const iiResp5 = await page.evaluate(() => {
+      const b = document.querySelector('.ins-ed-auto-layout');
+      const bar = document.querySelector('.ins-ed-zoom');
+      const r = b.getBoundingClientRect();
+      const br = bar.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return {
+        w: Math.round(r.width), h: Math.round(r.height),
+        visible: r.width > 0 && r.height > 0 && getComputedStyle(b).visibility !== 'hidden',
+        insideBar: r.left >= br.left - 1 && r.right <= br.right + 1,
+        hitIsButton: !!(hit && hit.closest && hit.closest('.ins-ed-auto-layout')),
+        docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth
+      };
+    });
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await sleep(400);
+    const ii5ok = iiResp5.visible && iiResp5.insideBar && iiResp5.hitIsButton &&
+      iiResp5.w > 0 && iiResp5.w <= 40 && iiResp5.docOverflow === false;
+    suite.log('II.5 UX-01 at a narrow viewport the action stays inside the canvas bar, visible and hit-testable, with no horizontal overflow',
+      ii5ok, JSON.stringify(iiResp5));
+
+    // II.6 UX-01 empty canvas: the moved control is disabled exactly as before.
+    const iiState6 = await page.evaluate(() => {
+      const before = document.querySelectorAll('.ins-ed-block').length;
+      return { before: before };
+    });
+    const iiDisabled6 = await (async () => {
+      // Delete every block through the properties-panel danger zone (the canvas
+      // X is an opacity-only hover control), then read the disabled state.
+      for (let i = 0; i < 10; i++) {
+        const n = await page.evaluate(() => document.querySelectorAll('.ins-ed-block').length);
+        if (n === 0) break;
+        await page.locator('.ins-ed-block').first().click();
+        await sleep(180);
+        await page.locator('.ins-ed-prop-del').click();
+        await sleep(220);
+      }
+      return page.evaluate(() => {
+        const b = document.querySelector('.ins-ed-auto-layout');
+        return { disabled: b.disabled, blocks: document.querySelectorAll('.ins-ed-block').length };
+      });
+    })();
+    const ii6ok = iiState6.before === 8 && iiDisabled6.blocks === 0 && iiDisabled6.disabled === true;
+    suite.log('II.6 UX-01 the action in the canvas bar is disabled with an empty canvas',
+      ii6ok, JSON.stringify({ iiState6, iiDisabled6 }));
+    await closeEditorQuiet();
+
+    // II.7 UX-02 connected graph + disconnected blocks: the chain stays
+    // left-to-right, the four isolated blocks form ONE compact group below it,
+    // nothing overlaps and the whole arrangement fits the viewport.
+    await iiOpen('ii_round1');
+    await sleep(400);
+    // Snapshot of the stored Definition taken BEFORE the click: II.9 proves the
+    // layout is a pure LAYOUT change (edges and block parameters untouched).
+    const iiDefBefore = await getInstruction(iiSeed.id);
+    await iiClickLayout();
+    await sleep(500);
+    const iiPos7 = await iiPos();
+    const iiChain7 = ['fin', 'fcond', 'fset', 'fout'].every((id) => iiPos7[id]);
+    const iiForward7 = [['fin', 'fcond'], ['fcond', 'fset'], ['fset', 'fout']]
+      .every(([a, b]) => iiPos7[a].x < iiPos7[b].x);
+    const iiSingles7 = ['fd1', 'fd2', 'fd3', 'fd4'];
+    const iiBelow7 = iiSingles7.every((id) => iiPos7[id].y > Math.max(...['fin', 'fcond', 'fset', 'fout'].map((k) => iiPos7[k].y)));
+    const iiOverlap7 = iiOverlaps(iiPos7);
+    const iiFit7 = await page.evaluate(() => {
+      const cr = document.querySelector('.ins-ed-canvas').getBoundingClientRect();
+      let inside = true;
+      document.querySelectorAll('.ins-ed-block').forEach((n) => {
+        const r = n.getBoundingClientRect();
+        if (r.left < cr.left - 1 || r.right > cr.right + 1 || r.top < cr.top - 1 || r.bottom > cr.bottom + 1) inside = false;
+      });
+      return { inside: inside, zoom: (document.querySelector('.ins-ed-zoom-val') || {}).textContent };
+    });
+    const ii7ok = iiChain7 && iiForward7 && iiBelow7 && iiOverlap7 === null && iiFit7.inside === true;
+    suite.log('II.7 UX-02 the connected chain stays left-to-right and the four disconnected blocks form one compact group below it with no overlap',
+      ii7ok, JSON.stringify({ iiPos7, iiOverlap7, iiFit7 }));
+
+    // II.8 UX-02 determinism: a second click on the SAME graph reproduces the
+    // SAME arrangement exactly (the layout is a pure function of the graph).
+    await iiClickLayout();
+    await sleep(500);
+    const iiPos8 = await iiPos();
+    const iiSame8 = Object.keys(iiPos7).every((id) =>
+      iiPos8[id] && iiPos8[id].x === iiPos7[id].x && iiPos8[id].y === iiPos7[id].y);
+    suite.log('II.8 UX-02 repeating the layout on the same graph reproduces the identical arrangement (deterministic)',
+      iiSame8, JSON.stringify({ iiPos8 }));
+
+    // II.9 UX-02 the arrangement is a LAYOUT-only change: after saving, the
+    // stored Definition — every block id, type and config, and every edge — is
+    // byte-identical to the snapshot taken BEFORE the click, and the semantic
+    // revision is untouched.
+    const iiSaved9 = await saveSemanticAndWait();
+    const iiStored9 = await getInstruction(iiSeed.id);
+    const defOf = (e) => JSON.stringify({ blocks: e.blocks, edges: e.edges });
+    const iiDefUnchanged9 = defOf(iiStored9) === defOf(iiDefBefore);
+    const iiRev9 = iiStored9.revision === iiDefBefore.revision;
+    const ii9ok = iiSaved9 === true && iiDefUnchanged9 && iiRev9 === true;
+    suite.log('II.9 UX-02 the auto-layout leaves every connection and every block parameter untouched (Definition byte-identical, revision unchanged)',
+      ii9ok, JSON.stringify({ iiSaved9, iiDefUnchanged9, revBefore: iiDefBefore.revision, revAfter: iiStored9.revision }));
+
+    // II.10 UX-02 persistence: the new arrangement survives save + reopen.
+    const iiStoredLayout = iiStored9.layout || {};
+    await closeEditorQuiet();
+    await iiOpen('ii_round1');
+    await sleep(400);
+    const iiPosRe10 = await iiPos();
+    const iiPersist10 = Object.keys(iiPos8).every((id) =>
+      iiPosRe10[id] && iiPosRe10[id].x === iiPos8[id].x && iiPosRe10[id].y === iiPos8[id].y);
+    const ii10ok = iiPersist10 && Object.keys(iiStoredLayout.blocks || {}).length === 8;
+    suite.log('II.10 UX-02 the arrangement of the connected graph AND of the disconnected group persists through save + reopen',
+      ii10ok, JSON.stringify({ iiPersist10, storedBlocks: Object.keys(iiStoredLayout.blocks || {}).length }));
+
+    // II.11 UX-03 the invalid name is caught locally: red border, aria-invalid,
+    // the localized inline error and the SINGLE ⓘ hint that now carries every
+    // reference rule — in RU. Owner UX-03.1 (2026-12-14) removed the standing
+    // reference texts from under the field, so the rule is asserted on the info
+    // tooltip instead of on a `.ins-ed-field-note` paragraph.
+    // II.4 left the UI in EN, so the locale is set explicitly here: a
+    // validation message is captured in the language active at raise time.
+    await page.evaluate(() => window.setLanguage('ru'));
+    await sleep(400);
+    await page.locator('.ins-ed-block[data-block-id="fset"]').click();
+    await sleep(300);
+    const iiNameSel = '.ins-ed-props-body .form-group input[type="text"]';
+    await page.locator(iiNameSel).first().fill('переменная');
+    await sleep(350);
+    const iiBad11 = await page.evaluate((sel) => {
+      const inp = document.querySelector(sel);
+      const row = inp.closest('.form-group');
+      const err = row.querySelector('.ins-ed-field-error');
+      const notes = Array.from(row.querySelectorAll('.ins-ed-field-note')).map((n) => n.textContent);
+      return {
+        value: inp.value,
+        invalid: inp.classList.contains('is-invalid'),
+        ariaInvalid: inp.getAttribute('aria-invalid'),
+        borderColor: getComputedStyle(inp).borderTopColor,
+        // The inline error is painted with var(--danger): comparing the field
+        // border against it proves the danger token reached the border while the
+        // field is focused, instead of the accent focus ring.
+        errColor: err ? getComputedStyle(err).color : null,
+        errText: err ? err.textContent : null,
+        errVisible: err ? getComputedStyle(err).display !== 'none' : false,
+        notes: notes,
+        infoCount: row.querySelectorAll('.field-info').length,
+        infoTag: row.querySelector('.field-info') ? row.querySelector('.field-info').tagName : null,
+        infoTooltip: row.querySelector('.field-info') ? row.querySelector('.field-info').getAttribute('data-tooltip') : null
+      };
+    }, iiNameSel);
+    const iiHint11 = iiBad11.infoTooltip || '';
+    const ii11ok = iiBad11.value === 'переменная' && iiBad11.invalid === true &&
+      iiBad11.ariaInvalid === 'true' && iiBad11.errVisible === true &&
+      /^Недопустимое имя переменной$/.test(iiBad11.errText || '') &&
+      iiBad11.borderColor === iiBad11.errColor &&
+      iiBad11.notes.length === 0 && iiBad11.infoCount === 1 &&
+      iiBad11.infoTag === 'BUTTON' &&
+      /Строчные латинские буквы/.test(iiHint11) &&
+      /первый символ/.test(iiHint11) &&
+      /не более 64 символов/.test(iiHint11) &&
+      /не принимает ссылки/.test(iiHint11);
+    suite.log('II.11 UX-03 an invalid variable name is flagged locally in RU: red border, aria-invalid, a SHORT inline error and the rules in ONE info hint',
+      ii11ok, JSON.stringify(iiBad11));
+
+    // II.12 UX-03 the error is localized in EN too, the entered data is kept, and
+    // the ⓘ hint is localized with it (Owner UX-03.1: no standing reference text).
+    await page.evaluate(() => window.setLanguage('en'));
+    await sleep(400);
+    const iiEn12 = await page.evaluate((sel) => {
+      const inp = document.querySelector(sel);
+      const row = inp.closest('.form-group');
+      const err = row.querySelector('.ins-ed-field-error');
+      const info = row.querySelector('.field-info');
+      return {
+        value: inp.value, errText: err ? err.textContent : null,
+        errVisible: err ? getComputedStyle(err).display !== 'none' : false,
+        notes: Array.from(row.querySelectorAll('.ins-ed-field-note')).map((n) => n.textContent),
+        infoCount: row.querySelectorAll('.field-info').length,
+        infoTooltip: info ? info.getAttribute('data-tooltip') : null
+      };
+    }, iiNameSel);
+    const iiHint12 = iiEn12.infoTooltip || '';
+    const ii12ok = iiEn12.value === 'переменная' && iiEn12.errVisible === true &&
+      /^Invalid variable name$/.test(iiEn12.errText || '') &&
+      iiEn12.notes.length === 0 && iiEn12.infoCount === 1 &&
+      /[Ll]owercase Latin/.test(iiHint12) && /first character/.test(iiHint12) &&
+      /64 characters/.test(iiHint12) && /references/.test(iiHint12);
+    suite.log('II.12 UX-03 the same violation is reported in EN, the entered name is never discarded and the info hint is translated with it',
+      ii12ok, JSON.stringify(iiEn12));
+
+    // II.13 UX-03 no save request is sent while the name is invalid, the
+    // problematic block is selected and its field focused, and NO duplicate
+    // error toast is raised (Owner UX-03.1: the inline error is the only report).
+    const iiReqs13 = [];
+    const iiOnReq13 = (r) => { if (r.method() === 'PUT' || r.method() === 'POST') iiReqs13.push(r.method() + ' ' + r.url()); };
+    page.on('request', iiOnReq13);
+    await page.locator('.ins-ed-save').click();
+    await sleep(1500);
+    page.off('request', iiOnReq13);
+    const iiState13 = await page.evaluate(() => {
+      const inp = document.querySelector('.ins-ed-props-body .form-group input[type="text"]');
+      const sel = document.querySelector('.ins-ed-block.is-selected');
+      return {
+        open: document.getElementById('ins-editor-host').style.display === 'flex',
+        dirty: document.querySelector('.ins-ed-state').classList.contains('is-dirty'),
+        value: inp ? inp.value : null,
+        toast: (document.querySelector('#toast-error-container .toast') || {}).textContent || null,
+        toastCount: document.querySelectorAll('#toast-error-container .toast').length,
+        selected: sel ? sel.getAttribute('data-block-id') : null,
+        focused: inp ? document.activeElement === inp : false,
+        propsOpen: !document.querySelector('.ins-ed-props').classList.contains('is-collapsed')
+      };
+    });
+    const ii13ok = iiReqs13.length === 0 && iiState13.open === true &&
+      iiState13.value === 'переменная' && iiState13.dirty === true &&
+      iiState13.toastCount === 0 && iiState13.toast === null &&
+      iiState13.selected === 'fset' && iiState13.focused === true && iiState13.propsOpen === true;
+    suite.log('II.13 UX-03 clicking «Save» with an invalid name sends NO request, selects the block, focuses the field and raises NO duplicate toast',
+      ii13ok, JSON.stringify({ iiReqs13, iiState13 }));
+
+    // II.14 UX-03 fixing the name clears the error immediately.
+    await page.locator(iiNameSel).first().fill('level');
+    await sleep(350);
+    const iiFix14 = await page.evaluate((sel) => {
+      const inp = document.querySelector(sel);
+      const err = inp.closest('.form-group').querySelector('.ins-ed-field-error');
+      return {
+        value: inp.value,
+        invalid: inp.classList.contains('is-invalid'),
+        ariaInvalid: inp.getAttribute('aria-invalid'),
+        errVisible: err ? getComputedStyle(err).display !== 'none' : false
+      };
+    }, iiNameSel);
+    const ii14ok = iiFix14.value === 'level' && iiFix14.invalid === false &&
+      iiFix14.ariaInvalid === null && iiFix14.errVisible === false;
+    suite.log('II.14 UX-03 correcting the name clears the red border, aria-invalid and the inline error',
+      ii14ok, JSON.stringify(iiFix14));
+
+    // II.15 UX-03 a corrected name saves successfully (the guard does not lock
+    // the user out once the value is valid again).
+    const iiSaved15 = await saveSemanticAndWait();
+    const iiStored15 = await getInstruction(iiSeed.id);
+    const iiCfg15 = ((iiStored15.blocks) || []).find((b) => b.id === 'fset');
+    const ii15ok = iiSaved15 === true && iiCfg15 &&
+      iiCfg15.config && iiCfg15.config.name === 'level';
+    suite.log('II.15 UX-03 with a valid name the save goes through and stores the corrected value',
+      ii15ok, JSON.stringify({ iiSaved15, cfg: iiCfg15 && iiCfg15.config }));
+
+    // II.16 UX-03 the local check is EXACTLY the server rule: a boundary sweep
+    // in which the editor's verdict and the server's verdict must agree on every
+    // name. The server's verdict is measured through ONE throwaway instruction
+    // (PUT per name), so no fixture is modified and no instruction is invented.
+    const iiNames16 = ['a', '_a', 'a1', 'a_b', 'A', 'А', 'а', 'a-b', 'a b', 'a.b',
+      '1a', 'a'.repeat(64), 'a'.repeat(65), '_'.repeat(64), '_a1'];
+    const iiProbeRes = await api('POST', '/api/v1/instructions', {
+      name: 'ii_probe',
+      title: 'II probe',
+      inputs: [],
+      output: [{ name: 'result', type: 'string' }],
+      blocks: [{ id: 's1', type: 'goalm.logic.set_variable', config: { name: 'probe', value: '1' } }],
+      edges: [],
+      execution: { timeout_seconds: 30, max_steps: 128 }
+    });
+    const iiProbe = iiProbeRes.data;
+    const iiDisagree = [];
+    const iiUnexpected = [];
+    if (!iiProbe || !iiProbe.id) {
+      iiUnexpected.push('the throwaway probe instruction was rejected: ' + JSON.stringify(iiProbeRes).slice(0, 200));
+    } else {
+      for (const nm of iiNames16) {
+        await page.locator(iiNameSel).first().fill(nm);
+        await sleep(120);
+        const localBad = await page.evaluate((sel) => {
+          const inp = document.querySelector(sel);
+          return inp.classList.contains('is-invalid') === true;
+        }, iiNameSel);
+        const body = {
+          name: 'ii_probe',
+          title: 'II probe',
+          inputs: [],
+          output: [{ name: 'result', type: 'string' }],
+          blocks: [{ id: 's1', type: 'goalm.logic.set_variable', config: { name: nm, value: '1' } }],
+          edges: [],
+          execution: { timeout_seconds: 30, max_steps: 128 }
+        };
+        const put = await api('PUT', '/api/v1/instructions/' + iiProbe.id, body);
+        const serverOk = put.status >= 200 && put.status < 300;
+        if (!serverOk && !/variable name|invalid_block_config/.test(JSON.stringify(put.data))) {
+          iiUnexpected.push({ name: nm, status: put.status, body: JSON.stringify(put.data).slice(0, 200) });
+        }
+        if (localBad === serverOk) iiDisagree.push({ name: nm, localBad: localBad, serverOk: serverOk });
+      }
+      try { await api('DELETE', '/api/v1/instructions/' + iiProbe.id); } catch (e) { /* best effort */ }
+    }
+    const ii16ok = iiDisagree.length === 0 && iiUnexpected.length === 0;
+    suite.log('II.16 UX-03 the local check agrees with the server on every boundary name (no invented restriction, no widened alphabet)',
+      ii16ok, JSON.stringify({ iiDisagree, iiUnexpected, probed: iiNames16.length }));
+
+    await page.evaluate(() => window.setLanguage('en'));
+    await closeEditorQuiet();
+    await api('DELETE', '/api/v1/instructions/' + iiSeed.id);
+
+    // ── JJ. I-5B Owner Acceptance Round 2 (Owner 2026-12-14): UX-03.1 the
+    // ── property-panel cleanup and UX-04 the editor language / theme controls.
+    const jjSeedRes = await api('POST', '/api/v1/instructions', {
+      name: 'jj_round2',
+      title: 'JJ round 2',
+      inputs: [{ name: 'threshold', type: 'number', required: false, default: 50 }],
+      output: [{ name: 'result', type: 'string' }],
+      blocks: [
+        { id: 'jin', type: 'goalm.input' },
+        { id: 'jset', type: 'goalm.logic.set_variable', config: { name: 'level', value: '{{inputs.threshold}}' } },
+        { id: 'jout', type: 'goalm.output', config: { fields: [{ name: 'result', source: '{{vars.level}}' }] } }
+      ],
+      edges: [{ from: 'jin', to: 'jset' }, { from: 'jset', to: 'jout' }],
+      execution: { timeout_seconds: 30, max_steps: 128 }
+    });
+    const jjSeed = jjSeedRes.data;
+    if (!jjSeed || !jjSeed.id) {
+      throw new Error('JJ seed rejected: ' + JSON.stringify(jjSeedRes).slice(0, 300));
+    }
+
+    const jjOpen = async (machine) => {
+      const target = page.locator(`#instructions-body tr:has(.ins-machine:text-is("${machine}")) .icon-btn`).nth(3);
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (await page.evaluate(() => {
+          const h = document.getElementById('ins-editor-host');
+          return !!(h && h.style.display === 'flex');
+        })) return;
+        await target.waitFor({ state: 'visible', timeout: 8000 });
+        try { await target.click({ timeout: 5000 }); } catch (e) { /* replaced mid-dispatch */ }
+        if (await page.waitForFunction(() => {
+          const h = document.getElementById('ins-editor-host');
+          return h && h.style.display === 'flex';
+        }, null, { timeout: 8000, polling: 100 }).then(() => true, () => false)) return;
+      }
+      throw new Error('jjOpen: the editor did not open for ' + machine);
+    };
+    const jjNameSel = '.ins-ed-props-body .form-group input[type="text"]';
+    const jjSelectVar = async () => {
+      await page.locator('.ins-ed-block[data-block-id="jset"]').click();
+      await sleep(300);
+    };
+
+    await page.evaluate(() => window.navigate('instructions'));
+    await waitFor(async () => (await page.locator('#instructions-body tr').count()) > 0);
+    await page.evaluate(() => window.setLanguage('ru'));
+    await sleep(400);
+    await jjOpen('jj_round2');
+    await sleep(400);
+
+    // JJ.1 UX-04 the top bar carries the TWO shared controls in the ratified
+    // order — save state, theme, language, Cancel, Save — and they are the very
+    // elements app.js renders (two marked controls in the document, one per
+    // surface), never an editor-private pair.
+    const jjBar1 = await page.evaluate(() => {
+      const right = document.querySelector('.ins-ed-top-right');
+      const kids = Array.from(right.children);
+      const idx = (sel) => kids.findIndex((n) => n.matches(sel));
+      const theme = document.querySelector('.ins-ed-top-right [data-theme-toggle]');
+      const r = theme.getBoundingClientRect();
+      return {
+        order: kids.map((n) => n.className),
+        stateIdx: idx('.ins-ed-state'), themeIdx: idx('[data-theme-toggle]'),
+        langIdx: idx('[data-lang-toggle]'), cancelIdx: idx('.ins-ed-cancel'), saveIdx: idx('.ins-ed-save'),
+        themeCount: document.querySelectorAll('[data-theme-toggle]').length,
+        langCount: document.querySelectorAll('[data-lang-toggle]').length,
+        themeSvg: !!theme.querySelector('svg'),
+        langText: (document.querySelector('.ins-ed-top-right [data-lang-toggle]') || {}).textContent || null,
+        w: Math.round(r.width), h: Math.round(r.height)
+      };
+    });
+    const jj1ok = jjBar1.themeCount === 2 && jjBar1.langCount === 2 &&
+      jjBar1.stateIdx === 0 && jjBar1.themeIdx === 1 && jjBar1.langIdx === 2 &&
+      jjBar1.cancelIdx === 3 && jjBar1.saveIdx === 4 &&
+      jjBar1.themeSvg === true && /^(RU|ENG)$/.test(jjBar1.langText || '') &&
+      jjBar1.w === 32 && jjBar1.h === 28;
+    suite.log('JJ.1 UX-04 the editor top bar carries the shared theme and language controls in the order state → theme → language → Cancel → Save',
+      jj1ok, JSON.stringify(jjBar1));
+
+    // JJ.2 UX-03.1 every reference explanation of ONE field lives in that
+    // field's SINGLE I-5A info hint; no standing reference text sits under it.
+    await jjSelectVar();
+    const jjHint2 = await page.evaluate((sel) => {
+      const inp = document.querySelector(sel);
+      const row = inp.closest('.form-group');
+      const info = row.querySelector('.field-info');
+      return {
+        notes: Array.from(row.querySelectorAll('.ins-ed-field-note')).map((n) => n.textContent),
+        infoCount: row.querySelectorAll('.field-info').length,
+        tag: info ? info.tagName : null,
+        type: info ? info.getAttribute('type') : null,
+        tooltip: info ? info.getAttribute('data-tooltip') : null,
+        aria: info ? info.getAttribute('aria-label') : null
+      };
+    }, jjNameSel);
+    const jj2ok = jjHint2.notes.length === 0 && jjHint2.infoCount === 1 &&
+      jjHint2.tag === 'BUTTON' && jjHint2.type === 'button' &&
+      /Строчные латинские буквы/.test(jjHint2.tooltip || '') &&
+      /первый символ/.test(jjHint2.tooltip || '') &&
+      /не более 64 символов/.test(jjHint2.tooltip || '') &&
+      /не принимает ссылки/.test(jjHint2.tooltip || '') &&
+      jjHint2.aria === jjHint2.tooltip;
+    suite.log('JJ.2 UX-03.1 the field reference explanations are ONE localized ⓘ hint (rule + first character + length + no bindings) with no standing text under the field',
+      jj2ok, JSON.stringify(jjHint2));
+
+    // JJ.3 UX-03.1 the ⓘ is a real keyboard-focusable control (the shared
+    // .icon-btn focus-visible contract), not a decorative span.
+    const jjKb3 = await page.evaluate((sel) => {
+      const info = document.querySelector(sel).closest('.form-group').querySelector('.field-info');
+      info.focus();
+      const focused = document.activeElement === info;
+      info.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      return { focused: focused, tabbable: info.tabIndex >= 0 };
+    }, jjNameSel);
+    const jj3ok = jjKb3.focused === true && jjKb3.tabbable === true;
+    suite.log('JJ.3 UX-03.1 the field info icon is keyboard focusable through the shared icon-button contract',
+      jj3ok, JSON.stringify(jjKb3));
+
+    // JJ.4 UX-03.1 an invalid name keeps the red border and the SHORT localized
+    // inline error; the blocked save selects the block, opens the properties
+    // panel, focuses the field and sends NO request and NO duplicate toast.
+    const jjReqs4 = [];
+    const jjOnReq4 = (r) => { if (r.method() === 'PUT' || r.method() === 'POST') jjReqs4.push(r.method()); };
+    page.on('request', jjOnReq4);
+    await page.locator(jjNameSel).first().fill('имя');
+    await sleep(350);
+    await page.locator('.ins-ed-save').click();
+    await sleep(1500);
+    page.off('request', jjOnReq4);
+    const jjBad4 = await page.evaluate((sel) => {
+      const inp = document.querySelector(sel);
+      const err = inp.closest('.form-group').querySelector('.ins-ed-field-error');
+      const selBlock = document.querySelector('.ins-ed-block.is-selected');
+      return {
+        value: inp.value,
+        errText: err ? err.textContent : null,
+        errLen: err ? err.textContent.length : 0,
+        invalid: inp.classList.contains('is-invalid'),
+        border: getComputedStyle(inp).borderTopColor,
+        errColor: err ? getComputedStyle(err).color : null,
+        toasts: document.querySelectorAll('#toast-error-container .toast').length,
+        selected: selBlock ? selBlock.getAttribute('data-block-id') : null,
+        focused: document.activeElement === inp,
+        propsOpen: !document.querySelector('.ins-ed-props').classList.contains('is-collapsed')
+      };
+    }, jjNameSel);
+    const jj4ok = jjBad4.value === 'имя' && jjBad4.errText === 'Недопустимое имя переменной' &&
+      jjBad4.errLen <= 40 && jjBad4.invalid === true && jjBad4.border === jjBad4.errColor &&
+      jjBad4.toasts === 0 && jjBad4.selected === 'jset' && jjBad4.focused === true &&
+      jjBad4.propsOpen === true && jjReqs4.length === 0;
+    suite.log('JJ.4 UX-03.1 an invalid name keeps the red border and the short RU inline error; the blocked save selects the block, focuses the field and sends no request and no duplicate toast',
+      jj4ok, JSON.stringify({ jjReqs4, jjBad4 }));
+
+    // JJ.5 UX-03.1 an EMPTY required name is rejected locally with the clear
+    // required-field message — the server refuses it too, so the editor must not
+    // let the request leave.
+    const jjReqs5 = [];
+    const jjOnReq5 = (r) => { if (r.method() === 'PUT' || r.method() === 'POST') jjReqs5.push(r.method()); };
+    page.on('request', jjOnReq5);
+    await page.locator(jjNameSel).first().fill('');
+    await sleep(350);
+    await page.locator('.ins-ed-save').click();
+    await sleep(1500);
+    page.off('request', jjOnReq5);
+    const jjEmpty5 = await page.evaluate((sel) => {
+      const inp = document.querySelector(sel);
+      const err = inp.closest('.form-group').querySelector('.ins-ed-field-error');
+      return {
+        invalid: inp.classList.contains('is-invalid'),
+        aria: inp.getAttribute('aria-invalid'),
+        errText: err ? err.textContent : null,
+        toasts: document.querySelectorAll('#toast-error-container .toast').length
+      };
+    }, jjNameSel);
+    const jj5ok = jjEmpty5.invalid === true && jjEmpty5.aria === 'true' &&
+      jjEmpty5.errText === 'Имя переменной обязательно' && jjEmpty5.toasts === 0 && jjReqs5.length === 0;
+    suite.log('JJ.5 UX-03.1 an empty required variable name is rejected locally with the required-field message and sends no request',
+      jj5ok, JSON.stringify({ jjReqs5, jjEmpty5 }));
+
+    // JJ.6 UX-03.1 the same violation is reported in EN, and correcting the name
+    // clears both the error and the red border.
+    await page.evaluate(() => window.setLanguage('en'));
+    await sleep(400);
+    const jjEn6 = await page.evaluate((sel) => {
+      const inp = document.querySelector(sel);
+      const err = inp.closest('.form-group').querySelector('.ins-ed-field-error');
+      return { value: inp.value, errText: err ? err.textContent : null, invalid: inp.classList.contains('is-invalid') };
+    }, jjNameSel);
+    await page.locator(jjNameSel).first().fill('level');
+    await sleep(350);
+    const jjFix6 = await page.evaluate((sel) => {
+      const inp = document.querySelector(sel);
+      const err = inp.closest('.form-group').querySelector('.ins-ed-field-error');
+      return {
+        value: inp.value, invalid: inp.classList.contains('is-invalid'),
+        aria: inp.getAttribute('aria-invalid'),
+        shown: err ? getComputedStyle(err).display !== 'none' : false
+      };
+    }, jjNameSel);
+    const jj6ok = jjEn6.value === '' && jjEn6.errText === 'A variable name is required' &&
+      jjEn6.invalid === true && jjFix6.value === 'level' && jjFix6.invalid === false &&
+      jjFix6.aria === null && jjFix6.shown === false;
+    suite.log('JJ.6 UX-03.1 the required-field message is localized in EN and correcting the name clears the error and the red border',
+      jj6ok, JSON.stringify({ jjEn6, jjFix6 }));
+
+    // JJ.7 UX-03.1 with a valid name the save goes through (the guard does not
+    // lock the user out once the value is valid again).
+    const jjSaved7 = await saveSemanticAndWait();
+    const jjStored7 = await getInstruction(jjSeed.id);
+    const jjCfg7 = ((jjStored7.blocks) || []).find((b) => b.id === 'jset');
+    const jj7ok = jjSaved7 === true && jjCfg7 && jjCfg7.config && jjCfg7.config.name === 'level';
+    suite.log('JJ.7 UX-03.1 with a corrected name the save is sent and stores the value',
+      jj7ok, JSON.stringify({ jjSaved7, cfg: jjCfg7 && jjCfg7.config }));
+
+    // JJ.8 UX-04 switching the language INSIDE the editor keeps the editor open,
+    // keeps the graph, the entered value and the dirty state, and moves the
+    // sidebar footer control with it (one shared state).
+    const jjBefore8 = await page.evaluate(() => ({
+      dirty: document.querySelector('.ins-ed-state').classList.contains('is-dirty'),
+      blocks: document.querySelectorAll('.ins-ed-block').length,
+      zoom: (document.querySelector('.ins-ed-zoom-val') || {}).textContent
+    }));
+    await page.evaluate(() => window.toggleLanguage());
+    await sleep(800);
+    const jjAfter8 = await page.evaluate(() => ({
+      open: (document.getElementById('ins-editor-host') || {}).style?.display === 'flex',
+      dirty: document.querySelector('.ins-ed-state').classList.contains('is-dirty'),
+      blocks: document.querySelectorAll('.ins-ed-block').length,
+      zoom: (document.querySelector('.ins-ed-zoom-val') || {}).textContent,
+      langCode: (document.querySelector('.ins-ed-top-right [data-lang-toggle]') || {}).textContent || null,
+      footerLang: (document.getElementById('lang-toggle-btn') || {}).textContent || null,
+      stored: localStorage.getItem('goal_lang'),
+      nameValue: (document.querySelector('.ins-ed-props-body .form-group input[type="text"]') || {}).value || null,
+      saveLabel: (document.querySelector('.ins-ed-save') || {}).textContent || null
+    }));
+    const jj8ok = jjAfter8.open === true && jjAfter8.dirty === jjBefore8.dirty &&
+      jjAfter8.blocks === jjBefore8.blocks && jjAfter8.zoom === jjBefore8.zoom &&
+      jjAfter8.langCode === 'RU' && jjAfter8.footerLang === 'RU' && jjAfter8.stored === 'ru' &&
+      jjAfter8.nameValue === 'level' && jjAfter8.saveLabel === 'Сохранить';
+    suite.log('JJ.8 UX-04 toggling the language inside the editor keeps the editor, the graph, the entered value and the dirty state, and keeps the sidebar control in sync',
+      jj8ok, JSON.stringify({ jjBefore8, jjAfter8 }));
+
+    // JJ.9 UX-04 switching the theme keeps everything and drives BOTH controls
+    // from the one stored preference.
+    const jjTheme9 = await page.evaluate(() => document.documentElement.getAttribute('data-theme'));
+    await page.evaluate(() => window.toggleTheme());
+    await sleep(600);
+    const jjAfter9 = await page.evaluate(() => ({
+      open: (document.getElementById('ins-editor-host') || {}).style?.display === 'flex',
+      dirty: document.querySelector('.ins-ed-state').classList.contains('is-dirty'),
+      theme: document.documentElement.getAttribute('data-theme'),
+      editorIcon: !!document.querySelector('.ins-ed-top-right [data-theme-toggle] svg'),
+      footerIcon: !!document.getElementById('theme-toggle-btn').querySelector('svg'),
+      stored: localStorage.getItem('goal_theme'),
+      blocks: document.querySelectorAll('.ins-ed-block').length
+    }));
+    const jj9ok = jjAfter9.open === true && jjAfter9.dirty !== undefined &&
+      jjAfter9.theme !== jjTheme9 && jjAfter9.editorIcon === true && jjAfter9.footerIcon === true &&
+      (jjAfter9.stored === 'dark' || jjAfter9.stored === 'light') &&
+      jjAfter9.blocks === jjBefore8.blocks;
+    suite.log('JJ.9 UX-04 toggling the theme inside the editor keeps the editor and the graph and updates both controls from the one stored preference',
+      jj9ok, JSON.stringify({ before: jjTheme9, jjAfter9 }));
+
+    // JJ.10 UX-04 a language / theme switch never marks the instruction dirty on
+    // its own and never moves the blocks or the viewport.
+    await page.evaluate(() => window.setLanguage('ru'));
+    await sleep(400);
+    const jjPos10 = await page.evaluate(() => {
+      const pos = {};
+      document.querySelectorAll('.ins-ed-block').forEach((n) => {
+        pos[n.getAttribute('data-block-id')] = {
+          x: Math.round(parseFloat(n.style.left) || 0), y: Math.round(parseFloat(n.style.top) || 0)
+        };
+      });
+      return { pos: pos, zoom: (document.querySelector('.ins-ed-zoom-val') || {}).textContent };
+    });
+    await page.evaluate(() => window.toggleLanguage());
+    await sleep(700);
+    await page.evaluate(() => window.toggleTheme());
+    await sleep(600);
+    const jjPos10b = await page.evaluate(() => {
+      const pos = {};
+      document.querySelectorAll('.ins-ed-block').forEach((n) => {
+        pos[n.getAttribute('data-block-id')] = {
+          x: Math.round(parseFloat(n.style.left) || 0), y: Math.round(parseFloat(n.style.top) || 0)
+        };
+      });
+      return {
+        pos: pos, zoom: (document.querySelector('.ins-ed-zoom-val') || {}).textContent,
+        dirty: document.querySelector('.ins-ed-state').classList.contains('is-dirty'),
+        lang: (document.querySelector('.ins-ed-top-right [data-lang-toggle]') || {}).textContent || null
+      };
+    });
+    const jjSame10 = Object.keys(jjPos10.pos).every((k) =>
+      jjPos10b.pos[k] && jjPos10b.pos[k].x === jjPos10.pos[k].x && jjPos10b.pos[k].y === jjPos10.pos[k].y);
+    const jj10ok = jjSame10 && jjPos10b.zoom === jjPos10.zoom && jjPos10b.dirty === false &&
+      jjPos10b.lang === 'ENG';
+    suite.log('JJ.10 UX-04 on a clean instruction a language and a theme switch leave the blocks, the viewport and the dirty state untouched',
+      jj10ok, JSON.stringify({ jjSame10, zoom: jjPos10b.zoom, dirty: jjPos10b.dirty, lang: jjPos10b.lang }));
+
+    // JJ.11 UX-04 the ACTIVE validation error is translated by the switch, and
+    // the invalid state survives it.
+    await page.locator(jjNameSel).first().fill('имя');
+    await sleep(400);
+    const jjErrEn11 = await page.evaluate((sel) => {
+      const e = document.querySelector(sel).closest('.form-group').querySelector('.ins-ed-field-error');
+      return { text: e ? e.textContent : null, invalid: document.querySelector(sel).classList.contains('is-invalid') };
+    }, jjNameSel);
+    await page.evaluate(() => window.toggleLanguage());
+    await sleep(800);
+    const jjErrRu11 = await page.evaluate((sel) => {
+      const inp = document.querySelector(sel);
+      const e = inp ? inp.closest('.form-group').querySelector('.ins-ed-field-error') : null;
+      return {
+        text: e ? e.textContent : null,
+        invalid: inp ? inp.classList.contains('is-invalid') : null,
+        value: inp ? inp.value : null
+      };
+    }, jjNameSel);
+    const jj11ok = jjErrEn11.text === 'Invalid variable name' && jjErrEn11.invalid === true &&
+      jjErrRu11.text === 'Недопустимое имя переменной' && jjErrRu11.invalid === true &&
+      jjErrRu11.value === 'имя';
+    suite.log('JJ.11 UX-04 the active validation error is translated by a language switch and the invalid state and the entered value survive it',
+      jj11ok, JSON.stringify({ jjErrEn11, jjErrRu11 }));
+
+    // JJ.12 UX-04 the settings survive a full page reload (F5) and the editor
+    // reopens with them — the shared preference, not an editor-private one.
+    await page.evaluate(() => window.setLanguage('en'));
+    await sleep(400);
+    await page.evaluate(() => window.toggleTheme());
+    await sleep(500);
+    const jjPre12 = await page.evaluate(() => ({
+      lang: localStorage.getItem('goal_lang'), theme: localStorage.getItem('goal_theme'),
+      applied: document.documentElement.getAttribute('data-theme')
+    }));
+    await page.reload({ waitUntil: 'networkidle' });
+    await sleep(600);
+    const jjPost12 = await page.evaluate(() => ({
+      lang: (document.querySelector('[data-lang-toggle]') || {}).textContent || null,
+      footerLang: (document.getElementById('lang-toggle-btn') || {}).textContent || null,
+      applied: document.documentElement.getAttribute('data-theme'),
+      editorOpen: (document.getElementById('ins-editor-host') || {}).style?.display === 'flex'
+    }));
+    const jj12ok = jjPre12.lang === 'en' && jjPost12.lang === 'ENG' && jjPost12.footerLang === 'ENG' &&
+      jjPost12.applied === jjPre12.applied && jjPost12.editorOpen === true;
+    suite.log('JJ.12 UX-04 the language and the theme survive a full reload and the reopened editor shows them in both surfaces',
+      jj12ok, JSON.stringify({ jjPre12, jjPost12 }));
+
+    // JJ.13 UX-04 the top bar stays readable at narrow widths: no overlap
+    // between its controls and no horizontal page overflow.
+    const jjResp13 = [];
+    for (const w of [1280, 1024, 900, 768]) {
+      await page.setViewportSize({ width: w, height: 800 });
+      await sleep(400);
+      jjResp13.push(await page.evaluate(() => {
+        const right = document.querySelector('.ins-ed-top-right');
+        const kids = Array.from(right.children).map((n) => n.getBoundingClientRect());
+        let overlap = false;
+        for (let i = 0; i < kids.length - 1; i++) {
+          if (kids[i].right > kids[i + 1].left + 1) overlap = true;
+        }
+        const top = document.querySelector('.ins-ed-top').getBoundingClientRect();
+        return {
+          overlap: overlap,
+          inside: kids.every((r) => r.left >= top.left - 1 && r.right <= top.right + 1),
+          overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+          count: kids.length
+        };
+      }));
+    }
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await sleep(400);
+    const jj13ok = jjResp13.every((r) => r.overlap === false && r.inside === true &&
+      r.overflow === false && r.count === 5);
+    suite.log('JJ.13 UX-04 the editor top bar keeps its five controls without overlap or horizontal overflow down to 768 px',
+      jj13ok, JSON.stringify(jjResp13));
+
+    // JJ.14 UX-03.1 a field WITHOUT any reference explanation shows NO info icon
+    // and no reserved space (the icon exists only with a meaningful hint).
+    await jjOpen('jj_round2');
+    await sleep(400);
+    await page.locator('.ins-ed-block[data-block-id="jout"]').click();
+    await sleep(300);
+    const jjNoHint14 = await page.evaluate(() => {
+      const body = document.querySelector('.ins-ed-props-body');
+      const rows = Array.from(body.querySelectorAll('.form-group'));
+      return rows.map((row) => ({
+        label: (row.querySelector('label') || {}).textContent || null,
+        infos: row.querySelectorAll('.field-info').length,
+        notes: row.querySelectorAll('.ins-ed-field-note').length
+      }));
+    });
+    const jj14ok = jjNoHint14.length > 0 &&
+      jjNoHint14.every((r) => r.infos === 0 && r.notes === 0);
+    suite.log('JJ.14 UX-03.1 a field with no reference explanation carries no info icon and no reserved space',
+      jj14ok, JSON.stringify(jjNoHint14));
+
+    await page.evaluate(() => window.setLanguage('en'));
+    await closeEditorQuiet();
+    await api('DELETE', '/api/v1/instructions/' + jjSeed.id);
+
     await api('DELETE', '/api/v1/instructions/' + eeId);
+    await api('DELETE', '/api/v1/instructions/' + hhSeed.id);
     await page.reload({ waitUntil: 'networkidle' });
     await page.evaluate(() => window.navigate('instructions'));
     await waitFor(async () => (await page.locator('#instructions-body tr').count()) > 0);

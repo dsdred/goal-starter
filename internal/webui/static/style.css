@@ -1418,6 +1418,17 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
 .ins-ed-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 16px; border-bottom: 1px solid var(--border); background: var(--bg-secondary); flex-wrap: wrap; }
 .ins-ed-top-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .ins-ed-top-right { display: flex; align-items: center; gap: 10px; }
+/* I-5B UX-04: the editor's theme and language controls reuse the sidebar
+   footer toggle contract (32x28, 16 px glyph, RU / ENG code) so the two
+   surfaces never drift apart; the editor keeps its own compact class because
+   the footer rule is scoped to .sidebar-footer-controls. */
+.ins-ed-top-right .ins-ed-toggle {
+    width: 32px; height: 28px; padding: 0; border: 1px solid var(--border); border-radius: 4px;
+    background: var(--bg-input); color: var(--text-secondary); flex-shrink: 0;
+    font-size: 0.68rem; font-weight: 600; letter-spacing: 0.02em; font-family: var(--font);
+}
+.ins-ed-top-right .ins-ed-toggle svg { width: 16px; height: 16px; }
+.ins-ed-top-right .ins-ed-toggle:hover { background: var(--bg-card); color: var(--text-primary); }
 /* The existing GoAl brand gear (assets/brand/goal-icon.svg): the canonical
    asset as-is, never redrawn and never the generic settings glyph. */
 .ins-ed-brand { width: 22px; height: 22px; flex-shrink: 0; display: block; }
@@ -1649,6 +1660,14 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
 .ins-ed-zoom { position: absolute; bottom: 10px; left: 10px; display: flex; align-items: center; gap: 2px; background: var(--bg-secondary); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 3px; box-shadow: var(--shadow); }
 .ins-ed-zoom-btn { width: 26px; height: 26px; border-radius: 5px; }
 .ins-ed-zoom-btn svg { width: 15px; height: 15px; }
+/* I-5B auto-layout action in the CANVAS control bar (Owner UX-01 2026-12-14,
+   the last element after «Сброс» / «Reset»): the shared .icon-btn contract at
+   the same compact 26 px size as the zoom buttons; disabled with an empty
+   canvas on the existing .btn:disabled language. */
+.ins-ed-auto-layout { width: 26px; height: 26px; border-radius: 5px; margin-left: 4px; }
+.ins-ed-auto-layout svg { width: 15px; height: 15px; }
+.ins-ed-auto-layout:disabled { opacity: 0.5; cursor: not-allowed; }
+.ins-ed-auto-layout:disabled:hover { background: transparent; }
 .ins-ed-zoom-val { background: none; border: none; color: var(--text-secondary); font-size: 0.75rem; cursor: pointer; min-width: 40px; padding: 3px 4px; border-radius: 5px; }
 .ins-ed-zoom-val:hover { color: var(--text-primary); background: var(--bg-input); }
 .ins-ed-reset { padding: 3px 8px; font-size: 0.75rem; }
@@ -1687,8 +1706,13 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
 .ins-ed-props-danger { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
 textarea.is-invalid, input.is-invalid, select.is-invalid { border-color: var(--danger); }
 /* FIX-COMMAND-TARGET-VALIDATION: the invalid border must survive the focus
-   ring (the focus rule above paints the accent border on the same element). */
-.form-group select.is-invalid, .form-group select.is-invalid:focus { border-color: var(--danger); }
+   ring (the focus rule above paints the accent border on the same element).
+   I-5B UX-03 extends the same outranking rule to inputs and textareas — the
+   editor's variable-name field is focused while it is being edited, so the
+   accent focus border would otherwise hide the danger border. */
+.form-group input.is-invalid, .form-group input.is-invalid:focus,
+.form-group select.is-invalid, .form-group select.is-invalid:focus,
+.form-group textarea.is-invalid, .form-group textarea.is-invalid:focus { border-color: var(--danger); }
 body.ins-editor-open { overflow: hidden; }
 @media (max-width: 900px) {
     .ins-ed-body { flex-direction: column; overflow-y: auto; }

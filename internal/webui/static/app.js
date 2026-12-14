@@ -204,29 +204,37 @@ function toggleLanguage() {
     setLanguage(currentLang === 'ru' ? 'en' : 'ru');
 }
 
+// I-5B UX-04 (Owner 2026-12-14): both controls are rendered for EVERY marked
+// element, not only for the sidebar footer button — the visual editor top bar
+// carries the same control and must stay in sync from this ONE place instead of
+// keeping a second copy of the icon / code / tooltip logic.
 function renderThemeToggle() {
-    const btn = document.getElementById('theme-toggle-btn');
-    if (!btn) return;
+    const btns = Array.prototype.slice.call(document.querySelectorAll('[data-theme-toggle]'));
+    if (btns.length === 0) return;
     const dark = effectiveTheme() === 'dark';
-    btn.innerHTML = dark ? ICONS.sun : ICONS.moon;
+    btns.forEach(function (btn) { btn.innerHTML = dark ? ICONS.sun : ICONS.moon; });
     if (!Object.keys(i18nDict).length) return;
     const key = dark ? 'sidebar.theme.to_light' : 'sidebar.theme.to_dark';
-    btn.setAttribute('data-i18n-tooltip', key);
-    btn.setAttribute('data-i18n-aria', key);
+    btns.forEach(function (btn) {
+        btn.setAttribute('data-i18n-tooltip', key);
+        btn.setAttribute('data-i18n-aria', key);
+    });
     applyI18n();
-    refreshActiveTooltip(btn);
+    btns.forEach(function (btn) { refreshActiveTooltip(btn); });
 }
 
 function renderLangToggle() {
-    const btn = document.getElementById('lang-toggle-btn');
-    if (!btn) return;
-    btn.textContent = currentLang === 'ru' ? 'RU' : 'ENG';
+    const btns = Array.prototype.slice.call(document.querySelectorAll('[data-lang-toggle]'));
+    if (btns.length === 0) return;
+    btns.forEach(function (btn) { btn.textContent = currentLang === 'ru' ? 'RU' : 'ENG'; });
     if (!Object.keys(i18nDict).length) return;
     const key = 'settings.interface.language.' + (currentLang === 'ru' ? 'en' : 'ru');
-    btn.setAttribute('data-i18n-tooltip', key);
-    btn.setAttribute('data-i18n-aria', key);
+    btns.forEach(function (btn) {
+        btn.setAttribute('data-i18n-tooltip', key);
+        btn.setAttribute('data-i18n-aria', key);
+    });
     applyI18n();
-    refreshActiveTooltip(btn);
+    btns.forEach(function (btn) { refreshActiveTooltip(btn); });
 }
 
 // ─── Init ───────────────────────────────────────────────────────────────────
@@ -624,6 +632,10 @@ var ICONS = {
     // Connection glyph for the editor's edge properties header (same link
     // icon language as the canvas edges).
     ed_link: '<svg viewBox="0 0 24 24"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg>',
+    // Auto-layout glyph (I-5B, Owner UX-01 2026-12-14): THREE connected blocks —
+    // one on the left feeding two on the right, joined by lines. The previous
+    // corner-bracket glyph read as fullscreen / fit-to-screen and was replaced.
+    ed_layout: '<svg viewBox="0 0 24 24"><rect x="1" y="9" width="7" height="6" rx="1.2"/><rect x="16" y="2" width="7" height="6" rx="1.2"/><rect x="16" y="16" width="7" height="6" rx="1.2"/><path d="M8 11.2 L16 4.2 V5.8 L8 12.8 Z"/><path d="M8 11.2 L16 18.2 V19.8 L8 12.8 Z"/></svg>',
     // Main-menu collapse / expand (I-5A FIX-14, Owner clarification 2026-12-10):
     // one chevron pair from the shared icon language, never emoji, never a
     // per-surface copy.
@@ -5474,6 +5486,10 @@ window.setTheme = setTheme;
 window.setLanguage = setLanguage;
 window.toggleTheme = toggleTheme;
 window.toggleLanguage = toggleLanguage;
+// I-5B UX-04: the visual editor renders its own copy of the two shared controls
+// and needs this ONE pass to give them their icon / RU-ENG code / tooltip.
+window.renderThemeToggle = renderThemeToggle;
+window.renderLangToggle = renderLangToggle;
 window.friendlyError = friendlyError;
 window.translateServerMessage = translateServerMessage;
 window.t = t;

@@ -798,6 +798,177 @@
         renderAll();
     }
 
+    // ─── I-5B: auto-layout (ADR 029 D-11) ──────────────────────────────────
+    //
+    // Layered topological placement: the layer of a block is its longest
+    // dependency path from an entry (blocks without incoming edges), so every
+    // connection points left-to-right and forward in time. The result is a
+    // pure LAYOUT change: it rides the existing layout path (dirty state,
+    // save-on-close / «Сохранить»), never the semantic revision. The
+    // arrangement is deterministic — same graph, same result, independent of
+    // the order the blocks were added in.
+
+    const LAYOUT_MARGIN = 80;        // world-space margin around the graph
+    const LAYOUT_COL_PITCH = 320;    // horizontal distance between layers
+    const LAYOUT_ROW_PITCH = 110;    // vertical distance inside a layer
+    const LAYOUT_COMPONENT_GAP = 80; // gap between disconnected components
+
+    function refreshAutoLayoutBtn() {
+        if (!st || !st.nodes.layoutBtn) return;
+        st.nodes.layoutBtn.disabled = st.blocks.length === 0;
+    }
+
+    // The longest-path layer assignment over the ACYCLIC part of the graph,
+    // plus the components of the disconnected remainder. Cycle members keep
+    // their current coordinates: a stored Definition is acyclic by contract
+    // (server-validated), so a cycle can only exist in a hand-broken draft —
+    // the layout stays bounded and predictable instead of looping.
+    function layeredLayers() {
+        const indeg = {};
+        const succ = {};
+        st.blocks.forEach(function (b) { indeg[b.id] = 0; succ[b.id] = []; });
+        st.edges.forEach(function (e) {
+            // A stale reference is skipped, but a ZERO in-degree is valid (an
+            // entry block) — testing `!indeg[e.to]` would drop every edge whose
+            // target is a root and collapse the whole graph into layer 0.
+            if (indeg[e.to] === undefined || succ[e.from] === undefined) return;
+            succ[e.from].push(e.to);
+            indeg[e.to]++;
+        });
+        // Kahn peeling: every block whose dependencies are all placed joins
+        // the acyclic set; whatever is left belongs to a cycle. Entry blocks
+        // (no incoming edge) start at layer 0 — without this seeding a root's
+        // own layer stays undefined and `layerOf[root] + 1` is NaN, which
+        // would corrupt every downstream layer assignment.
+        const queue = st.blocks.filter(function (b) { return indeg[b.id] === 0; }).map(function (b) { return b.id; });
+        const placed = {};
+        const layerOf = {};
+        queue.forEach(function (id) { layerOf[id] = 0; });
+        while (queue.length > 0) {
+            const id = queue.shift();
+            placed[id] = true;
+            succ[id].forEach(function (to) {
+                if (layerOf[id] + 1 > (layerOf[to] || 0)) layerOf[to] = layerOf[id] + 1;
+                if (--indeg[to] === 0) queue.push(to);
+            });
+        }
+        const cyclic = st.blocks.filter(function (b) { return !placed[b.id]; }).map(function (b) { return b.id; });
+        // Connected components of the placed (acyclic) subgraph, largest
+        // first, ties broken by the smallest member id — a deterministic
+        // stacking order for disconnected graphs.
+        const adj = {};
+        Object.keys(placed).forEach(function (id) { adj[id] = []; });
+        st.edges.forEach(function (e) {
+            if (placed[e.from] && placed[e.to]) { adj[e.from].push(e.to); adj[e.to].push(e.from); }
+        });
+        const seen = {};
+        const comps = [];
+        Object.keys(placed).forEach(function (id) {
+            if (seen[id]) return;
+            const comp = [];
+            const stack = [id];
+            seen[id] = true;
+            while (stack.length > 0) {
+                const cur = stack.pop();
+                comp.push(cur);
+                adj[cur].forEach(function (nb) { if (!seen[nb]) { seen[nb] = true; stack.push(nb); } });
+            }
+            comp.sort();
+            comps.push(comp);
+        });
+        comps.sort(function (a, b) {
+            if (b.length !== a.length) return b.length - a.length;
+            return a[0] < b[0] ? -1 : (a[0] > b[0] ? 1 : 0);
+        });
+        return { layerOf: layerOf, placed: placed, cyclic: cyclic, comps: comps };
+    }
+
+    // Number of layer rows a component occupies (layers are 0-based).
+    function compRows(comp, layerOf) {
+        return comp.reduce(function (m, id) { return Math.max(m, layerOf[id] || 0); }, 0) + 1;
+    }
+
+    function autoLayout() {
+        if (!st || st.blocks.length === 0) return;
+        const info = layeredLayers();
+        // Deterministic within-layer order: the previous visual position
+        // (top-to-bottom, left-to-right), then the id — the same graph in any
+        // add order produces the same arrangement.
+        const posMap = {};
+        st.blocks.forEach(function (b) { posMap[b.id] = posOf(b.id); });
+        const byPos = function (a, b) {
+            const pa = posMap[a], pb = posMap[b];
+            if (pa.y !== pb.y) return pa.y - pb.y;
+            if (pa.x !== pb.x) return pa.x - pb.x;
+            return a < b ? -1 : (a > b ? 1 : 0);
+        };
+
+        // Owner UX-02 (2026-12-14): a component used to get its OWN horizontal
+        // step AND its own vertical step, so a graph with disconnected blocks
+        // fanned out into a diagonal staircase and the fit-to-content zoom
+        // collapsed. Connected components now share ONE left margin and stack
+        // vertically (largest first — `info.comps` is already ordered that
+        // way), each keeping its internal left-to-right layering; the blocks
+        // with no connection at all form ONE compact group below the last
+        // component instead of each claiming its own slot.
+        const groups = info.comps.filter(function (c) { return c.length > 1; });
+        const singles = [];
+        info.comps.forEach(function (c) { if (c.length === 1) singles.push(c[0]); });
+        singles.sort();
+
+        let yCursor = LAYOUT_MARGIN;
+        groups.forEach(function (comp) {
+            const baseY = yCursor;
+            const rows = compRows(comp, info.layerOf);
+            for (let l = 0; l < rows; l++) {
+                const ids = comp.filter(function (id) { return (info.layerOf[id] || 0) === l; }).sort(byPos);
+                ids.forEach(function (id, i) {
+                    setPos(id, snap(LAYOUT_MARGIN + l * LAYOUT_COL_PITCH), snap(baseY + i * LAYOUT_ROW_PITCH));
+                });
+            }
+            yCursor += LAYOUT_COMPONENT_GAP + rows * LAYOUT_ROW_PITCH;
+        });
+
+        if (singles.length > 0) {
+            // The isolated group is as wide as the widest connected component
+            // (so it fills the same horizontal band), or square-ish when the
+            // canvas carries nothing connected at all.
+            const cols = Math.max(1, groups.length > 0
+                ? groups.reduce(function (m, c) { return Math.max(m, compRows(c, info.layerOf)); }, 1)
+                : Math.ceil(Math.sqrt(singles.length)));
+            singles.forEach(function (id, k) {
+                setPos(id,
+                    snap(LAYOUT_MARGIN + (k % cols) * LAYOUT_COL_PITCH),
+                    snap(yCursor + Math.floor(k / cols) * LAYOUT_ROW_PITCH));
+            });
+        }
+        // Cycle members keep their coordinates (documented above).
+        markDirty();
+        renderAll();
+        fitView();
+    }
+
+    // Center the whole graph in the viewport at a clamped zoom — the view
+    // follow-up of the auto-layout click, so the new arrangement is immediately
+    // fully visible.
+    function fitView() {
+        if (!st || st.blocks.length === 0 || !st.nodes.canvas) return;
+        const minX = Math.min.apply(null, st.blocks.map(function (b) { return posOf(b.id).x; }));
+        const minY = Math.min.apply(null, st.blocks.map(function (b) { return posOf(b.id).y; }));
+        const maxX = Math.max.apply(null, st.blocks.map(function (b) { return posOf(b.id).x + BLOCK_W; }));
+        const maxY = Math.max.apply(null, st.blocks.map(function (b) { return posOf(b.id).y + BLOCK_H; }));
+        const w = maxX - minX;
+        const h = maxY - minY;
+        if (w <= 0 || h <= 0) return;
+        const rect = st.nodes.canvas.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        const pad = 48;
+        const z = clamp(Math.min((rect.width - pad * 2) / w, (rect.height - pad * 2) / h), MIN_ZOOM, 1);
+        st.zoom = z;
+        st.pan = { x: (rect.width - w * z) / 2 - minX * z, y: (rect.height - h * z) / 2 - minY * z };
+        applyViewTransform();
+    }
+
     // ─── save payload: the Definition, never the non-semantic fields ────────
 
     function definitionPayload() {
@@ -877,6 +1048,16 @@
 
     async function saveSemantic() {
         if (!st || st.saving) return false;
+        // Owner UX-03 / UX-03.1 (2026-12-14): the local check runs BEFORE any
+        // request — an invalid value never reaches the server, the editor stays
+        // open with the entered data, and the offending block is selected, its
+        // properties panel opened and the field focused. No error toast: the
+        // inline message beside the field is the only report.
+        const badFields = invalidPatternFields();
+        if (badFields.length > 0) {
+            revealInvalidField(badFields[0]);
+            return false;
+        }
         st.saving = true;
         updateTopBar();
         try {
@@ -1233,6 +1414,22 @@
         stateEl.appendChild(stateDot);
         stateEl.appendChild(stateText);
         right.appendChild(stateEl);
+        // I-5B UX-04 (Owner 2026-12-14): the editor carries the SAME theme and
+        // language controls as the sidebar footer — one mechanism and one shared
+        // state, never an editor-private preference. Both are marked with the
+        // data attributes app.js renders from, so a single call updates every
+        // control. Toggling re-renders in place: it never marks the instruction
+        // dirty, never saves and never leaves the editor.
+        const themeToggle = el('button', 'icon-btn ins-ed-toggle');
+        themeToggle.type = 'button';
+        themeToggle.setAttribute('data-theme-toggle', '');
+        themeToggle.onclick = function () { window.toggleTheme(); };
+        right.appendChild(themeToggle);
+        const langToggle = el('button', 'icon-btn ins-ed-toggle ins-ed-toggle-lang');
+        langToggle.type = 'button';
+        langToggle.setAttribute('data-lang-toggle', '');
+        langToggle.onclick = function () { window.toggleLanguage(); };
+        right.appendChild(langToggle);
         // FIX-10: «Отмена» / "Cancel" — the standard secondary button, the
         // existing requestClose path (the dirty guard keeps all three
         // outcomes: save-and-leave / stay / leave-without-saving).
@@ -1336,6 +1533,23 @@
         resetBtn.type = 'button';
         resetBtn.onclick = function () { resetView(); };
         zoomBar.appendChild(resetBtn);
+        // I-5B auto-layout (ADR 029 D-11), Owner UX-01 2026-12-14: the action
+        // lives in the CANVAS control bar as the last element, after «Сброс» /
+        // «Reset» — it arranges the very canvas this bar controls, so it sits
+        // with the other canvas controls instead of the editor top bar. Same
+        // shared .icon-btn contract and the same compact 26 px size as the zoom
+        // buttons; a LAYOUT change that travels through the existing layout
+        // path and never touches the semantic revision. It deliberately does
+        // NOT carry .ins-ed-zoom-btn (that class names the two zoom buttons).
+        const layoutBtn = el('button', 'icon-btn ins-ed-auto-layout');
+        layoutBtn.type = 'button';
+        layoutBtn.setAttribute('aria-label', tr('editor.auto_layout'));
+        layoutBtn.setAttribute('data-i18n-aria', 'editor.auto_layout');
+        layoutBtn.setAttribute('data-tooltip', tr('editor.auto_layout'));
+        layoutBtn.setAttribute('data-i18n-tooltip', 'editor.auto_layout');
+        layoutBtn.innerHTML = window.ICONS.ed_layout;
+        layoutBtn.onclick = function () { autoLayout(); };
+        zoomBar.appendChild(layoutBtn);
         canvasWrap.appendChild(zoomBar);
         body.appendChild(canvasWrap);
 
@@ -1359,10 +1573,16 @@
 
         st.nodes = {
             cancel: cancelBtn, titleEl: titleEl, nameEl: nameEl, stateEl: stateEl, stateText: stateText, revEl: revEl,
-            saveBtn: saveBtn, catList: catList, search: search,
+            saveBtn: saveBtn, layoutBtn: layoutBtn, catList: catList, search: search,
             canvas: canvas, world: world, edgeWorld: edgeWorld, edgeLayer: edgeLayer, liveLayer: liveLayer,
-            zoomVal: zoomVal, propBody: propBody, propTitle: propTitle
+            zoomVal: zoomVal, propBody: propBody, propTitle: propTitle,
+            themeToggle: themeToggle, langToggle: langToggle
         };
+        refreshAutoLayoutBtn();
+        // The shell was just rebuilt, so the two shared controls need their
+        // icon / RU-ENG code / tooltip from the ONE app.js render pass.
+        if (window.renderThemeToggle) window.renderThemeToggle();
+        if (window.renderLangToggle) window.renderLangToggle();
 
         canvas.addEventListener('pointerdown', onPointerDown);
         canvas.addEventListener('pointermove', onPointerMove);
@@ -1650,6 +1870,7 @@
             }
             st.blockNodes.set(b.id, node);
         });
+        refreshAutoLayoutBtn();
     }
 
     function renderEdges() {
@@ -2106,6 +2327,10 @@
         if (!f) return null;
         const value = configValue(block, f.name);
         let control;
+        // Set for a text control that carries a registry `pattern`; the inline
+        // error element is created below and the input handler closes over it.
+        let patternInput = null;
+        let patternErr = null;
         if (Array.isArray(f.allowed_values) && f.allowed_values.length > 0) {
             const sel = el('select');
             f.allowed_values.forEach(function (v) {
@@ -2163,15 +2388,112 @@
             inp.spellcheck = false;
             inp.value = value === undefined || value === null ? '' : String(value);
             if (f.pattern) inp.setAttribute('pattern', f.pattern);
-            inp.oninput = function () { setConfigValue(block, f.name, inp.value); markDirty(); };
+            inp.oninput = function () {
+                setConfigValue(block, f.name, inp.value);
+                markDirty();
+                if (f.pattern) syncPatternField(inp, f, patternErr);
+            };
             control = inp;
+            patternInput = inp;
         }
-        const hint = f.description_key ? tr(f.description_key) : '';
-        const row = fieldRow(f.name, hint || undefined, control, !!f.required);
-        if (f.binding_allowed === false) {
-            row.appendChild(el('small', 'hint-text ins-ed-field-note', tr('editor.props.no_binding')));
+        // Owner UX-03.1 (2026-12-14): every REFERENCE explanation of ONE field
+        // lives in that field's SINGLE I-5A info hint — the ⓘ beside the label,
+        // the shared tooltip mechanism — combined into one text: the registry
+        // description, the name rule and the binding restriction. No standing
+        // reference text sits under the control any more, and the icon appears
+        // only when at least one part exists.
+        const hintParts = [];
+        if (f.description_key) {
+            const d = tr(f.description_key);
+            if (d && d !== f.description_key) hintParts.push(d);
+        }
+        if (f.pattern) hintParts.push(tr('editor.props.name_pattern_hint'));
+        if (f.binding_allowed === false) hintParts.push(tr('editor.props.no_binding'));
+        const row = fieldRow(f.name, hintParts.length > 0 ? hintParts.join(' ') : undefined,
+            control, !!f.required);
+        // Owner UX-03 (2026-12-14): a registry field that carries a `pattern`
+        // is validated locally against EXACTLY that pattern — the same rule the
+        // server enforces — so an invalid value is flagged before the save is
+        // ever sent instead of coming back as a technical server error. The
+        // editor invents no restriction of its own and the alphabet is unchanged.
+        // Only the SHORT localized message stays under the control; the detailed
+        // rules are the ⓘ hint above.
+        if (f.pattern && patternInput) {
+            patternErr = el('div', 'error-msg ins-ed-field-error');
+            patternErr.style.display = 'none';
+            row.appendChild(patternErr);
+            syncPatternField(patternInput, f, patternErr);
         }
         return row;
+    }
+
+    // Local mirror of a registry `pattern`.
+    function patternOk(pattern, value) {
+        return new RegExp(pattern).test(value);
+    }
+
+    // Owner UX-03.1: the local report of ONE offending field. A required field
+    // left empty is rejected with the required-field message (the server refuses
+    // it too); a typed value that breaks the registry pattern gets the short
+    // pattern message. The detailed rules are never repeated here — they live in
+    // the field's single ⓘ hint.
+    function patternErrorKey(f, value) {
+        if (f.required && value === '') return 'editor.err.name_required';
+        if (value !== '' && !patternOk(f.pattern, value)) return 'editor.err.name_pattern';
+        return null;
+    }
+
+    function syncPatternField(inp, f, errEl) {
+        const v = inp.value === undefined || inp.value === null ? '' : String(inp.value);
+        const key = patternErrorKey(f, v);
+        if (key) {
+            inp.classList.add('is-invalid');
+            inp.setAttribute('aria-invalid', 'true');
+            if (errEl) { errEl.textContent = tr(key); errEl.style.display = ''; }
+        } else {
+            inp.classList.remove('is-invalid');
+            inp.removeAttribute('aria-invalid');
+            if (errEl) { errEl.textContent = ''; errEl.style.display = 'none'; }
+        }
+        return key !== null;
+    }
+
+    // Every block config value the local check rejects. Drives the save guard:
+    // the Definition is never sent while one of them is wrong.
+    function invalidPatternFields() {
+        const bad = [];
+        if (!st) return bad;
+        st.blocks.forEach(function (b) {
+            const bt = registryFor(b.type);
+            if (!bt || !Array.isArray(bt.config_fields)) return;
+            bt.config_fields.forEach(function (f) {
+                if (!f.pattern) return;
+                const v = configValue(b, f.name);
+                const s = v === undefined || v === null ? '' : String(v);
+                const key = patternErrorKey(f, s);
+                if (key) bad.push({ blockId: b.id, field: f.name, key: key });
+            });
+        });
+        return bad;
+    }
+
+    // Owner UX-03.1: a blocked save points the user straight at the offending
+    // field — the block is selected, the properties panel is opened when it was
+    // collapsed, and the field takes focus. There is NO error toast: the inline
+    // message beside the field is the single report, and a second one would say
+    // the same thing twice.
+    function revealInvalidField(bad) {
+        st.sel = { kind: 'block', id: bad.blockId };
+        const aside = document.querySelector('.ins-ed-props');
+        const toggle = aside ? aside.querySelector('.panel-collapse-btn[data-panel="props"]') : null;
+        if (aside && toggle && aside.classList.contains('is-collapsed')) {
+            try { localStorage.setItem(PANEL_COLLAPSE_KEYS.props, '0'); } catch (e) { /* storage unavailable */ }
+            aside.classList.remove('is-collapsed');
+            applyPanelToggle('props', toggle, false);
+        }
+        renderAll();
+        const field = document.querySelector('.ins-ed-props-body input[aria-invalid="true"]');
+        if (field) field.focus();
     }
 
     function jsonText(v) {
