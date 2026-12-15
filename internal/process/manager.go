@@ -218,8 +218,22 @@ func (m *Manager) Start(ctx context.Context, spec CommandSpec) error {
 	return nil
 }
 
-// Stop requests a graceful shutdown and waits until the process exits
-// or the deadline passes (then force-kills).
+// forceKillConfirmTimeout bounds the exit confirmation AFTER a force-kill was
+// sent because the caller's context was done. It is deliberately independent of
+// that context (the caller is the one that went away) and bounded (Stop runs
+// under the instance's lifecycleMu and inside a shutdown budget). It is a
+// confirmation bound, not a grace period: the kill has already been sent, and if
+// the bound elapses without an exit confirmation Stop still returns the
+// caller's error — the exit is then confirmed asynchronously by wait(), the
+// single owner of cmd.Wait().
+const forceKillConfirmTimeout = 5 * time.Second
+
+// Stop requests a graceful shutdown and waits until the process exits or the
+// grace period expires (then force-kills). A done caller context does not
+// abandon the process: the same force-kill is sent, the exit is confirmed under
+// a bound independent of that context, and the caller still receives
+// ctx.Err(). A successfully sent signal is never treated as an exit
+// confirmation.
 func (m *Manager) Stop(ctx context.Context) error {
 	m.mu.Lock()
 	if m.cmd == nil {
@@ -259,7 +273,8 @@ func (m *Manager) Stop(ctx context.Context) error {
 		// Process exited gracefully. Return graceful error if present.
 		return gracefulErr
 	case <-time.After(5 * time.Second):
-		// 5-second hard timeout (independent of ctx) to ensure process is killed.
+		// Grace period elapsed: force-kill. The ctx.Done() branch below sends the
+		// same kill, so neither branch depends on the caller staying connected.
 		forceErr = control.ForceKill()
 		if forceErr != nil && forceErr != syscall.ESRCH {
 			m.publish(LogEvent{
@@ -281,6 +296,24 @@ func (m *Manager) Stop(ctx context.Context) error {
 			return ctx.Err()
 		}
 	case <-ctx.Done():
+		// The caller went away before the grace period confirmed an exit. That
+		// must not leave the process running: send the same force-kill the timer
+		// branch sends, then confirm the exit through done under a bound that does
+		// not depend on the cancelled context. Sending the kill is not an exit
+		// confirmation, and the caller still receives the cancellation it is
+		// entitled to — never a fabricated success.
+		forceErr = control.ForceKill()
+		if forceErr != nil && forceErr != syscall.ESRCH {
+			m.publish(LogEvent{
+				Time:    time.Now(),
+				Stream:  "system",
+				Message: fmt.Sprintf("force kill failed: %v", forceErr),
+			})
+		}
+		select {
+		case <-done:
+		case <-time.After(forceKillConfirmTimeout):
+		}
 		return ctx.Err()
 	}
 }

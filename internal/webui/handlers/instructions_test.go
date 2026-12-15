@@ -1232,3 +1232,220 @@ func TestInstructionsRunHistoryAndAudit(t *testing.T) {
 		t.Fatal("audit file carries run payloads")
 	}
 }
+
+// ── I-6 evidence legs (Stage 0 gap probe, G3/G4/G5) ────────────────────────
+//
+// These tests strengthen the proof of already-correct behaviour through the
+// REAL HTTP handler stack, the REAL CommandService and the REAL engine. None
+// of them is expected to fail and none changes production code.
+
+// literalOutputDefinition is the smallest Definition that runs: one output
+// block echoing a literal, with the matching output contract.
+func literalOutputDefinition(name, title, value string) map[string]any {
+	return map[string]any{
+		"name":  name,
+		"title": title,
+		"output": []map[string]any{
+			{"name": "label", "type": "string"},
+		},
+		"blocks": []map[string]any{
+			{"id": "out1", "type": domain.BlockTypeOutput, "config": map[string]any{
+				"fields": []map[string]any{{"name": "label", "source": value}},
+			}},
+		},
+		"edges":         []map[string]any{},
+		"agent_visible": false,
+	}
+}
+
+// TestInstructionsHiddenDefinitionStaysExecutable pins the other side of the
+// ratified contract (ADR 029 clarification E: agent_visible governs discovery
+// visibility ONLY, never the right to execute). A hidden Definition stays
+// fully executable through the administrative surface for an authorized
+// subject, while BOTH discovery legs keep answering it identically to a
+// missing one — the visibility contract is preserved, not weakened.
+func TestInstructionsHiddenDefinitionStaysExecutable(t *testing.T) {
+	e := newInstructionEnv(t)
+	sess, csrf := e.loggedIn(t, i3Addr)
+
+	// The fixture name deliberately contains NONE of the existence-semantics
+	// tokens scanned for below. The ratified contract echoes the CALLER'S OWN
+	// INPUT in the bounded 404 ("instruction not found: <name>"), so a name
+	// that itself contained "hidden" would trip the leak scan without the
+	// product disclosing anything — a fixture defect, never a weakened check.
+	instrID := i3CreateInstruction(t, e, sess, csrf,
+		literalOutputDefinition("i6-concealed", "I-6 concealed definition", "concealed-but-runnable"))
+
+	// Side 1 — hiddenness withholds nothing from an authorized subject.
+	runID := i3StartRun(t, e, sess, csrf, instrID, "")
+	run := waitForRunState(t, e, sess, csrf, runID, instructions.RunStateSucceeded)
+	result, _ := run["result"].(map[string]any)
+	if result == nil || result["label"] != "concealed-but-runnable" {
+		t.Fatalf("a hidden Definition must still execute and return its result: %v", run["result"])
+	}
+
+	// Side 2 — the discovery list never exposes it.
+	recList := e.do(t, http.MethodGet, "/api/v1/instructions/discovery", i3Addr, sess, "", "")
+	if recList.Code != http.StatusOK {
+		t.Fatalf("discovery list status = %d; body=%s", recList.Code, recList.Body.String())
+	}
+	if strings.Contains(recList.Body.String(), "i6-concealed") {
+		t.Fatal("the discovery list exposes a hidden instruction")
+	}
+
+	// Side 3 — hidden ≡ missing on the describe leg: the SAME bounded 404
+	// shape, with no existence semantics disclosed.
+	recHidden := e.do(t, http.MethodGet, "/api/v1/instructions/discovery/i6-concealed", i3Addr, sess, "", "")
+	recMissing := e.do(t, http.MethodGet, "/api/v1/instructions/discovery/no-such-name", i3Addr, sess, "", "")
+	if recHidden.Code != http.StatusNotFound || recMissing.Code != http.StatusNotFound {
+		t.Fatalf("hidden/missing statuses = %d/%d, want 404/404", recHidden.Code, recMissing.Code)
+	}
+	for _, rec := range []*httptest.ResponseRecorder{recHidden, recMissing} {
+		body := rec.Body.String()
+		if !strings.Contains(body, "instruction not found") {
+			t.Fatalf("404 body lacks the not-found token: %s", body)
+		}
+		for _, leak := range []string{"hidden", "forbidden", "permission", "not_allowed"} {
+			if strings.Contains(strings.ToLower(body), leak) {
+				t.Fatalf("404 body discloses existence semantics (%q): %s", leak, body)
+			}
+		}
+	}
+
+	// Side 4 — the administrative fetch still serves the hidden Definition in
+	// full: visibility is a discovery filter, never an access control.
+	recAdmin := e.do(t, http.MethodGet, "/api/v1/instructions/"+instrID, i3Addr, sess, "", "")
+	if recAdmin.Code != http.StatusOK {
+		t.Fatalf("administrative fetch of a hidden Definition = %d; body=%s", recAdmin.Code, recAdmin.Body.String())
+	}
+	var stored map[string]any
+	i3DecodeBody(t, recAdmin.Body.String(), &stored)
+	if stored["agent_visible"] != false {
+		t.Fatalf("agent_visible = %v, want false", stored["agent_visible"])
+	}
+}
+
+// TestInstructionsUpdateThenRunExecutesTheStoredRevision pins the G4 leg: the
+// Definition stored through PUT is what a later run executes. The run must
+// carry the UPDATED graph, the UPDATED revision, and an audit event naming the
+// revision that actually executed — proving the Definition is read from the
+// store at admission and that no stale copy is cached.
+func TestInstructionsUpdateThenRunExecutesTheStoredRevision(t *testing.T) {
+	e := newInstructionEnv(t)
+	sess, csrf := e.loggedIn(t, i3Addr)
+
+	instrID := i3CreateInstruction(t, e, sess, csrf,
+		literalOutputDefinition("i6-update-run", "I-6 rev1", "rev1-value"))
+
+	// PUT a semantic replacement: a different output value and title.
+	updated := literalOutputDefinition("i6-update-run", "I-6 rev2", "rev2-value")
+	rec := e.do(t, http.MethodPut, "/api/v1/instructions/"+instrID, i3Addr, sess, csrf, mustJSON(updated))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT status = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	var after map[string]any
+	i3DecodeBody(t, rec.Body.String(), &after)
+	if after["revision"] != float64(2) {
+		t.Fatalf("revision after PUT = %v, want 2", after["revision"])
+	}
+	if after["title"] != "I-6 rev2" {
+		t.Fatalf("title after PUT = %v, want I-6 rev2", after["title"])
+	}
+
+	// Run the STORED Definition and require the updated one to execute.
+	runID := i3StartRun(t, e, sess, csrf, instrID, "")
+	run := waitForRunState(t, e, sess, csrf, runID, instructions.RunStateSucceeded)
+
+	if run["revision"] != float64(2) {
+		t.Fatalf("run revision = %v, want the updated revision 2", run["revision"])
+	}
+	if run["instruction_id"] != instrID {
+		t.Fatalf("run instruction_id = %v, want %v", run["instruction_id"], instrID)
+	}
+	result, _ := run["result"].(map[string]any)
+	if result == nil {
+		t.Fatalf("the updated run carries no structured result: %v", run)
+	}
+	if result["label"] != "rev2-value" {
+		t.Fatalf("the run executed a STALE Definition: result.label = %v, want rev2-value", result["label"])
+	}
+
+	// The executed revision is the one the audit records.
+	runs := e.query(t, 100, 0, audit.EventInstructionRun)
+	if len(runs) != 1 {
+		t.Fatalf("instruction.run events = %d, want 1", len(runs))
+	}
+	if runs[0].Detail["revision"] != "2" {
+		t.Fatalf("instruction.run revision = %q, want 2", runs[0].Detail["revision"])
+	}
+	// The update itself is audited, and the title never reaches the audit file.
+	updates := e.query(t, 100, 0, audit.EventInstructionUpdate)
+	if len(updates) != 1 || updates[0].Detail["id"] != instrID {
+		t.Fatalf("instruction.update audit malformed: %+v", updates)
+	}
+}
+
+// TestInstructionsTargetMissingFullPath pins the G5 leg end to end through the
+// REAL CommandService: a COMMAND dispatch against a target that does not exist
+// yields the bounded target_missing token at every layer — the delegate
+// outcome, the engine's failed step, the failed run and the wire record — and
+// never a success claim.
+func TestInstructionsTargetMissingFullPath(t *testing.T) {
+	e := newInstructionEnv(t)
+	sess, csrf := e.loggedIn(t, i3Addr)
+
+	const gone = "m-i6-never-existed"
+	instrID := i3CreateInstruction(t, e, sess, csrf, map[string]any{
+		"name":  "i6-target-missing",
+		"title": "I-6 target missing",
+		"output": []map[string]any{
+			{"name": "label", "type": "string"},
+		},
+		"blocks": []map[string]any{
+			{"id": "cmd1", "type": domain.BlockTypeCommandDispatch, "config": map[string]any{
+				"command": "model.stop", "target_id": gone,
+			}},
+			{"id": "out1", "type": domain.BlockTypeOutput, "config": map[string]any{
+				"fields": []map[string]any{{"name": "label", "source": "should-never-run"}},
+			}},
+		},
+		"edges":         []map[string]any{{"from": "cmd1", "to": "out1"}},
+		"agent_visible": false,
+	})
+
+	runID := i3StartRun(t, e, sess, csrf, instrID, "")
+	run := waitForRunState(t, e, sess, csrf, runID, instructions.RunStateFailed)
+
+	// The run is failed with the bounded token, never a success.
+	if run["error"] != "target_missing" {
+		t.Fatalf("run error = %v, want the bounded target_missing token", run["error"])
+	}
+	if v, ok := run["result"]; ok && v != nil {
+		t.Fatalf("a failed run must carry no structured result: %v", v)
+	}
+
+	// The failed step carries the same bounded reason.
+	steps := stepsByBlock(run)
+	st, ok := steps["cmd1"]
+	if !ok {
+		t.Fatalf("run has no cmd1 step: %v", run["steps"])
+	}
+	if st["state"] != instructions.StepStateFailed {
+		t.Fatalf("cmd1 state = %v, want failed", st["state"])
+	}
+	if st["error"] != "target_missing" {
+		t.Fatalf("cmd1 error = %v, want target_missing", st["error"])
+	}
+	// The downstream block produced no success.
+	for id, s := range steps {
+		if s["state"] == instructions.StepStateSucceeded {
+			t.Fatalf("a target_missing run must not record a succeeded step (%s): %v", id, steps)
+		}
+	}
+	// The run settled and released its admission slot.
+	if active := e.do(t, http.MethodGet, "/api/v1/runs", i3Addr, sess, "", ""); active.Code != http.StatusOK {
+		t.Fatalf("GET /runs status = %d", active.Code)
+	} else if strings.Contains(active.Body.String(), runID) {
+		t.Fatalf("a settled run must not stay active: %s", active.Body.String())
+	}
+}

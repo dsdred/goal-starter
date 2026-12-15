@@ -959,3 +959,200 @@ func TestScenarioC_QueryConditionDispatch(t *testing.T) {
 		t.Fatalf("set_true and act must be recorded skipped, got %d skipped of %v", skipped, r2.Steps)
 	}
 }
+
+// ── I-6 evidence legs (Stage 0 gap probe, G2/G3/G5) ────────────────────────
+//
+// These three tests strengthen the proof of already-correct behaviour; they do
+// not change production code and none of them is expected to fail.
+
+// TestEngine_CancelRequiresInstructionsRun pins the cancel authorization leg
+// (ADR 029 D-13 and I-2 addendum item 6: instructions.run is required at run
+// admission AND at cancel). A denied cancel changes NOTHING: the run keeps
+// executing, its admission slot stays held, no cancellation is audited, and a
+// later legitimate cancel still works.
+func TestEngine_CancelRequiresInstructionsRun(t *testing.T) {
+	h := newHarness(t, 0)
+	gate := make(chan struct{})
+	h.cmds.gate = gate
+	h.cmds.savedResult = func(string) (CommandDispatchOutcome, error) {
+		return CommandDispatchOutcome{Accepted: true, Status: "accepted"}, nil
+	}
+	def := buildInstruction("i-cancel-auth", "cancel-auth",
+		[]domain.InstructionBlock{
+			block("cmd1", domain.BlockTypeCommandRunSaved, map[string]any{"command_id": "cmd-1"}),
+			block("out1", domain.BlockTypeOutput, map[string]any{"fields": []any{
+				map[string]any{"name": "x", "source": "1"},
+			}}),
+		},
+		[]domain.InstructionEdge{edge("cmd1", "out1")},
+	)
+	h.store.put(def)
+
+	hd := h.start(t, "i-cancel-auth", nil, runSubject())
+	// Deterministic barrier: the run is genuinely in flight inside the gated
+	// delegate before any denied cancel is attempted.
+	deadline := time.After(10 * time.Second)
+	for {
+		_, saved := h.cmds.counts()
+		if saved == 1 {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("the run never reached the lifecycle seam")
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+
+	// Both a nil subject and a subject that holds commands.execute but NOT
+	// instructions.run are refused with the same bounded token.
+	assertAPIError(t, h.engine.CancelRun(context.Background(), nil, hd.RunID),
+		apierrors.CodeForbidden, "permission_denied")
+	assertAPIError(t, h.engine.CancelRun(context.Background(), testSubject(PermCommandsExecute), hd.RunID),
+		apierrors.CodeForbidden, "permission_denied")
+
+	// The execution state is unchanged and the cancel was NOT performed.
+	h.mustState(t, hd.RunID, RunStateRunning)
+	if active := h.engine.ListActiveRuns(); len(active) != 1 {
+		t.Fatalf("active runs after denied cancels = %d, want 1", len(active))
+	}
+	// The admission slot is still held, proving the run was never settled.
+	_, inflightErr := h.engine.StartRun(context.Background(), runSubject(), "i-cancel-auth", nil)
+	assertAPIError(t, inflightErr, apierrors.CodeConflict, "run_in_flight")
+	// A denied cancel is not a cancellation, so it is never audited as one.
+	for _, ev := range h.audit.events() {
+		if ev == "instruction.run.cancel" {
+			t.Fatal("a denied cancel must not emit instruction.run.cancel")
+		}
+	}
+
+	// The denial did not corrupt the run: a legitimate cancel still works.
+	if err := h.engine.CancelRun(context.Background(), runSubject(), hd.RunID); err != nil {
+		t.Fatalf("CancelRun after denials: %v", err)
+	}
+	h.mustState(t, hd.RunID, RunStateCancelled)
+	close(gate)
+	waitForDone(t, h.engine, hd, 10*time.Second)
+	if _, ok := h.audit.last("instruction.run.cancel"); !ok {
+		t.Fatal("the legitimate cancel must be audited")
+	}
+}
+
+// putRunnableDefinition stores a minimal Definition that SUCCEEDS against an OK
+// resources report (input -> query.resources -> output), with the given
+// agent_visible value.
+func putRunnableDefinition(t *testing.T, h *harness, id, name string, visible bool) {
+	t.Helper()
+	h.res.report = resource.ResourceReport{
+		State: resource.StateOK,
+		System: &resource.SystemResources{
+			RAM: resource.SystemRAM{Total: resource.MeasuredReading(int64(8*1024*1024*1024), resource.UnitBytes, "sys")},
+		},
+	}
+	def := buildInstruction(id, name,
+		[]domain.InstructionBlock{
+			block("in1", domain.BlockTypeInput, nil),
+			block("q1", domain.BlockTypeQueryResources, nil),
+			block("out1", domain.BlockTypeOutput, map[string]any{"fields": []any{
+				map[string]any{"name": "state", "source": "{{blocks.q1.output.state}}"},
+			}}),
+		},
+		[]domain.InstructionEdge{edge("in1", "q1"), edge("q1", "out1")},
+	)
+	def.Outputs = []domain.InstructionOutputField{{Name: "state", Type: domain.InstructionInputTypeString}}
+	def.AgentVisible = visible
+	h.store.put(def)
+}
+
+// TestEngine_AgentVisibleIsNotAPermission proves BOTH sides of the ratified
+// contract (ADR 029 clarification E: agent_visible governs discovery visibility
+// ONLY, never the right to execute): a visible Definition grants no execution
+// right to a subject without instructions.run, and a hidden Definition
+// withholds no execution right from a subject that holds it.
+func TestEngine_AgentVisibleIsNotAPermission(t *testing.T) {
+	// Side 1 — visibility grants nothing.
+	h := newHarness(t, 0)
+	putRunnableDefinition(t, h, "i-vis", "vis-def", true)
+	_, visErr := h.engine.StartRun(context.Background(), testSubject(PermCommandsExecute), "i-vis", nil)
+	assertAPIError(t, visErr, apierrors.CodeForbidden, "permission_denied")
+	_, nilErr := h.engine.StartRun(context.Background(), nil, "i-vis", nil)
+	assertAPIError(t, nilErr, apierrors.CodeForbidden, "permission_denied")
+	if active := h.engine.ListActiveRuns(); len(active) != 0 {
+		t.Fatalf("a visible Definition must not admit a run for an unauthorized subject, active = %d", len(active))
+	}
+	for _, ev := range h.audit.events() {
+		if ev == "instruction.run" {
+			t.Fatal("a denied admission must not emit instruction.run")
+		}
+	}
+
+	// Side 2 — hiddenness withholds nothing from an authorized subject. The
+	// engine never reads AgentVisible, so the hidden Definition runs exactly
+	// like a visible one.
+	h2 := newHarness(t, 0)
+	putRunnableDefinition(t, h2, "i-hid", "hid-def", false)
+	hd := h2.start(t, "i-hid", nil, runSubject())
+	waitForDone(t, h2.engine, hd, 10*time.Second)
+	r := h2.mustState(t, hd.RunID, RunStateSucceeded)
+	if r.InstructionID != "i-hid" {
+		t.Fatalf("a hidden Definition must still execute for an authorized subject: %v", r)
+	}
+	if r.Result["state"] != "ok" {
+		t.Fatalf("hidden Definition result = %v", r.Result)
+	}
+}
+
+// TestEngine_TargetMissingIsBoundedAndNeverSuccess pins the engine leg of the
+// bounded target_missing path: a COMMAND delegation whose target no longer
+// exists fails the step AND the run with the bounded token, the downstream
+// block produces nothing, and the run never carries a success claim.
+func TestEngine_TargetMissingIsBoundedAndNeverSuccess(t *testing.T) {
+	const gone = "m-gone"
+	h := newHarness(t, 0)
+	h.cmds.dispatchResult = func(req CommandDispatchRequest) (CommandDispatchOutcome, error) {
+		return CommandDispatchOutcome{
+			Command:   req.Token,
+			TargetID:  req.TargetID,
+			Accepted:  false,
+			ErrReason: "target_missing",
+		}, nil
+	}
+	def := buildInstruction("i-target-missing", "target-missing",
+		[]domain.InstructionBlock{
+			block("cmd1", domain.BlockTypeCommandDispatch, map[string]any{
+				"command":   "model.stop",
+				"target_id": gone,
+			}),
+			block("out1", domain.BlockTypeOutput, map[string]any{"fields": []any{
+				map[string]any{"name": "x", "source": "1"},
+			}}),
+		},
+		[]domain.InstructionEdge{edge("cmd1", "out1")},
+	)
+	def.Outputs = []domain.InstructionOutputField{{Name: "x", Type: domain.InstructionInputTypeString}}
+	h.store.put(def)
+
+	hd := h.start(t, "i-target-missing", nil, runSubject())
+	waitForDone(t, h.engine, hd, 10*time.Second)
+
+	r := h.mustState(t, hd.RunID, RunStateFailed)
+	if r.Error != "target_missing" {
+		t.Fatalf("run error = %q, want the bounded target_missing token", r.Error)
+	}
+	if len(r.Steps) != 1 {
+		t.Fatalf("steps = %v, want exactly the one failed delegation", r.Steps)
+	}
+	step := r.Steps[0]
+	if step.BlockID != "cmd1" || step.State != StepStateFailed || step.Error != "target_missing" {
+		t.Fatalf("step = %+v, want cmd1/failed/target_missing", step)
+	}
+	// No false success anywhere: no step succeeded and no result is carried.
+	for _, s := range r.Steps {
+		if s.State == StepStateSucceeded {
+			t.Fatalf("a target_missing run must not record a succeeded step: %v", r.Steps)
+		}
+	}
+	if len(r.Result) != 0 {
+		t.Fatalf("a failed run must carry no structured result: %v", r.Result)
+	}
+}

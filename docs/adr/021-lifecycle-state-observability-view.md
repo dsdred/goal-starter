@@ -630,3 +630,55 @@ This register records the Owner closure of the Gate 24ah AH-4 capability prerequ
 | Gate 24af findings RV-1 … RV-14 and this revision's disposition of each | §Gate 24ag review-correction register |
 | Gate 24ah findings AH-1 … AH-4 and revision 3's disposition of each | §Gate 24ai polish register |
 | AH-4 Owner closure (2026-10-21) and its measured scope | §AH-4 closure register; [measurement record](../acceptance/ADR021-AH4-WINDOWS-DWELL-MEASUREMENT.md) |
+
+## Stop under a cancelled caller context — clarification (2026-12-15, PROCESS-STOP-CANCEL-01)
+
+**Status: unchanged — Accepted.** This layer adds no decision, revises no clause and opens
+no architectural review. It records the **actual** behaviour of `Manager.Stop` under a
+caller-context cancellation, after the Owner classified PROCESS-STOP-CANCEL-01 as a
+confirmed product defect (class A — the process stays alive but remains controllable;
+priority P2; target v2.4.0) and required the fix before the Release Gate. The «independent
+of ctx» force-kill guarantee that started the investigation existed only as an **inaccurate
+code comment** in `internal/process/manager.go`, not as ratified text in this ADR or in
+ADR 016; the comment is corrected in the source.
+
+- **A cancelled caller context does not relinquish lifecycle ownership of the stop.**
+  Before the fix the `case <-ctx.Done()` arm returned `ctx.Err()` without force-killing and
+  preempted the 5 s timer arm, so a process that ignored the graceful signal kept executing
+  while the instance stayed in `stopping`. The arm now sends the **same bounded
+  `ForceKill`** the timer arm sends.
+- **The exit is confirmed through `done` under a bound independent of the cancelled
+  context.** `forceKillConfirmTimeout` (5 s) bounds the confirmation wait on the `done`
+  channel, whose single owner is `wait()` — the only owner of `cmd.Wait()`. It is a
+  confirmation bound, not a grace period: the kill has already been sent.
+- **`ctx.Err()` is preserved for the cancelled caller.** `Stop` still returns the caller's
+  cancellation error. No success is fabricated, and a successfully sent signal is never
+  treated as an exit confirmation.
+- **There is no false termination guarantee.** If the bound elapses without an exit
+  confirmation, `Stop` returns the caller's error and the exit is confirmed asynchronously
+  by `wait()`; the durable record keeps a non-empty exit class and stays actionable instead
+  of claiming a kill that was not observed.
+- **Anchors in the fixed bytes (613 lines):** `forceKillConfirmTimeout` :221-229,
+  `Manager.Stop` :237, `control.GracefulStop()` :251, the stop gate :265-266, the 5 s timer
+  arm :275, the cancelled-context arm :298-:317, `wait()` :406, `close(m.done)` :466. The
+  historical `manager.go:` citations in this ADR (`:214-267`, `:216-219`, `:227`, `:234`,
+  `:237`, `:242-244`, `:251-253`, `:257-263`) refer to the **pre-fix bytes at HEAD
+  `0f10efed0ea53e2e5e3912f1e65b850fcf14a558`** (580 lines) and are **preserved unchanged**;
+  this layer neither renumbers nor rewrites them. Other historical citations in this ADR
+  (for example the `docs/API.md` line numbers in §Compatibility) refer to the documentation
+  state of their time and are likewise preserved.
+- **OS-5 stays unresolved.** The fix adds no stop-once guard, so a second `Stop` after a
+  cancelled one can still re-enter `Manager.Stop`; OS-5's site list remains a forensic
+  question, explicitly not a confirmed defect. **AC-6** (repeated `Stop` stays safe and
+  never creates a second owner of the same run) is now also covered on the cancelled path
+  by `TestStopRepeatedStopAndKillAfterCancelledStop`.
+- **Evidence.** Production diff: `internal/process/manager.go` **+36/−3**, sha256
+  `85667204509328ae2fce270869b43a60c60dffe86c90373b4b029fb02e9f143a`. Tests:
+  `internal/process/stop_cancel_test.go` (P3–P7, `3be7097e1a8c117d…`) and
+  `internal/instructions/cancel_no_rollback_test.go` (P8, `9e33d8433f83585f…`). RED was
+  proven on the pre-fix bytes and GREEN on the fixed bytes with **identical** test bytes;
+  the measured effect is that the P4 `cancel-first` leg fell from 8.08 s to 0.08 s. The
+  Windows race leg could not run locally (no `gcc` in `PATH`) and is recorded as **NOT
+  RUN**; the race evidence for the affected packages comes from the WSL run, and the
+  exact-SHA CI run after publication remains authoritative. The full chain is recorded in
+  [I6-LEG3-OWNER-ACCEPTANCE.md](../acceptance/I6-LEG3-OWNER-ACCEPTANCE.md).

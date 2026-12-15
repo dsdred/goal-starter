@@ -1979,6 +1979,122 @@ async function main() {
       mlTable.overflow <= 1 && mlCompact.overflow <= 1,
       JSON.stringify({ minLines, mlTable, mlCompact }));
 
+    // ═══ F.13/F.14. INST-RUN-HISTORY-MODAL-01: selecting a history row must
+    // close the history modal and make the result modal the ACTUALLY VISIBLE
+    // layer. RED on the original bytes: both modals coexist (display:flex) and
+    // the runs modal paints OVER the result (equal z-index 1000, later in DOM),
+    // so the result needs a manual close of the history first. The visibility
+    // check is REAL occlusion hit-testing via elementFromPoint - never a display
+    // flag or a non-zero rect alone. RU/EN x Light/Dark per the fix brief.
+    const modalTargetRun = (await recentRuns()).find((r) => r.state !== 'running');
+    if (!modalTargetRun) {
+      suite.notObserved('F.13 history-row result visibility (INST-RUN-HISTORY-MODAL-01)',
+        'no completed run in the bounded history to select - NOT OBSERVED');
+    } else {
+      const targetRunId = modalTargetRun.run_id;
+      // Real-visibility probe: the result body must be the top layer at three
+      // interior points; topId names what actually covers it on failure.
+      const resultVisProbe = () => page.evaluate(() => {
+        const runs = document.getElementById('instruction-runs-modal');
+        const res = document.getElementById('instruction-result-modal');
+        const body = document.getElementById('instruction-result-body');
+        const r = body ? body.getBoundingClientRect() : null;
+        let hits = 0, probes = 0, topId = null;
+        if (r && r.width > 0 && r.height > 0) {
+          const pts = [
+            [r.left + r.width / 2, r.top + r.height / 2],
+            [r.left + r.width / 2, r.top + Math.min(24, r.height / 2)],
+            [r.left + Math.min(24, r.width / 2), r.top + r.height / 2],
+          ];
+          for (let i = 0; i < pts.length; i++) {
+            probes++;
+            const el = document.elementFromPoint(pts[i][0], pts[i][1]);
+            const overlay = el && el.closest ? el.closest('.modal-overlay') : null;
+            if (probes === 1) topId = overlay ? overlay.id : (el ? (el.id || el.tagName) : null);
+            if (el && res.contains(el)) hits++;
+          }
+        }
+        const runIdEl = body ? body.querySelector('.ins-run-id') : null;
+        return {
+          runsFlex: runs.style.display === 'flex',
+          resFlex: res.style.display === 'flex',
+          rectW: r ? Math.round(r.width) : 0,
+          rectH: r ? Math.round(r.height) : 0,
+          hits: hits, probes: probes, topId: topId,
+          paintedRunId: runIdEl ? runIdEl.textContent.trim() : null,
+        };
+      });
+      const openHistoryAndSelect = async () => {
+        await page.evaluate(() => window.openRunsModal());
+        await page.waitForFunction((rid) => {
+          const m = document.getElementById('instruction-runs-modal');
+          const row = m && m.querySelector('.ins-run-row[onclick*="' + rid + '"]');
+          return !!(m && m.style.display === 'flex' && row && row.getClientRects().length > 0);
+        }, targetRunId, { timeout: 8000, polling: 150 });
+        await page.locator('#instruction-runs-body .ins-run-row[onclick*="' + targetRunId + '"]').click();
+        await page.waitForFunction((rid) => {
+          const el = document.querySelector('#instruction-result-body .ins-run-id');
+          return !!(el && el.textContent.trim() === rid);
+        }, targetRunId, { timeout: 8000, polling: 150 });
+      };
+      const closeEverything = async () => {
+        await page.evaluate(() => {
+          window.closeInstructionResult();
+          window.closeModal('instruction-runs-modal');
+        });
+        await page.waitForTimeout(250);
+      };
+      const visOk = (v) => !v.runsFlex && v.resFlex && v.probes === 3 &&
+        v.hits === 3 && v.rectW > 0 && v.rectH > 0 && v.paintedRunId === targetRunId;
+
+      const combos = [['en', 'dark'], ['en', 'light'], ['ru', 'dark'], ['ru', 'light']];
+      for (const combo of combos) {
+        await page.evaluate(async ([l, t]) => {
+          window.setLanguage(l);
+          window.setTheme(t);
+        }, combo);
+        await openHistoryAndSelect();
+        const vis = await resultVisProbe();
+        suite.log('F.13 History row closes the history modal and the result is the actually visible layer (' + combo[0] + '/' + combo[1] + ') [INST-RUN-HISTORY-MODAL-01]',
+          visOk(vis), JSON.stringify({ targetRunId: targetRunId, combo: combo.join('/'), vis: vis }));
+        await closeEverything();
+      }
+      await page.evaluate(async () => { window.setLanguage('en'); window.setTheme('dark'); });
+
+      // F.14: the full user journey - select (history closes, result visible),
+      // REOPEN the history over the open result, close the history for real via
+      // its own Close button (the result stays visible underneath), then close
+      // the result for real.
+      await openHistoryAndSelect();
+      const afterSelect = await resultVisProbe();
+      await page.evaluate(() => window.openRunsModal());
+      await page.waitForFunction(() => {
+        const m = document.getElementById('instruction-runs-modal');
+        return !!(m && m.style.display === 'flex' && m.querySelectorAll('.ins-run-row').length > 0);
+      }, null, { timeout: 8000, polling: 150 });
+      const reopened = await page.evaluate(() => ({
+        runsFlex: document.getElementById('instruction-runs-modal').style.display === 'flex',
+        resFlex: document.getElementById('instruction-result-modal').style.display === 'flex',
+      }));
+      await page.locator('#instruction-runs-modal .modal-actions button[data-i18n="instructions.runs.close"]').click();
+      await page.waitForFunction(() => document.getElementById('instruction-runs-modal').style.display !== 'flex',
+        null, { timeout: 8000, polling: 100 });
+      const afterHistoryClose = await resultVisProbe();
+      await clickResultAction('Close');
+      await awaitResultClosed();
+      const afterResultClose = await page.evaluate(() => ({
+        runsFlex: document.getElementById('instruction-runs-modal').style.display === 'flex',
+        resFlex: document.getElementById('instruction-result-modal').style.display === 'flex',
+      }));
+      const journeyOk = visOk(afterSelect) && reopened.runsFlex && reopened.resFlex &&
+        !afterHistoryClose.runsFlex && afterHistoryClose.resFlex &&
+        afterHistoryClose.hits === 3 && afterHistoryClose.paintedRunId === targetRunId &&
+        !afterResultClose.runsFlex && !afterResultClose.resFlex;
+      suite.log('F.14 History journey: select closes history and shows the result; reopening history works; closing the history reveals the still-visible result; closing the result works [INST-RUN-HISTORY-MODAL-01]',
+        journeyOk, JSON.stringify({ targetRunId: targetRunId, afterSelect: afterSelect, reopened: reopened, afterHistoryClose: afterHistoryClose, afterResultClose: afterResultClose }));
+      await closeEverything();
+    }
+
     // ═══ G. Regression ═══
     const missing = await page.evaluate(() => Object.keys(window.i18nMissing || {}));
     suite.log('G.1 Session i18nMissing set is empty (EN + RU)', missing.length === 0, `missing=${JSON.stringify(missing)}`);

@@ -5199,6 +5199,7 @@ function insMetaRow(label, valueHtml) {
 }
 
 function openInstructionResult(runId) {
+    closeModal('instruction-runs-modal');
     instructionResultRunId = runId;
     instructionResultData = null;
     const body = document.getElementById('instruction-result-body');
