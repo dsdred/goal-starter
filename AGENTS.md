@@ -69,6 +69,26 @@ The repository is the project's long-term memory. Chat is workspace, not memory.
 - Implemented behavior must be reflected in the relevant documentation.
 - When repository and chat disagree, the repository wins.
 
+## Project Handover Protocol
+
+Mandatory context-preservation protocol (PROJECT-HANDOVER-01, Owner-approved 2026-12-17): it guarantees that switching between agents, models, IDEs and sessions loses no context.
+
+Before starting any work every agent must:
+
+1. read `AGENTS.md`;
+2. read [docs/agent/HANDOVER.md](docs/agent/HANDOVER.md);
+3. study the relevant `ROADMAP.md` / `BACKLOG.md` entries and ADRs;
+4. reconcile the recorded state against the FACTUAL `git status`, `HEAD`, index and worktree — recorded state is a claim, git is the evidence;
+5. determine the current permitted action from the reconciliation and the authorization record.
+
+`docs/agent/HANDOVER.md` is a compact CURRENT snapshot, not an endless journal. It carries exactly these sections: TASK (identifier, goal, specification, scope); OWNER DECISIONS (accepted decisions, permissions, restrictions); BASELINE (HEAD, branch, remote, divergence); CURRENT STATE (completed work and changed files); VERIFICATION (actual test results, hashes of the verified bytes, evidence paths); ACCEPTANCE (manual-acceptance results, stands, ports, known limitations); BLOCKERS (open questions and STOP reasons); NEXT ACTION (the concrete next permitted step); AUTHORIZATION (the commit / push / tag / release permission states, recorded separately). Long-term product decisions live in the ADRs, `ROADMAP.md` and `BACKLOG.md` and are never duplicated in the handover. The file must never contain secrets, credentials, bulky logs, temporary binaries or personal data.
+
+Update `docs/agent/HANDOVER.md` — without waiting for the whole task to finish — after: an Owner decision; a scope change; a completed implementation stage; verification results; before every STOP; before handing work to another agent; before ending a session.
+
+Recorded authorizations never extend the scope. A new agent may continue already-authorized work only after the factual reconciliation above; technical acceptance is never a commit or push permission.
+
+Read-only and freeze gates are honoured: when changing tracked files is forbidden, keep the operative handover in a separate local artifact inside the project that does not change the frozen manifest, and transfer the necessary facts into `docs/agent/HANDOVER.md` at a permitted stage. The Commit / Publication / Tag-Release / MMRR gates of this file keep their separate meaning.
+
 ## UI consistency standard
 
 New sections inherit the existing GoAl UI components and layout patterns; the references are «Сервисы» (Services), «Рантаймы» (Runtimes) and «Пайплайны» (Pipelines). Shared rules: status badge left; name after the status; supplementary information below; actions right; the create button is «Добавить» / «Add»; unified section headers; unified button sizes, fonts, paddings and radii; one scrollbar style; one modal style; one tooltip system; consistent adaptive (table/compact) behaviour; RU/EN and the existing themes; existing CSS components are reused, never re-implemented per section. Section header contract (Owner ratified 2026-12-09): all same-kind section headings share ONE reusable heading component/class (never a per-section implementation). A section heading is ONE compact row — name → info icon (when present) → counter (when present) — built as a single flex group: unified 6 px visual gap, unified vertical alignment (align-items: center), one unified heading-row height, and one unified compact gap to its content following a single reference (the Resources GPU section). No stray child margins, spacer elements, space-between stretching, negative margins or absolute positioning; absent optional elements leave no empty gap; long titles wrap inside the heading container and never overflow it. Interactive header elements keep their accessible activation area, keyboard focus and shared tooltip behaviour. The header icon button is compact (18 px) and never the 44 px list-row action size. Do not create a separate design for each section. Specialized interfaces — including the future visual editor — may own subject-specific components, but they inherit the common application design. No separate ADR or design system is created for this rule.

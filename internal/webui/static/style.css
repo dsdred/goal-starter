@@ -1670,7 +1670,12 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--bg-inp
 .ins-ed-auto-layout:disabled:hover { background: transparent; }
 .ins-ed-zoom-val { background: none; border: none; color: var(--text-secondary); font-size: 0.75rem; cursor: pointer; min-width: 40px; padding: 3px 4px; border-radius: 5px; }
 .ins-ed-zoom-val:hover { color: var(--text-primary); background: var(--bg-input); }
-.ins-ed-reset { padding: 3px 8px; font-size: 0.75rem; }
+/* UX-02 (Owner 2026-12-17): the reset control is a struck-through-magnifier
+   icon button on the shared .icon-btn contract, sized like the zoom buttons
+   beside it (26 px, 15 px glyph) — no margin-left, it stays part of the zoom
+   group. */
+.ins-ed-reset { width: 26px; height: 26px; border-radius: 5px; }
+.ins-ed-reset svg { width: 15px; height: 15px; }
 .ins-ed-props { width: 280px; flex-shrink: 0; border-left: 1px solid var(--border); background: var(--bg-secondary); display: flex; flex-direction: column; min-height: 0; }
 .ins-ed-props-body { overflow-y: auto; flex: 1; padding: 0 12px 12px; }
 .ins-ed-props-empty p { margin-bottom: 6px; }

@@ -42,9 +42,10 @@ module.exports = { BASE };
 // the block header (reserved space, opacity-only appearance, hover/selection
 // visibility, no overlap with the name/ports/id, the existing delete contract,
 // keyboard + properties-panel deletes intact). SECTION Q.2/Q.4 pin the
-// round-2 FIX-10 top bar: gear+title left, state+«Отмена»+«Сохранить» right
-// (no Back), the standard .btn contract, and «Отмена» routed through the
-// existing requestClose dirty guard (three outcomes, stay keeps everything).
+// round-2 FIX-10 top bar: gear+title left, state+«Выйти»+«Сохранить» right
+// (no Back), the standard .btn contract, and «Выйти» (UX-01, Owner 2026-12-17;
+// formerly «Отмена») routed through the existing requestClose dirty guard
+// (three outcomes, stay keeps everything).
 // SECTION T pins the round-3 contracts (Owner 2026-12-10): FIX-11 the
 // delete X anchored to the block's top-right corner without overlapping the
 // ports or their labels; FIX-12 the per-block info trigger carrying the
@@ -107,7 +108,9 @@ async function main() {
 
   const browser = await H.launchBrowser();
   const ctx = await browser.newContext({ viewport: { width: 1600, height: 900 } });
-  const page = await ctx.newPage();
+  // `let`, not `const`: the KK.5…KK.7 legs rebind it to a fresh page each, so no
+  // route, listener or in-flight request can leak from one leg into the next.
+  let page = await ctx.newPage();
   const suite = H.newSuite('INSTRUCTION EDITOR (ADR 029 I-5A)');
   suite.watchPage(page);
 
@@ -800,10 +803,10 @@ async function main() {
       catalog: document.querySelector('.ins-ed-panel-title').textContent,
       edgePort: (document.querySelector('.ins-ed-edge-port') || {}).textContent || '',
     }));
-    suite.log('G.1 The open editor re-localizes RU<->EN in place (selection and state survive)',
-      enLabels.cancel === 'Cancel' && enLabels.save === 'Save' && enLabels.catalog === 'Blocks' &&
+    suite.log('G.1 The open editor re-localizes RU<->EN in place (selection and state survive; the exit button is «Выйти» / "Exit")',
+      enLabels.cancel === 'Exit' && enLabels.save === 'Save' && enLabels.catalog === 'Blocks' &&
       enLabels.edgePort === 'True' &&
-      ruLabels.cancel === 'Отмена' && ruLabels.save === 'Сохранить' && ruLabels.catalog === 'Блоки' &&
+      ruLabels.cancel === 'Выйти' && ruLabels.save === 'Сохранить' && ruLabels.catalog === 'Блоки' &&
       ruLabels.edgePort === 'Да',
       JSON.stringify({ enLabels, ruLabels }));
 
@@ -1004,16 +1007,24 @@ async function main() {
       const btn = document.querySelector('.ins-ed-zoom-btn');
       const r = btn.getBoundingClientRect();
       const reset = document.querySelector('.ins-ed-reset');
+      const rr = reset ? reset.getBoundingClientRect() : null;
       const bar = document.querySelector('.ins-ed-zoom').getBoundingClientRect();
       return {
         btnW: Math.round(r.width), btnH: Math.round(r.height),
         isIconBtn: btn.classList.contains('icon-btn'),
-        resetIsBtn: !!(reset && reset.classList.contains('btn') && reset.classList.contains('btn-ghost')),
+        // UX-02 (Owner 2026-12-17): the reset control is a struck-through-magnifier
+        // ICON button on the shared .icon-btn contract, sized like the zoom buttons
+        // (26 px) — no longer a .btn/.btn-ghost text button.
+        resetIsIconBtn: !!(reset && reset.classList.contains('icon-btn') && !reset.classList.contains('btn')),
+        resetW: rr ? Math.round(rr.width) : 0, resetH: rr ? Math.round(rr.height) : 0,
+        resetHasSvg: !!(reset && reset.querySelector('svg')),
         barH: Math.round(bar.height),
       };
     });
-    suite.log('V.6 The zoom bar is compact (26px shared icon buttons, shared btn styles, a tight bar)',
-      vZoom.btnW === 26 && vZoom.btnH === 26 && vZoom.isIconBtn && vZoom.resetIsBtn && vZoom.barH <= 40,
+    suite.log('V.6 The zoom bar is compact (26px shared icon buttons incl. the reset-zoom icon, a tight bar)',
+      vZoom.btnW === 26 && vZoom.btnH === 26 && vZoom.isIconBtn &&
+      vZoom.resetIsIconBtn && vZoom.resetW === 26 && vZoom.resetH === 26 && vZoom.resetHasSvg &&
+      vZoom.barH <= 40,
       JSON.stringify(vZoom));
 
     // V.7 Top-bar hierarchy: the title is the primary text, the machine name
@@ -1412,8 +1423,8 @@ async function main() {
     // Q.2 FIX-07/03 + FIX-10 (Owner 2026-12-10): the top bar follows the
     // ratified layout — LEFT: brand gear (the existing asset, never a redrawn
     // logo or the settings glyph) + title with the shared title/metadata left
-    // edge; RIGHT: save state + «Отмена» (standard secondary) immediately left
-    // of «Сохранить» (standard primary); the Back button is GONE. Standard
+    // edge; RIGHT: save state + «Выйти» (UX-01; standard secondary) immediately
+    // left of «Сохранить» (standard primary); the Back button is GONE. Standard
     // .btn sizes (no btn-sm, one height), compact bar, zero overflow.
     const qTop = await page.evaluate(() => {
       const cancel = document.querySelector('.ins-ed-cancel');
@@ -1447,11 +1458,11 @@ async function main() {
         overflow: top.scrollWidth - top.clientWidth,
       };
     });
-    suite.log('Q.2 The top bar follows the FIX-10 layout: gear+title left, state+«Отмена»+«Сохранить» right (standard .btn contract, no Back), compact height',
+    suite.log('Q.2 The top bar follows the FIX-10 layout: gear+title left, state+«Выйти»+«Сохранить» right (standard .btn contract, no Back), compact height',
       qTop.backGone &&
       /btn btn-ghost/.test(qTop.cancelCls) && !/btn-sm/.test(qTop.cancelCls) &&
       /btn btn-primary/.test(qTop.saveCls) && !/btn-sm/.test(qTop.saveCls) &&
-      qTop.cancelText === 'Отмена' &&
+      qTop.cancelText === 'Выйти' &&
       Math.abs(qTop.cancelH - qTop.saveH) <= 2 && (qTop.refH === null || qTop.refH === 0 || Math.abs(qTop.cancelH - qTop.refH) <= 2) &&
       qTop.cancelLeftOfSave && qTop.cancelInRightZone &&
       qTop.gearIsFirstChild &&
@@ -1459,7 +1470,7 @@ async function main() {
       qTop.titleLeft === qTop.nameLeft && qTop.topH <= 60 && qTop.overflow <= 0,
       JSON.stringify(qTop));
 
-    // Q.4 FIX-10: «Отмена» routes through the EXISTING requestClose/dirty
+    // Q.4 FIX-10: «Выйти» (UX-01) routes through the EXISTING requestClose/dirty
     // guard — with unsaved changes the three-outcome modal appears and
     // «Остаться в редакторе» keeps everything intact (no loss). The session
     // is made dirty through the REAL product path: a mouse drag of a block.
@@ -1482,7 +1493,7 @@ async function main() {
       dirty: document.querySelector('.ins-ed-state').classList.contains('is-dirty'),
       modal: document.getElementById('ins-editor-discard-modal').style.display,
     }));
-    suite.log('Q.4 «Отмена» runs the existing dirty guard: the three-outcome modal appears and «Остаться в редакторе» keeps the editor and the unsaved state',
+    suite.log('Q.4 «Выйти» runs the existing dirty guard: the three-outcome modal appears and «Остаться» keeps the editor and the unsaved state',
       q4dirty && !!q4guard && q4acts.length === 3 &&
       ['save', 'keep', 'discard'].every((a) => q4acts.includes(a)) &&
       q4after.open && q4after.dirty && q4after.modal === 'none',
@@ -5160,29 +5171,51 @@ async function main() {
     suite.log('HH.4 I-5B the arrangement persists through save + reopen with the semantic revision untouched (layout-only contract)',
       hh4ok, JSON.stringify({ revBefore: hhRevBefore4, revAfter: hhStored4.revision, hhStoredKeys, hhSame4 }));
 
-    // HH.5 «Выйти без сохранения» reverts an unsaved auto-layout: the stored
-    // arrangement survives, the reopened editor shows the pre-click positions.
-    // A draft comment makes the state dirty so the close hits the discard
-    // dialog (the graph itself is already layered, so the click alone cannot
-    // move it — the point is the revert path, not a visual delta).
-    const hhPosBefore5 = await hhReadPos();
-    await page.locator('.ins-ed-block[data-block-id="hout"]').click();
-    await sleep(200);
-    await page.locator('.ins-ed-comment').fill('hh discard probe');
-    await sleep(200);
+    // HH.5 AUTO-LAYOUT-DISCARD-01 Test A (Owner 2026-12-17) — supersedes the
+    // VACUOUS original (its graph was already layered, so the click could not
+    // move any block and «reverted» proved nothing). Now: the initial
+    // coordinates are genuinely UNORDERED (scrambled through the acceptance
+    // seam, which does not mark dirty), the auto-layout click ACTUALLY moves
+    // every block (a non-zero per-block delta is asserted), and «Выйти без
+    // сохранения» reverts the whole arrangement — verified through the SERVER
+    // state (GET), never only the reopened DOM. The click itself marks the
+    // state dirty (autoLayout → markDirty), so the close hits the discard
+    // dialog without a comment fill. The editor is left OPEN on the reverted
+    // (scrambled) arrangement for HH.6, exactly as the original leg did.
+    const hhScram5 = { hin: { x: 620, y: 300 }, hcond: { x: 140, y: 120 }, hset: { x: 460, y: 480 }, hout: { x: 860, y: 160 } };
+    for (const id5 of Object.keys(hhScram5)) {
+      await page.evaluate((a) => window.__insEditorSetPos(a.id, a.x, a.y), { id: id5, x: hhScram5[id5].x, y: hhScram5[id5].y });
+    }
+    await sleep(300);
+    const hhPos5a = await hhReadPos();
+    const hhVp5 = ((await getInstruction(hhSeed.id)).layout || {}).viewport || null;
     await hhClickLayout();
     await sleep(400);
+    const hhPos5b = await hhReadPos();
     const hhDirty5 = await page.evaluate(() => document.querySelector('.ins-ed-state').classList.contains('is-dirty'));
     await closeEditorQuiet();
+    // The discard layout PUT is sent before closeEditor() hides the host, so a
+    // hidden host proves the write the next GET must observe has completed.
+    await waitFor(async () => page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none'), 8000);
+    const hhSrv5 = await getInstruction(hhSeed.id);
+    const hhSrvPos5 = {};
+    hhIds.forEach((id) => { const b = (hhSrv5.layout.blocks || {})[id] || {}; hhSrvPos5[id] = { x: b.x, y: b.y }; });
     await openRowEditor('hh_autolayout');
     await sleep(400);
-    const hhPosAfter5 = await hhReadPos();
-    const hhReverted5 = hhIds.every((id) =>
-      hhPosAfter5[id] && Math.abs(hhPosAfter5[id].x - hhPosBefore5[id].x) < 0.01 &&
-      Math.abs(hhPosAfter5[id].y - hhPosBefore5[id].y) < 0.01);
-    const hh5ok = hhDirty5 === true && hhReverted5 === true;
-    suite.log('HH.5 I-5B an unsaved auto-layout draft is reverted by «Выйти без сохранения» (the stored arrangement survives)',
-      hh5ok, JSON.stringify({ hhDirty5, hhReverted5 }));
+    const hhPos5c = await hhReadPos();
+    const hh5eq = (a, b) => hhIds.every((id) => a[id] && Math.abs(a[id].x - b[id].x) < 0.01 && Math.abs(a[id].y - b[id].y) < 0.01);
+    const hhScrambled5 = hh5eq(hhPos5a, hhScram5);
+    const hhMoved5 = hhIds.every((id) => hhPos5b[id] &&
+      (Math.abs(hhPos5b[id].x - hhPos5a[id].x) >= 0.01 || Math.abs(hhPos5b[id].y - hhPos5a[id].y) >= 0.01));
+    const hhSrvReverted5 = hh5eq(hhSrvPos5, hhScram5);
+    const hhSrvNotLayout5 = !hh5eq(hhSrvPos5, hhPos5b);
+    const hhVpReverted5 = hhVp5 !== null &&
+      JSON.stringify((hhSrv5.layout || {}).viewport || null) === JSON.stringify(hhVp5);
+    const hhReopen5 = hh5eq(hhPos5c, hhScram5);
+    const hh5ok = hhScrambled5 && hhMoved5 && hhDirty5 === true && hhSrvReverted5 &&
+      hhSrvNotLayout5 && hhVpReverted5 && hhReopen5;
+    suite.log('HH.5 AUTO-LAYOUT-DISCARD-01(A) an unsaved auto-layout over a genuinely UNORDERED arrangement is reverted by «Выйти без сохранения»: the click moves every block (non-zero delta), the SERVER keeps the pre-click coordinates and viewport (independent GET) and the reopened editor shows the pre-click state',
+      hh5ok, JSON.stringify({ hhScrambled5, hhMoved5, hhDirty5, hhPos5a, hhPos5b, hhSrvPos5, hhSrvReverted5, hhSrvNotLayout5, hhVp5, hhVpReverted5, hhPos5c, hhReopen5 }));
 
     // HH.6 A disconnected component gets a bounded, non-overlapping place:
     // a new isolated block joins the layered graph without covering it.
@@ -5351,8 +5384,8 @@ async function main() {
     suite.log('II.1 UX-01 the auto-layout action is the LAST element of the canvas control bar, sized like the zoom buttons, and gone from the top bar',
       ii1ok, JSON.stringify(iiBtn1));
 
-    // II.2 UX-01 order: zoom out → current zoom → zoom in → «Сброс»/«Reset» →
-    // auto-layout, in real DOM order inside the bar.
+    // II.2 order: zoom out → current zoom → zoom in → the reset-zoom icon (UX-02)
+    // → auto-layout, in real DOM order inside the bar.
     const iiOrder2 = await page.evaluate(() => {
       const bar = document.querySelector('.ins-ed-zoom');
       return Array.from(bar.children).map((n) => ({
@@ -5367,7 +5400,7 @@ async function main() {
       iiOrder2[2].cls.indexOf('ins-ed-zoom-btn') >= 0 &&
       iiOrder2[3].cls.indexOf('ins-ed-reset') >= 0 &&
       iiOrder2[4].cls.indexOf('ins-ed-auto-layout') >= 0;
-    suite.log('II.2 UX-01 the canvas bar order is zoom out, current zoom, zoom in, Reset, auto-layout',
+    suite.log('II.2 the canvas bar order is zoom out, current zoom, zoom in, reset-zoom icon, auto-layout',
       ii2ok, JSON.stringify(iiOrder2));
 
     // II.3 UX-01 glyph: three connected blocks — one on the left feeding two on
@@ -5389,27 +5422,45 @@ async function main() {
     suite.log('II.3 UX-01 the glyph is three blocks joined by two lines and is NOT the fullscreen / fit-to-screen corner glyph',
       ii3ok, JSON.stringify(iiGlyph3));
 
-    // II.4 UX-01 localization: RU and EN tooltips on the button plus the
-    // «Сброс» / «Reset» label of the element ahead of it.
+    // II.4 localization: RU and EN tooltips on the auto-layout button (I-5B UX-01)
+    // plus the reset-zoom control ahead of it. UX-02 (Owner 2026-12-17) turned the
+    // «Сброс» / «Reset» TEXT button into a struck-through-magnifier ICON, so the
+    // reset leg now pins its localized tooltip + accessible name (no text label).
     await page.evaluate(() => window.setLanguage('ru'));
     await sleep(350);
-    const iiLoc4ru = await page.evaluate(() => ({
-      tip: document.querySelector('.ins-ed-auto-layout').getAttribute('data-tooltip'),
-      aria: document.querySelector('.ins-ed-auto-layout').getAttribute('aria-label'),
-      reset: document.querySelector('.ins-ed-reset').textContent.trim()
-    }));
+    const iiLoc4ru = await page.evaluate(() => {
+      const reset = document.querySelector('.ins-ed-reset');
+      return {
+        tip: document.querySelector('.ins-ed-auto-layout').getAttribute('data-tooltip'),
+        aria: document.querySelector('.ins-ed-auto-layout').getAttribute('aria-label'),
+        resetTip: reset.getAttribute('data-tooltip'),
+        resetAria: reset.getAttribute('aria-label'),
+        resetText: (reset.textContent || '').trim(),
+        resetSvg: !!reset.querySelector('svg'),
+      };
+    });
     await page.evaluate(() => window.setLanguage('en'));
     await sleep(350);
-    const iiLoc4en = await page.evaluate(() => ({
-      tip: document.querySelector('.ins-ed-auto-layout').getAttribute('data-tooltip'),
-      aria: document.querySelector('.ins-ed-auto-layout').getAttribute('aria-label'),
-      reset: document.querySelector('.ins-ed-reset').textContent.trim()
-    }));
+    const iiLoc4en = await page.evaluate(() => {
+      const reset = document.querySelector('.ins-ed-reset');
+      return {
+        tip: document.querySelector('.ins-ed-auto-layout').getAttribute('data-tooltip'),
+        aria: document.querySelector('.ins-ed-auto-layout').getAttribute('aria-label'),
+        resetTip: reset.getAttribute('data-tooltip'),
+        resetAria: reset.getAttribute('aria-label'),
+        resetText: (reset.textContent || '').trim(),
+        resetSvg: !!reset.querySelector('svg'),
+      };
+    });
     const ii4ok = iiLoc4ru.tip === 'Автоматически расположить блоки по направлению потока слева направо' &&
-      iiLoc4ru.aria === iiLoc4ru.tip && iiLoc4ru.reset === 'Сброс' &&
+      iiLoc4ru.aria === iiLoc4ru.tip &&
+      iiLoc4ru.resetTip === 'Сбросить масштаб' && iiLoc4ru.resetAria === iiLoc4ru.resetTip &&
+      iiLoc4ru.resetText === '' && iiLoc4ru.resetSvg &&
       iiLoc4en.tip === 'Automatically arrange blocks along the flow from left to right' &&
-      iiLoc4en.aria === iiLoc4en.tip && iiLoc4en.reset === 'Reset';
-    suite.log('II.4 UX-01 RU/EN localization: the approved auto-layout tooltip on the moved button and the «Сброс» / «Reset» label',
+      iiLoc4en.aria === iiLoc4en.tip &&
+      iiLoc4en.resetTip === 'Reset zoom' && iiLoc4en.resetAria === iiLoc4en.resetTip &&
+      iiLoc4en.resetText === '' && iiLoc4en.resetSvg;
+    suite.log('II.4 UX-02 RU/EN localization: the auto-layout tooltip (I-5B UX-01) and the reset-zoom ICON tooltip + accessible name (no text label)',
       ii4ok, JSON.stringify({ iiLoc4ru, iiLoc4en }));
 
     // II.5 UX-01 responsive: at a narrow viewport the action stays inside the
@@ -5766,7 +5817,7 @@ async function main() {
     await sleep(400);
 
     // JJ.1 UX-04 the top bar carries the TWO shared controls in the ratified
-    // order — save state, theme, language, Cancel, Save — and they are the very
+    // order — save state, theme, language, Exit (UX-01), Save — and they are the very
     // elements app.js renders (two marked controls in the document, one per
     // surface), never an editor-private pair.
     const jjBar1 = await page.evaluate(() => {
@@ -5791,7 +5842,7 @@ async function main() {
       jjBar1.cancelIdx === 3 && jjBar1.saveIdx === 4 &&
       jjBar1.themeSvg === true && /^(RU|ENG)$/.test(jjBar1.langText || '') &&
       jjBar1.w === 32 && jjBar1.h === 28;
-    suite.log('JJ.1 UX-04 the editor top bar carries the shared theme and language controls in the order state → theme → language → Cancel → Save',
+    suite.log('JJ.1 UX-04 the editor top bar carries the shared theme and language controls in the order state → theme → language → Exit → Save',
       jj1ok, JSON.stringify(jjBar1));
 
     // JJ.2 UX-03.1 every reference explanation of ONE field lives in that
@@ -6118,6 +6169,1300 @@ async function main() {
 
     await api('DELETE', '/api/v1/instructions/' + eeId);
     await api('DELETE', '/api/v1/instructions/' + hhSeed.id);
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.evaluate(() => window.navigate('instructions'));
+    await waitFor(async () => (await page.locator('#instructions-body tr').count()) > 0);
+
+    // ── KK. MMRR-05 Cycle A — editor data integrity (MMRR-003 + MMRR-011) ────
+    // Owner MMRR-04 decisions (2026-12-17): the last saved metadata snapshot is
+    // refreshed from the payload the server ACTUALLY ACCEPTED and never from a
+    // newer mutable draft; an edit made while a save is in flight is never lost;
+    // a partial or indeterminate save is reported explicitly and the editor
+    // stays open with the draft intact. The layout-first order, the REST
+    // contract and the coordinate/viewport save-on-close contract are UNCHANGED.
+    // Every assertion here reads SERVER STATE through an independent GET — never
+    // CSS/DOM alone — because the defect is data loss, not layout. The
+    // indeterminate outcomes are simulated by fulfilling a request with an
+    // UNPARSEABLE 200 body, so no request is dropped at the network level, no
+    // 5xx is produced and H.1/H.2 keep their exact meaning.
+    const kkBody = Object.assign({}, DEMO_SEED, {
+      name: 'mmrr_a_seed',
+      title: 'MMRR Cycle A seed',
+      description: 'Fixture for the MMRR-05 Cycle A editor data-integrity legs.',
+    });
+    const kkSeed = (await api('POST', '/api/v1/instructions', kkBody)).data;
+    const kkId = kkSeed.id;
+    const kkEdge = 'query1||condition1';
+
+    await page.evaluate(() => window.setLanguage('ru'));
+    await sleep(400);
+
+    const kkStored = async () => (await api('GET', '/api/v1/instructions/' + kkId)).data;
+    const kkStoredComment = async (blockId) => {
+      const d = await kkStored();
+      const b = (d.layout && d.layout.blocks && d.layout.blocks[blockId]) || {};
+      return typeof b.comment === 'string' ? b.comment : '';
+    };
+    const kkStoredColor = async (key) => {
+      const d = await kkStored();
+      const e = (d.layout && d.layout.edges && d.layout.edges[key]) || {};
+      return typeof e.color === 'string' ? e.color : '';
+    };
+    const kkOpen = async () => {
+      const modalOpen = await page.evaluate(() => {
+        const m = document.getElementById('ins-editor-discard-modal');
+        return !!(m && m.style.display === 'flex');
+      });
+      if (modalOpen) {
+        await page.locator('#ins-editor-discard-modal [data-act="discard"]').click();
+        await sleep(300);
+      }
+      const alreadyOpen = await page.evaluate(() =>
+        document.getElementById('ins-editor-host').style.display === 'flex');
+      if (!alreadyOpen) {
+        await page.evaluate(() => window.navigate('instructions'));
+        await waitFor(async () => (await page.locator('#instructions-body tr').count()) > 0);
+        await page.locator('#instructions-body tr:has(.ins-machine:text-is("mmrr_a_seed")) .icon-btn').nth(3).click();
+        await page.waitForFunction(() =>
+          document.getElementById('ins-editor-host').style.display === 'flex',
+          null, { timeout: 10000, polling: 100 });
+      }
+      await sleep(400);
+    };
+    // Close through the existing guard. A CLEAN editor closes WITHOUT the dialog
+    // (requestClose only asks when st.dirty), so the dialog is probed before its
+    // discard button is clicked: clicking a hidden button is a 30 s locator
+    // timeout, and that is what aborted the first RED run.
+    const kkDiscard = async () => {
+      const open = await page.evaluate(() =>
+        document.getElementById('ins-editor-host').style.display === 'flex');
+      if (!open) return;
+      await page.locator('.ins-ed-cancel').click();
+      const modal = await waitFor(async () => page.evaluate(() => {
+        const m = document.getElementById('ins-editor-discard-modal');
+        return !!(m && m.style.display === 'flex');
+      }), 6000);
+      if (modal) {
+        await page.locator('#ins-editor-discard-modal [data-act="discard"]').click();
+      }
+      await waitFor(async () => page.evaluate(() =>
+        document.getElementById('ins-editor-host').style.display === 'none'), 8000);
+      await sleep(400);
+    };
+    const kkSave = async () => {
+      await page.locator('.ins-ed-save').click();
+      await sleep(900);
+    };
+    // Probe a point inside the block where the block is PROVABLY the topmost
+    // element. Candidates stay inside the body: the delete control sits at
+    // top:1/right:1 (a click there would DELETE the block) and the ports sit on
+    // the left/right edges (a click there starts a connection).
+    const kkProbeTopmost = (blockId) => page.evaluate((id) => {
+      const node = document.querySelector('.ins-ed-block[data-block-id="' + id + '"]');
+      if (!node) return null;
+      const r = node.getBoundingClientRect();
+      const sel = '.ins-ed-block[data-block-id="' + id + '"]';
+      const cands = [[0.5, 0.55], [0.35, 0.6], [0.65, 0.6], [0.5, 0.8], [0.3, 0.75]];
+      for (const c of cands) {
+        const x = r.left + r.width * c[0];
+        const y = r.top + r.height * c[1];
+        if (x < 1 || y < 1 || x > window.innerWidth - 1 || y > window.innerHeight - 1) continue;
+        const el = document.elementFromPoint(x, y);
+        if (el && el.closest && el.closest(sel)) return { x: x, y: y };
+      }
+      return null;
+    }, blockId);
+
+    // Select a block with a REAL pointer press. Selection is delegated from
+    // onPointerDown, so a synthetic click selects nothing, and Playwright's own
+    // centre click is intercepted by a neighbour whenever the DEFAULT placement
+    // overlaps: x = 60 + (i%3)*(BLOCK_W+80), y = 60 + floor(i/3)*(BLOCK_H+60)
+    // places same-column blocks one BLOCK_H+60 apart, which a taller block
+    // outruns. If every candidate is covered, the block is re-placed once in a
+    // provably free area and probed again.
+    const kkSelectBlock = async (blockId) => {
+      let pt = await kkProbeTopmost(blockId);
+      if (!pt) {
+        await page.evaluate((id) => window.__insEditorSetPos(id, 760, 460), blockId);
+        await sleep(350);
+        pt = await kkProbeTopmost(blockId);
+      }
+      if (!pt) return false;
+      await page.mouse.click(pt.x, pt.y);
+      await sleep(300);
+      return true;
+    };
+    const kkComment = async (blockId, text) => {
+      if (!(await kkSelectBlock(blockId))) return false;
+      await page.locator(`#ins-ed-comment-${blockId}`).fill(text);
+      await sleep(250);
+      return true;
+    };
+    const kkState = async () => page.evaluate(() => ({
+      dirty: (document.querySelector('.ins-ed-state') || {}).className || '',
+      stateText: (document.querySelector('.ins-ed-state-text') || {}).textContent || '',
+      rev: (document.querySelector('.ins-ed-rev') || {}).textContent || '',
+      open: document.getElementById('ins-editor-host').style.display === 'flex',
+      toasts: Array.from(document.querySelectorAll('.toast')).map((t) => t.textContent),
+      fieldValue: (() => {
+        const f = document.getElementById('ins-ed-comment-input');
+        return f ? f.value : null;
+      })(),
+    }));
+    const kkToastsWith = async (needle) => {
+      const st = await kkState();
+      return st.toasts.some((t) => t.indexOf(needle) >= 0);
+    };
+    // A block move through the existing acceptance-probe seam, paired with a
+    // comment edit so the change is dirty (the seam documents that it does not
+    // mark dirty itself). Geometry persistence is then observable on the server.
+    const kkMoveBlock = async (blockId, x, y) => {
+      await page.evaluate((a) => window.__insEditorSetPos(a.id, a.x, a.y), { id: blockId, x, y });
+      await sleep(200);
+    };
+
+    // ── KK.1 MMRR-003 block comments: A → save B → confirm B → draft C →
+    //       discard ⇒ the SERVER must still hold B. ONE editor session, no
+    //       reopen between the save and the discard (a reopen would refresh the
+    //       snapshot and mask the defect).
+    await kkOpen();
+    const kkA0 = await kkStoredComment('input');
+    const kkB1 = 'KK.1 B — принято сервером';
+    const kkC1 = 'KK.1 C — черновик, никогда не сохранялся';
+    const kkSelB1 = await kkComment('input', kkB1);
+    await kkMoveBlock('input', 137, 211);
+    await kkSave();
+    const kkAfterB = await kkStored();
+    const kkBConfirmed = (kkAfterB.layout.blocks.input || {}).comment === kkB1;
+    const kkRevAfterB = kkAfterB.revision;
+    const kkGeomSaved = {
+      x: (kkAfterB.layout.blocks.input || {}).x,
+      y: (kkAfterB.layout.blocks.input || {}).y,
+      vp: kkAfterB.layout.viewport || null,
+    };
+    // C: a NEWER draft — both metadata and geometry — deliberately never saved.
+    const kkSelC1 = await kkComment('input', kkC1);
+    await kkMoveBlock('input', 402, 96);
+    const kkStateBeforeDiscard = await kkState();
+    await kkDiscard();
+    const kkAfterDiscard = await kkStored();
+    const kkServerComment = (kkAfterDiscard.layout.blocks.input || {}).comment || '';
+    const kkGeomAfterDiscard = {
+      x: (kkAfterDiscard.layout.blocks.input || {}).x,
+      y: (kkAfterDiscard.layout.blocks.input || {}).y,
+    };
+    // The coordinate/viewport save-on-close contract is UNCHANGED by Cycle A: a
+    // discard still persists the LIVE geometry (402/96), never a snapshot. Only
+    // the two metadata channels follow the last accepted payload.
+    const kkGeomLivePersisted = kkGeomAfterDiscard.x === 402 && kkGeomAfterDiscard.y === 96;
+    const kkGeomSavedCommitted = kkGeomSaved.x === 137 && kkGeomSaved.y === 211;
+    const kkViewportPersisted = kkGeomSaved.vp !== null &&
+      JSON.stringify(kkAfterDiscard.layout.viewport || null) === JSON.stringify(kkGeomSaved.vp);
+    const kk1ok = kkSelB1 && kkSelC1 && kkBConfirmed && kkServerComment === kkB1 &&
+      kkAfterDiscard.revision === kkRevAfterB &&
+      kkStateBeforeDiscard.dirty.indexOf('is-dirty') >= 0 &&
+      kkGeomSavedCommitted && kkGeomLivePersisted && kkViewportPersisted;
+    suite.log('KK.1 MMRR-003 a saved comment survives a later discarded draft in the SAME session (A→save B→confirm B→draft C→discard ⇒ the server holds B, not A; the coordinate/viewport save-on-close contract still persists the LIVE geometry; a metadata-only change never bumps the revision)',
+      kk1ok,
+      JSON.stringify({ kkA0, kkSelB1, kkSelC1, kkBConfirmed, kkServerComment, revBefore: kkRevAfterB,
+        revAfter: kkAfterDiscard.revision, kkGeomSaved, kkGeomAfterDiscard,
+        kkGeomSavedCommitted, kkGeomLivePersisted, kkViewportPersisted }));
+
+    // ── KK.2 MMRR-003 the same contract for a connection color.
+    await kkOpen();
+    // Select the edge through the EXISTING hit-point algorithm: a naive centre
+    // click can land on the invisible delete control that rides the path
+    // midpoint and DELETE the edge instead of selecting it.
+    const kkEdgeClicked = await bbClickEdge(kkEdge);
+    await sleep(300);
+    const kkB2 = 'green';
+    const kkSwatches = await page.locator('.ins-ed-edge-color-swatch').count();
+    await page.locator('.ins-ed-edge-color-swatch.c-green').click();
+    await sleep(250);
+    await kkSave();
+    const kkColorB = await kkStoredColor(kkEdge);
+    await page.locator('.ins-ed-edge-color-swatch.c-red').click();
+    await sleep(250);
+    const kkStateColorDraft = await kkState();
+    await kkDiscard();
+    const kkColorAfterDiscard = await kkStoredColor(kkEdge);
+    const kk2ok = kkEdgeClicked && kkSwatches === 9 &&
+      kkColorB === kkB2 && kkColorAfterDiscard === kkB2 &&
+      kkStateColorDraft.dirty.indexOf('is-dirty') >= 0;
+    suite.log('KK.2 MMRR-003 a saved connection color survives a later discarded draft in the SAME session (the draft color never reaches the server)',
+      kk2ok, JSON.stringify({ kkEdgeClicked, kkSwatches, kkColorB, kkColorAfterDiscard,
+        draftDirty: kkStateColorDraft.dirty.indexOf('is-dirty') >= 0 }));
+
+    // ── KK.3 + KK.4 MMRR-011 partial save: the Layout PUT commits, the
+    //       Definition PUT is rejected by the server (the existing F.5 trigger:
+    //       goalm.query.instances requires exactly one of model_id/pipeline_id).
+    //       The UI must report EXPLICITLY which channels were saved and which
+    //       were not, keep the draft and keep the editor open; and a later
+    //       discard must NOT wipe the metadata the server already accepted.
+    await kkOpen();
+    const kkA3 = await kkStoredComment('query1');
+    const kkB3 = 'KK.3 B — metadata, принята Layout PUT';
+    const kkSel3 = await kkComment('query1', kkB3);
+    await page.locator('.ins-ed-cat-item[data-type-id="goalm.query.instances"]').click();
+    await sleep(200);
+    await page.locator('.ins-ed-type-add').click();
+    await sleep(300);
+    await page.locator('.ins-ed-save').click();
+    const kkRejected = await waitFor(async () => {
+      const st = await kkState();
+      const hit = st.toasts.find((t) => t.indexOf('invalid_block_config') >= 0);
+      return hit && st.open ? { toast: hit, open: st.open, dirty: st.dirty } : null;
+    }, 12000);
+    const kkAfterPartial = await kkStored();
+    const kkLayoutCommitted = ((kkAfterPartial.layout.blocks || {}).query1 || {}).comment === kkB3;
+    const kkSemanticRejected = !(kkAfterPartial.blocks || []).some((b) => b.id === 'instances1') &&
+      kkAfterPartial.revision === kkRevAfterB;
+    // The pre-fix message asserts a TOTAL failure («Не удалось сохранить
+    // инструкцию: …» / "Failed to save the instruction: …"). The contract
+    // requires the EXPLICIT partial statement — what WAS saved and what was NOT
+    // — so both halves must be present, in the active locale.
+    const kkPartialReported = !!kkRejected &&
+      /((сохранены\s*:)|(saved\s*:))/i.test(kkRejected.toast) &&
+      /((не сохранены\s*:)|(not saved\s*:))/i.test(kkRejected.toast);
+    const kkDraftKept = !!kkRejected && kkRejected.dirty.indexOf('is-dirty') >= 0 && kkRejected.open;
+    // KK.4: the discarded draft must not remove the metadata the server accepted.
+    await kkDiscard();
+    const kkAfterPartialDiscard = await kkStored();
+    const kkMetaSurvivesDiscard =
+      ((kkAfterPartialDiscard.layout.blocks || {}).query1 || {}).comment === kkB3;
+    const kk4ok = kkMetaSurvivesDiscard;
+    suite.log('KK.3 MMRR-011 a rejected Definition PUT after a committed Layout PUT is reported as an EXPLICIT partial save (which channels were saved, which were not), the draft is kept and the editor stays open',
+      kkSel3 && kkLayoutCommitted && kkSemanticRejected && kkPartialReported && kkDraftKept,
+      JSON.stringify({ kkLayoutCommitted, kkSemanticRejected, kkPartialReported, kkDraftKept,
+        toast: kkRejected ? kkRejected.toast.slice(0, 160) : null, kkA3, kkB3 }));
+    suite.log('KK.4 MMRR-003+011 the metadata the server already accepted through the committed Layout PUT is NOT wiped by a later «Выйти без сохранения»',
+      kk4ok, JSON.stringify({ kk4ok, stored: ((kkAfterPartialDiscard.layout.blocks || {}).query1 || {}).comment }));
+    // NO cleanup of `instances1` is needed: its Definition PUT was REJECTED, so
+    // the block never reached the server and the stored Definition still holds
+    // exactly the five seeded blocks. Re-opening here would only reopen a CLEAN
+    // editor, which closes without the guard dialog.
+
+    // ── KK.5…KK.7 each get a FRESH page and their own try/finally. A route
+    //       handler leaks across legs otherwise: the first GREEN run proved it —
+    //       KK.7's delayed layout route stayed registered, so the NEXT leg's
+    //       «Сохранить и выйти» never completed (CC.6 `ccClosed6:false`) and the
+    //       suite then died on a 30 s locator timeout before H.1/H.2. A fresh
+    //       page per leg makes that leak structurally impossible, and the
+    //       finally-block cleanup is belt-and-braces.
+    const kkGarble = async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '' });
+    };
+    const kkUnrouteAll = async () => {
+      try { await page.unroute('**/api/v1/instructions/*'); } catch (e) { /* already gone */ }
+      try { await page.unroute('**/api/v1/instructions/*/layout'); } catch (e) { /* already gone */ }
+    };
+    // A fresh page for one leg: the suite's `page` binding is reassigned, every
+    // helper closes over it, and the previous page is closed so no route, no
+    // listener and no in-flight request can leak into the next leg.
+    const kkFreshPage = async () => {
+      try { await page.close(); } catch (e) { /* already closed */ }
+      page = await ctx.newPage();
+      suite.watchPage(page);
+      await page.goto(BASE, { waitUntil: 'networkidle' });
+      await page.waitForTimeout(400);
+    };
+
+    // ── KK.5 MMRR-011 indeterminate outcome: the Definition PUT returns an
+    //       UNPARSEABLE 200 body (a lost/unreadable response after a possible
+    //       commit). The editor must keep the draft, stay open, report that the
+    //       state is NOT confirmed, and must NOT perform an automatic destructive
+    //       retry (exactly one PUT attempt reaches the page).
+    try {
+      await kkFreshPage();
+      await kkOpen();
+      const kkB5 = 'KK.5 B — metadata до неопределённого исхода';
+      const kkSel5 = await kkComment('input', kkB5);
+      let kkPutAttempts = 0;
+      const kkReqLog = [];
+      const kkT0 = Date.now();
+      // Playwright's route() takes NO method option: the third argument is not a
+      // method filter, so a handler registered here also receives the GET that
+      // readServerState() issues for the confirmation. Filtering inside the
+      // handler is therefore the only way to count PUTs. Run4 proved it by
+      // logging the method of every intercepted request: one PUT at 82 ms and
+      // the verification GET at 87 ms — exactly one PUT, no destructive retry.
+      const kkPutRoute = async (route) => {
+        const req = route.request();
+        if (req.method() === 'PUT') kkPutAttempts++;
+        kkReqLog.push({
+          n: kkReqLog.length + 1, ms: Date.now() - kkT0, method: req.method(),
+          url: req.url(), bodyLen: (req.postData() || '').length
+        });
+        await kkGarble(route);
+      };
+      await page.route('**/api/v1/instructions/*', kkPutRoute);
+      await page.locator('.ins-ed-save').click();
+      await sleep(1500);
+      const kkSt5 = await kkState();
+      await page.unroute('**/api/v1/instructions/*', kkPutRoute);
+      const kkAfter5 = await kkStored();
+      const kk5LayoutCommitted = ((kkAfter5.layout.blocks || {}).input || {}).comment === kkB5;
+      const kk5SemanticUntouched = !((kkAfter5.blocks || []).some((b) => b.id === 'instances1'));
+      const kk5reported = kkSt5.open && kkSt5.toasts.some((t) => /не удалось подтвердить|could not confirm|не сохранен|not saved/i.test(t));
+      const kk5draftKept = kkSt5.dirty.indexOf('is-dirty') >= 0 && kkSt5.fieldValue === kkB5;
+      const kk5ok = kkSel5 && kk5reported && kk5draftKept && kk5LayoutCommitted && kk5SemanticUntouched && kkPutAttempts === 1;
+      suite.log('KK.5 MMRR-011 an indeterminate Definition PUT (unreadable response after a possible commit) keeps the draft, keeps the editor open, reports the state as NOT confirmed and never auto-retries destructively (exactly one PUT attempt)',
+        kk5ok, JSON.stringify({ kk5reported, kk5draftKept, kk5LayoutCommitted, kk5SemanticUntouched,
+          kkPutAttempts, kkReqLog, toasts: kkSt5.toasts.map((t) => t.slice(0, 260)) }));
+    } catch (kkErr5) {
+      await kkUnrouteAll();
+      suite.log('KK.5 MMRR-011 an indeterminate Definition PUT keeps the draft and reports the state as NOT confirmed',
+        false, 'LEG THREW: ' + String(kkErr5 && kkErr5.message).slice(0, 200));
+    } finally {
+      await kkUnrouteAll();
+    }
+
+    // ── KK.6 MMRR-011 the VERIFICATION GET itself fails: the client must not
+    //       invent a state. The draft survives, the editor stays open, the
+    //       confirmed snapshots stay separate from the draft, and nothing is
+    //       silently replaced by server data.
+    try {
+      await kkFreshPage();
+      await kkOpen();
+      const kkB6 = 'KK.6 B — черновик при отказе сверяющего GET';
+      const kkSel6 = await kkComment('input', kkB6);
+      // BOTH writes whose outcome must stay unverifiable: the Definition PUT (so
+      // there is no confirmed commit to report) and the verification GET itself
+      // (so the client cannot invent a state). The Layout PUT is deliberately NOT
+      // routed — it commits, which is the partial-save premise.
+      let kkGetAttempts = 0;
+      let kkPut6Attempts = 0;
+      const kkReq6 = [];
+      const kkT6 = Date.now();
+      // ONE handler for both channels, filtered by method INSIDE it. route() has
+      // no method option (KK.5), so registering a separate PUT handler and GET
+      // handler on the same glob made BOTH fire for BOTH requests, which made
+      // kkGetAttempts count the PUT as well and proved nothing about the GET.
+      const kkRoute6 = async (route) => {
+        const req = route.request();
+        const m = req.method();
+        if (m === 'GET') kkGetAttempts++;
+        if (m === 'PUT') kkPut6Attempts++;
+        kkReq6.push({ n: kkReq6.length + 1, ms: Date.now() - kkT6, method: m, url: req.url() });
+        await kkGarble(route);
+      };
+      await page.route('**/api/v1/instructions/*', kkRoute6);
+      await page.locator('.ins-ed-save').click();
+      await sleep(2000);
+      const kkSt6 = await kkState();
+      await page.unroute('**/api/v1/instructions/*', kkRoute6);
+      const kk6draftKept = kkSt6.dirty.indexOf('is-dirty') >= 0 && kkSt6.fieldValue === kkB6;
+      const kk6open = kkSt6.open;
+      const kk6reported = kkSt6.toasts.some((t) => /не удалось подтвердить|could not confirm|не сохранен|not saved/i.test(t));
+      // The draft must NOT have been replaced by server data, and the semantic
+      // revision must NOT have been adopted from a foreign/unconfirmed commit.
+      const kk6noSilentReplace = kkSt6.fieldValue === kkB6;
+      const kk6ok = kkSel6 && kk6draftKept && kk6open && kk6reported && kk6noSilentReplace && kkGetAttempts >= 1;
+      suite.log('KK.6 MMRR-011 a failing verification GET does not invent a state: the draft is preserved, the editor stays open, the outcome is reported as unconfirmed and the draft is never silently replaced by server data',
+        kk6ok, JSON.stringify({ kk6draftKept, kk6open, kk6reported, kk6noSilentReplace, kkGetAttempts, kkPut6Attempts,
+          kkReq6, toasts: kkSt6.toasts.map((t) => t.slice(0, 260)) }));
+    } catch (kkErr6) {
+      await kkUnrouteAll();
+      suite.log('KK.6 MMRR-011 a failing verification GET does not invent a state',
+        false, 'LEG THREW: ' + String(kkErr6 && kkErr6.message).slice(0, 200));
+    } finally {
+      await kkUnrouteAll();
+    }
+    await kkDiscard();
+
+    // ── KK.7 Owner MMRR-04 §2: an edit made WHILE a save is in flight must not
+    //       be lost. The Layout PUT is held open, a new comment is typed during
+    //       the save, and the save must not clear the unsaved state for it.
+    try {
+      await kkFreshPage();
+      await kkOpen();
+      const kkB7 = 'KK.7 B — отправлено в пути';
+      const kkLate7 = 'KK.7 late — внесено во время Save';
+      const kkSel7 = await kkComment('input', kkB7);
+      const kkDelayRoute = async (route) => {
+        await new Promise((r) => setTimeout(r, 1200));
+        await route.continue();
+      };
+      await page.route('**/api/v1/instructions/*/layout', kkDelayRoute);
+      await page.locator('.ins-ed-save').click();
+      await sleep(350);
+      await page.locator('#ins-ed-comment-input').fill(kkLate7);
+      await sleep(200);
+      await page.waitForFunction(() =>
+        !document.querySelector('.ins-ed-save').disabled, null, { timeout: 15000, polling: 100 });
+      await sleep(400);
+      await page.unroute('**/api/v1/instructions/*/layout', kkDelayRoute);
+      const kkSt7 = await kkState();
+      const kkAfter7 = await kkStored();
+      const kk7sentValueSaved = ((kkAfter7.layout.blocks || {}).input || {}).comment === kkB7;
+      const kk7lateStillInField = kkSt7.fieldValue === kkLate7;
+      const kk7stillDirty = kkSt7.dirty.indexOf('is-dirty') >= 0;
+      const kk7ok = kkSel7 && kk7sentValueSaved && kk7lateStillInField && kk7stillDirty;
+      suite.log('KK.7 an edit made while a save is in flight is never lost: the sent value reaches the server, the later edit stays in the field and the unsaved state is NOT cleared for it',
+        kk7ok, JSON.stringify({ kk7sentValueSaved, kk7lateStillInField, kk7stillDirty,
+          field: kkSt7.fieldValue, stored: ((kkAfter7.layout.blocks || {}).input || {}).comment }));
+    } catch (kkErr7) {
+      await kkUnrouteAll();
+      suite.log('KK.7 an edit made while a save is in flight is never lost',
+        false, 'LEG THREW: ' + String(kkErr7 && kkErr7.message).slice(0, 200));
+    } finally {
+      await kkUnrouteAll();
+    }
+    await kkDiscard();
+
+    await api('DELETE', '/api/v1/instructions/' + kkId);
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.evaluate(() => window.navigate('instructions'));
+    await waitFor(async () => (await page.locator('#instructions-body tr').count()) > 0);
+
+    // ── LL. AUTO-LAYOUT-DISCARD-01 (Owner 2026-12-17, tests B–J): the discard
+    //       contract for an UNSAVED auto-layout. «Выйти без сохранения» reverts
+    //       the arrangement to the state captured BEFORE the first click (3.2/
+    //       3.3); repeated clicks never overwrite the snapshot (3.4); manual
+    //       moves before the click survive (3.1), moves after it are part of the
+    //       discarded draft (3.5); a CONFIRMED Layout save re-baselines to the
+    //       coordinates it actually sent (3.6) and a rejected/indeterminate
+    //       outcome is never treated as confirmation (3.7). Test A is the
+    //       rewritten HH.5. Every geometry assertion reads SERVER STATE through
+    //       an independent GET — never DOM appearance alone (§5). BB.9 and KK.1
+    //       (the no-auto-layout save-on-close contract) are untouched.
+    const llSeedRes = await api('POST', '/api/v1/instructions', {
+      name: 'al_discard_seed',
+      title: 'LL auto-layout discard',
+      description: 'Fixture for the AUTO-LAYOUT-DISCARD-01 regression legs (B-J).',
+      inputs: [{ name: 'threshold', type: 'number', required: false, default: 50 }],
+      output: [{ name: 'result', type: 'string' }],
+      blocks: [
+        { id: 'ain', type: 'goalm.input' },
+        { id: 'acond', type: 'goalm.logic.condition', config: { left: '{{inputs.threshold}}', op: 'gt', right: 40 } },
+        { id: 'aset', type: 'goalm.logic.set_variable', config: { name: 'level', value: '{{inputs.threshold}}' } },
+        { id: 'aout', type: 'goalm.output', config: { fields: [{ name: 'result', source: '{{vars.level}}' }] } }
+      ],
+      edges: [
+        { from: 'ain', to: 'acond' },
+        { from: 'acond', from_port: 'true', to: 'aset' },
+        { from: 'aset', to: 'aout' }
+      ]
+    });
+    const llSeed = llSeedRes.data;
+    if (!llSeed || !llSeed.id) {
+      throw new Error('LL seed rejected: ' + JSON.stringify(llSeedRes).slice(0, 300));
+    }
+    const llId = llSeed.id;
+    const llIds = ['ain', 'acond', 'aset', 'aout'];
+    // Saved arrangement B and a second scramble S1 — both genuinely UNORDERED
+    // (the deterministic auto-layout result differs from every block of both).
+    const llB = { ain: { x: 620, y: 300 }, acond: { x: 140, y: 120 }, aset: { x: 460, y: 480 }, aout: { x: 860, y: 160 } };
+    const llS1 = { ain: { x: 700, y: 200 }, acond: { x: 200, y: 500 }, aset: { x: 300, y: 100 }, aout: { x: 900, y: 400 } };
+    const llEq = (a, b) => llIds.every((id) => a[id] && b[id] &&
+      Math.abs(a[id].x - b[id].x) < 0.01 && Math.abs(a[id].y - b[id].y) < 0.01);
+    const llNe = (a, b) => llIds.some((id) => !a[id] || !b[id] ||
+      Math.abs(a[id].x - b[id].x) >= 0.01 || Math.abs(a[id].y - b[id].y) >= 0.01);
+    const llStored = async () => (await api('GET', '/api/v1/instructions/' + llId)).data;
+    const llGeom = async () => {
+      const d = await llStored();
+      const blocks = {};
+      llIds.forEach((id) => {
+        const b = (d.layout && d.layout.blocks && d.layout.blocks[id]) || {};
+        blocks[id] = { x: b.x, y: b.y };
+      });
+      return { blocks, viewport: (d.layout || {}).viewport || null, revision: d.revision };
+    };
+    const llReadPos = async () => page.evaluate(() => {
+      const out = {};
+      document.querySelectorAll('.ins-ed-block').forEach((n) => {
+        out[n.getAttribute('data-block-id')] = { x: parseFloat(n.style.left), y: parseFloat(n.style.top) };
+      });
+      return out;
+    });
+    const llScramble = async (preset) => {
+      for (const id of Object.keys(preset)) {
+        await page.evaluate((a) => window.__insEditorSetPos(a.id, a.x, a.y), { id: id, x: preset[id].x, y: preset[id].y });
+      }
+      await sleep(250);
+    };
+    const llLayout = async () => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const open = await page.evaluate(() => {
+          const h = document.getElementById('ins-editor-host');
+          const b = document.querySelector('.ins-ed-auto-layout');
+          return !!(h && h.style.display === 'flex' && b && !b.disabled);
+        });
+        if (!open) return;
+        try { await page.locator('.ins-ed-auto-layout').click({ timeout: 3000 }); return; } catch (e) { /* replaced mid-dispatch: retry */ }
+      }
+    };
+    const llOpen = async () => {
+      // A previous leg may have left the discard guard open (the row click would
+      // be intercepted by the overlay): clear it through its own discard action.
+      const modalOpen = await page.evaluate(() => {
+        const m = document.getElementById('ins-editor-discard-modal');
+        return !!(m && m.style.display === 'flex');
+      });
+      if (modalOpen) { await page.locator('#ins-editor-discard-modal [data-act="discard"]').click(); await sleep(300); }
+      const alreadyOpen = await page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'flex');
+      if (!alreadyOpen) {
+        await page.evaluate(() => window.navigate('instructions'));
+        await waitFor(async () => (await page.locator('#instructions-body tr').count()) > 0);
+        await page.locator('#instructions-body tr:has(.ins-machine:text-is("al_discard_seed")) .icon-btn').nth(3).click();
+        await page.waitForFunction(() => document.getElementById('ins-editor-host').style.display === 'flex', null, { timeout: 10000, polling: 100 });
+      }
+      await sleep(400);
+    };
+    // «Выйти без сохранения» through the existing guard. A dirty editor MUST
+    // show the dialog and a clean one MUST NOT: the probe direction asserts the
+    // guard contract itself, and waiting for the hidden host proves the discard
+    // layout PUT (sent before closeEditor) has completed before the next GET.
+    const llDiscard = async () => {
+      const open = await page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'flex');
+      if (!open) return;
+      await page.locator('.ins-ed-cancel').click();
+      const modal = await waitFor(async () => page.evaluate(() => {
+        const m = document.getElementById('ins-editor-discard-modal');
+        return !!(m && m.style.display === 'flex');
+      }), 6000);
+      if (!modal) throw new Error('llDiscard: the guard dialog did not appear on a dirty close');
+      await page.locator('#ins-editor-discard-modal [data-act="discard"]').click();
+      await waitFor(async () => page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none'), 8000);
+      await sleep(400);
+    };
+    const llCloseClean = async () => {
+      const open = await page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'flex');
+      if (!open) return;
+      await page.locator('.ins-ed-cancel').click();
+      await sleep(300);
+      const modal = await page.evaluate(() => {
+        const m = document.getElementById('ins-editor-discard-modal');
+        return !!(m && m.style.display === 'flex');
+      });
+      if (modal) throw new Error('llCloseClean: a guard dialog appeared on a clean close');
+      await waitFor(async () => page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none'), 8000);
+      await sleep(300);
+    };
+    // A REAL pointer drag of a block header (the BB.9 pattern): it snaps to the
+    // grid and marks the state dirty, so it is a genuine manual move.
+    const llDragBlock = async (blockId, dx, dy) => {
+      const rect = await page.locator('.ins-ed-block[data-block-id="' + blockId + '"]').boundingBox();
+      if (!rect) return false;
+      await page.mouse.move(rect.x + rect.width / 2, rect.y + 8);
+      await page.mouse.down();
+      await page.mouse.move(rect.x + rect.width / 2 + dx, rect.y + 8 + dy, { steps: 6 });
+      await page.mouse.up();
+      await sleep(300);
+      return true;
+    };
+    const llSave = async () => {
+      await page.locator('.ins-ed-save').click();
+      const saved = await waitFor(async () => {
+        const dirty = await page.evaluate(() => document.querySelector('.ins-ed-state').classList.contains('is-dirty'));
+        return !dirty ? true : null;
+      }, 10000);
+      await sleep(400);
+      return saved === true;
+    };
+    // Seed the stored arrangement B + a distinctive viewport through the SAME
+    // REST layout endpoint the editor uses (§3.8: no API change, no new
+    // mechanism — the fixture only prepares server state).
+    const llPutLayout = async (blocks, viewport) => {
+      const body = { blocks: {}, viewport: viewport };
+      Object.keys(blocks).forEach((id) => { body.blocks[id] = { x: blocks[id].x, y: blocks[id].y }; });
+      // H.api never throws: a non-2xx comes back as {status, data} and a silent
+      // fixture failure would invalidate every later assertion in the leg.
+      const r = await api('PUT', '/api/v1/instructions/' + llId + '/layout', { layout: body });
+      if (!r || r.status < 200 || r.status >= 300) {
+        throw new Error('llPutLayout rejected: ' + JSON.stringify(r).slice(0, 200));
+      }
+      return true;
+    };
+    const llVp08 = { zoom: 0.8, x: 50, y: 70 };
+
+    // ── LL.1 Test B: auto-layout → «Сохранить» → reopen: the NEW arrangement
+    //       is what the server holds and the editor shows; a layout-only save
+    //       never bumps the revision (the HH.4 contract under the new baseline).
+    await llPutLayout(llB, { zoom: 1, x: 0, y: 0 });
+    await llOpen();
+    const llOpenPos1 = await llReadPos();
+    const llB1restored = llEq(llOpenPos1, llB);
+    const llRevBefore1 = (await llGeom()).revision;
+    await llLayout();
+    await sleep(400);
+    const llPos1 = await llReadPos();
+    const llMoved1 = llNe(llPos1, llB);
+    const llSaved1 = await llSave();
+    const llGeom1 = await llGeom();
+    const llServer1 = llEq(llGeom1.blocks, llPos1);
+    const llRev1 = llGeom1.revision === llRevBefore1;
+    await llCloseClean();
+    await llOpen();
+    const llReopenPos1 = await llReadPos();
+    const llReopen1 = llEq(llReopenPos1, llPos1);
+    await llCloseClean();
+    const ll1ok = llB1restored && llMoved1 && llSaved1 && llServer1 && llRev1 && llReopen1;
+    suite.log('LL.1 AUTO-LAYOUT-DISCARD-01(B) auto-layout + «Сохранить» + reopen: the new arrangement is saved on the server (GET) and shown by the reopened editor, the layout-only save never bumps the revision',
+      ll1ok, JSON.stringify({ llB1restored, llMoved1, llSaved1, llServer1, llRev1, llRevBefore1, llRevAfter: llGeom1.revision, llPos1, llReopenPos1, llReopen1 }));
+
+    // ── LL.2 Test C: REPEATED auto-layout → discard: the snapshot captured
+    //       before the FIRST click is what the server gets back (3.4). A second
+    //       click that overwrote the baseline would leave the server holding the
+    //       arranged grid instead of S1.
+    await llOpen();
+    await llScramble(llS1);
+    const llPos2a = await llReadPos();
+    const llScram2 = llEq(llPos2a, llS1);
+    await llLayout();
+    await sleep(400);
+    const llPos2b = await llReadPos();
+    const llMoved2 = llNe(llPos2b, llS1);
+    await llLayout();
+    await sleep(400);
+    const llPos2c = await llReadPos();
+    const llSame2 = llEq(llPos2c, llPos2b);
+    await llDiscard();
+    const llGeom2 = await llGeom();
+    const llSrv2 = llEq(llGeom2.blocks, llS1);
+    const llNotGrid2 = !llEq(llGeom2.blocks, llPos2b);
+    await llOpen();
+    const llReopenPos2 = await llReadPos();
+    const llReopen2 = llEq(llReopenPos2, llS1);
+    await llCloseClean();
+    const ll2ok = llScram2 && llMoved2 && llSame2 && llSrv2 && llNotGrid2 && llReopen2;
+    suite.log('LL.2 AUTO-LAYOUT-DISCARD-01(C) a repeated auto-layout does not overwrite the original snapshot: after two clicks «Выйти без сохранения» restores the pre-first-click scramble (GET), never the arranged grid',
+      ll2ok, JSON.stringify({ llScram2, llMoved2, llSame2, llSrv2, llNotGrid2, llPos2a, llPos2b, llPos2c, llGeom2, llReopen2 }));
+
+    // ── LL.3 Test D: a manual move (REAL pointer drag) BEFORE the auto-layout
+    //       is part of the captured baseline: it survives the discard of the
+    //       auto-layout (3.1/3.5), while the other blocks revert to S1.
+    await llOpen();
+    await page.evaluate(() => window.__insEditorSetView(1, 0, 0));
+    await sleep(250);
+    const llDragged3 = await llDragBlock('aset', 60, 40);
+    const llPos3 = await llReadPos();
+    // Direct per-block comparison: llNe over PARTIAL maps would be vacuous (a
+    // missing id counts as "different" for every leg).
+    const llDragMoved3 = !!llPos3.aset &&
+      (Math.abs(llPos3.aset.x - llS1.aset.x) >= 0.01 || Math.abs(llPos3.aset.y - llS1.aset.y) >= 0.01);
+    await llLayout();
+    await sleep(400);
+    const llPos3b = await llReadPos();
+    const llMoved3 = llNe(llPos3b, llPos3);
+    await llDiscard();
+    const llGeom3 = await llGeom();
+    const llDragSurvived3 = llEq(llGeom3.blocks, llPos3);
+    const llNotGrid3 = !llEq(llGeom3.blocks, llPos3b);
+    await llOpen();
+    const llReopenPos3 = await llReadPos();
+    const llReopen3 = llEq(llReopenPos3, llPos3);
+    await llCloseClean();
+    const ll3ok = llDragged3 && llDragMoved3 && llMoved3 && llDragSurvived3 && llNotGrid3 && llReopen3;
+    suite.log('LL.3 AUTO-LAYOUT-DISCARD-01(D) a manual move BEFORE the auto-layout survives its discard: the server (GET) holds the dragged position for the moved block and the pre-click scramble for the rest, never the arranged grid',
+      ll3ok, JSON.stringify({ llDragged3, llDragMoved3, llMoved3, llDragSurvived3, llNotGrid3, llPos3, llPos3b, llGeom3, llReopen3 }));
+
+    // ── LL.4 Test E: a manual move (REAL pointer drag) AFTER the auto-layout
+    //       is part of the DISCARDED draft: the discard reverts it together
+    //       with the arrangement back to the pre-click state (3.5).
+    await llOpen();
+    await page.evaluate(() => window.__insEditorSetView(1, 0, 0));
+    await sleep(250);
+    const llBase4 = await llGeom();
+    await llLayout();
+    await sleep(400);
+    const llPos4 = await llReadPos();
+    const llMoved4 = llNe(llPos4, llBase4.blocks);
+    const llDragged4 = await llDragBlock('ain', 60, 40);
+    const llPos4b = await llReadPos();
+    const llDragMoved4 = !!llPos4b.ain &&
+      (Math.abs(llPos4b.ain.x - llPos4.ain.x) >= 0.01 || Math.abs(llPos4b.ain.y - llPos4.ain.y) >= 0.01);
+    await llDiscard();
+    const llGeom4 = await llGeom();
+    const llFullRevert4 = llEq(llGeom4.blocks, llBase4.blocks);
+    const llDragGone4 = !llEq(llGeom4.blocks, llPos4b);
+    await llOpen();
+    const llReopenPos4 = await llReadPos();
+    const llReopen4 = llEq(llReopenPos4, llBase4.blocks);
+    await llCloseClean();
+    const ll4ok = llMoved4 && llDragged4 && llDragMoved4 && llFullRevert4 && llDragGone4 && llReopen4;
+    suite.log('LL.4 AUTO-LAYOUT-DISCARD-01(E) a manual move AFTER the auto-layout is reverted together with its draft: the server (GET) holds the full pre-click state, the dragged position and the arrangement are both gone',
+      ll4ok, JSON.stringify({ llMoved4, llDragged4, llDragMoved4, llFullRevert4, llDragGone4, llBase4, llPos4, llPos4b, llGeom4, llReopen4 }));
+
+    // ── LL.5 Test F: stored arrangement B → a NEW arrangement C → discard: B
+    //       is restored (the baseline is the STORED state, not an older session
+    //       value and not the draft).
+    await llPutLayout(llB, { zoom: 1, x: 0, y: 0 });
+    await llOpen();
+    const llPos5a = await llReadPos();
+    const llB5 = llEq(llPos5a, llB);
+    await llLayout();
+    await sleep(400);
+    const llPos5b = await llReadPos();
+    const llC5 = llNe(llPos5b, llB);
+    await llDiscard();
+    const llGeom5 = await llGeom();
+    const llBRestored5 = llEq(llGeom5.blocks, llB);
+    const llNotC5 = !llEq(llGeom5.blocks, llPos5b);
+    await llOpen();
+    const llReopenPos5 = await llReadPos();
+    const llReopen5 = llEq(llReopenPos5, llB);
+    await llCloseClean();
+    const ll5ok = llB5 && llC5 && llBRestored5 && llNotC5 && llReopen5;
+    suite.log('LL.5 AUTO-LAYOUT-DISCARD-01(F) saved arrangement B → new arrangement C → discard: the server (GET) and the reopened editor hold B again, never C',
+      ll5ok, JSON.stringify({ llB5, llC5, llBRestored5, llNotC5, llPos5a, llPos5b, llGeom5, llReopen5 }));
+
+    // ── LL.6 Test G: the viewport and the zoom follow the same contract, and
+    //       the whole scenario lives in ONE session: the distinctive stored
+    //       viewport survives the discard of the auto-layout (whose fitView
+    //       follow-up really changes it), a zoom change made AFTER the click
+    //       (the reset-zoom icon) is part of the DISCARDED draft (3.5), and
+    //       the reopened editor shows the restored viewport again. (A zoom
+    //       change in a session with NO pending auto-layout is an ordinary
+    //       draft view change and persists on close per 3.1 — testing it here
+    //       after the discard had re-baselined would assert the wrong contract.)
+    await llPutLayout(llB, llVp08);
+    await llOpen();
+    const llZoom6a = await page.evaluate(() => (document.querySelector('.ins-ed-zoom-val') || {}).textContent || '');
+    await llScramble(llS1);
+    await llLayout();
+    await sleep(400);
+    const llZoom6b = await page.evaluate(() => (document.querySelector('.ins-ed-zoom-val') || {}).textContent || '');
+    const llViewMoved6 = llZoom6a !== llZoom6b;
+    // The post-click zoom change, in the SAME session as the click.
+    await page.locator('.ins-ed-reset').click();
+    await sleep(250);
+    const llZoom6r = await page.evaluate(() => (document.querySelector('.ins-ed-zoom-val') || {}).textContent || '');
+    const llResetDraft6 = llZoom6r === '100%';
+    await llDiscard();
+    const llGeom6 = await llGeom();
+    const llVpRestored6 = JSON.stringify(llGeom6.viewport || null) === JSON.stringify(llVp08);
+    await llOpen();
+    const llZoom6c = await page.evaluate(() => (document.querySelector('.ins-ed-zoom-val') || {}).textContent || '');
+    const llVpShown6 = llZoom6c === '80%';
+    await llCloseClean();
+    const ll6ok = llViewMoved6 && llResetDraft6 && llVpRestored6 && llVpShown6;
+    suite.log('LL.6 AUTO-LAYOUT-DISCARD-01(G) the viewport and the zoom in one session: the fitView follow-up really changed the distinctive stored viewport, a post-click zoom reset is discarded with the draft, and the discard (GET) plus the reopened editor restore the stored viewport',
+      ll6ok, JSON.stringify({ llZoom6a, llZoom6b, llViewMoved6, llZoom6r, llResetDraft6, llVpRestored6, llGeom6, llZoom6c, llVpShown6 }));
+
+    // ── LL.7 Test H: cancelling the exit dialog («Остаться») keeps the draft:
+    //       the editor stays open, the arrangement is still the unsaved one and
+    //       the baseline is still pending — a later discard still reverts it.
+    await llOpen();
+    await llScramble(llS1);
+    await llLayout();
+    await sleep(400);
+    const llPos7 = await llReadPos();
+    await page.locator('.ins-ed-cancel').click();
+    await sleep(300);
+    await page.locator('#ins-editor-discard-modal [data-act="keep"]').click();
+    await sleep(300);
+    const llSt7 = await page.evaluate(() => ({
+      open: document.getElementById('ins-editor-host').style.display === 'flex',
+      dirty: (document.querySelector('.ins-ed-state') || {}).className || '',
+    }));
+    const llPos7b = await llReadPos();
+    const llKept7 = llSt7.open && llSt7.dirty.indexOf('is-dirty') >= 0 && llEq(llPos7b, llPos7);
+    await llDiscard();
+    const llGeom7 = await llGeom();
+    const llSrv7 = llEq(llGeom7.blocks, llS1);
+    await llOpen();
+    const llReopenPos7 = await llReadPos();
+    const llReopen7 = llEq(llReopenPos7, llS1);
+    await llCloseClean();
+    const ll7ok = llKept7 && llSrv7 && llReopen7;
+    suite.log('LL.7 AUTO-LAYOUT-DISCARD-01(H) cancelling the exit dialog («Остаться») keeps the unsaved arrangement in the editor and leaves the revert pending: the later discard still restores the pre-click scramble (GET + reopen)',
+      ll7ok, JSON.stringify({ llSt7, llKept7, llPos7, llSrv7, llGeom7, llReopen7 }));
+
+    // ── LL.8 Test I: a CONFIRMED Layout PUT followed by a REJECTED Definition
+    //       PUT (the KK.3 trigger: goalm.query.instances with an invalid
+    //       config): the server-confirmed coordinates are NOT reverted by a
+    //       later discard (3.7) — the committed save re-baselined to null.
+    await llPutLayout(llB, { zoom: 1, x: 0, y: 0 });
+    await llOpen();
+    const llPos8a = await llReadPos();
+    const llB8 = llEq(llPos8a, llB);
+    await llLayout();
+    await sleep(400);
+    const llPos8 = await llReadPos();
+    const llMoved8 = llNe(llPos8, llB);
+    await page.locator('.ins-ed-cat-item[data-type-id="goalm.query.instances"]').click();
+    await sleep(200);
+    await page.locator('.ins-ed-type-add').click();
+    await sleep(300);
+    await page.locator('.ins-ed-save').click();
+    const llRejected8 = await waitFor(async () => {
+      const st = await page.evaluate(() => ({
+        open: document.getElementById('ins-editor-host').style.display === 'flex',
+        dirty: (document.querySelector('.ins-ed-state') || {}).className || '',
+        toasts: Array.from(document.querySelectorAll('.toast')).map((t) => t.textContent),
+      }));
+      const hit = st.toasts.find((t) => t.indexOf('invalid_block_config') >= 0);
+      return hit && st.open ? { toast: hit } : null;
+    }, 12000);
+    const llGeom8 = await llGeom();
+    const llLayoutCommitted8 = llEq(llGeom8.blocks, llPos8);
+    await llDiscard();
+    const llGeom8b = await llGeom();
+    const llNotReverted8 = llEq(llGeom8b.blocks, llPos8);
+    await llOpen();
+    const llReopenPos8 = await llReadPos();
+    const llReopen8 = llEq(llReopenPos8, llPos8);
+    // The reopened editor is CLEAN (the partial save was already reported), so
+    // this close must NOT show the guard dialog.
+    await llCloseClean();
+    const ll8ok = llB8 && llMoved8 && !!llRejected8 && llLayoutCommitted8 && llNotReverted8 && llReopen8;
+    suite.log('LL.8 AUTO-LAYOUT-DISCARD-01(I) a confirmed Layout PUT + a rejected Definition PUT: the server-confirmed arrangement is NOT reverted by a later «Выйти без сохранения» (GET + reopen) — the committed save re-baselined',
+      ll8ok, JSON.stringify({ llB8, llMoved8, llLayoutCommitted8, llNotReverted8, llReopen8,
+        toast: llRejected8 ? llRejected8.toast.slice(0, 160) : null, llPos8, llGeom8b, llReopenPos8 }));
+
+    // ── LL.9 Test J: changes made WHILE a save is in flight. The Layout PUT is
+    //       held open, a manual move + comment are made during the save: the
+    //       sent coordinates are what the server confirms (3.6), the in-flight
+    //       edit keeps the state dirty, and the later discard persists the live
+    //       draft (the baseline was re-baselined to null by the commit).
+    try {
+      await kkFreshPage();
+      await llPutLayout(llB, { zoom: 1, x: 0, y: 0 });
+      await llOpen();
+      await llLayout();
+      await sleep(400);
+      const llPos9 = await llReadPos();
+      const llMoved9 = llNe(llPos9, llB);
+      const llDelay9 = async (route) => {
+        await new Promise((r) => setTimeout(r, 1200));
+        await route.continue();
+      };
+      await page.route('**/api/v1/instructions/*/layout', llDelay9);
+      await page.locator('.ins-ed-save').click();
+      await sleep(350);
+      await llDragBlock('ain', 60, 40);
+      const llPos9b = await llReadPos();
+      // The drag SELECTED ain, so its properties panel carries the comment
+      // field — the id is the per-block 'ins-ed-comment-<blockId>' (the KK
+      // '#ins-ed-comment-input' selector only exists there because that seed's
+      // block id is literally "input").
+      await page.locator('#ins-ed-comment-ain').fill('LL.9 late — внесено во время Save');
+      await sleep(200);
+      await page.waitForFunction(() => !document.querySelector('.ins-ed-save').disabled, null, { timeout: 15000, polling: 100 });
+      await sleep(500);
+      await page.unroute('**/api/v1/instructions/*/layout', llDelay9);
+      const llSt9 = await page.evaluate(() => ({
+        open: document.getElementById('ins-editor-host').style.display === 'flex',
+        dirty: (document.querySelector('.ins-ed-state') || {}).className || '',
+        fieldValue: (document.getElementById('ins-ed-comment-ain') || {}).value || null,
+      }));
+      const llGeom9 = await llGeom();
+      const llSentCommitted9 = llEq(llGeom9.blocks, llPos9);
+      const llLateDirty9 = llSt9.open && llSt9.dirty.indexOf('is-dirty') >= 0 && llSt9.fieldValue === 'LL.9 late — внесено во время Save';
+      const llLateMoved9 = llNe(llPos9b, llPos9);
+      await llDiscard();
+      const llGeom9b = await llGeom();
+      const llLiveDraftPersisted9 = llEq(llGeom9b.blocks, llPos9b);
+      // Raw GET, not the x/y-only llGeom projection: the comment draft was
+      // typed AFTER the payload was serialized, so it must never reach the
+      // server — on the committed save or on the discard.
+      const llRaw9 = await llStored();
+      const llCommentGone9 = !(((llRaw9.layout || {}).blocks || {}).ain || {}).comment;
+      const ll9ok = llMoved9 && llSentCommitted9 && llLateDirty9 && llLateMoved9 &&
+        llLiveDraftPersisted9 && llCommentGone9;
+      suite.log('LL.9 AUTO-LAYOUT-DISCARD-01(J) changes during an in-flight Save: the sent coordinates are confirmed (GET), the in-flight move + comment keep the state dirty, and the later discard persists the live draft geometry while the comment draft is reverted',
+        ll9ok, JSON.stringify({ llMoved9, llSentCommitted9, llLateDirty9, llLateMoved9, llLiveDraftPersisted9, llCommentGone9, llPos9, llPos9b, llGeom9, llGeom9b, dirty: llSt9.dirty }));
+    } catch (llErr9) {
+      await kkUnrouteAll();
+      suite.log('LL.9 AUTO-LAYOUT-DISCARD-01(J) changes during an in-flight Save: the sent coordinates are confirmed and the in-flight draft persists on the later discard',
+        false, 'LEG THREW: ' + String(llErr9 && llErr9.message).slice(0, 200));
+    } finally {
+      await kkUnrouteAll();
+    }
+
+    // ── SECTION MM: CYCLE-A-RECON-01 / CYCLE-A-RECON-02 (Owner 2026-12-17).
+    //       Controlled HTTP delays/garbles decide WHEN each write lands and whether
+    //       its outcome is readable; every geometry assertion reads REAL SERVER
+    //       STATE through an independent GET (llGeom/llStored), never DOM
+    //       appearance. MM.1/MM.2 cover the auto-layout draft generation across an
+    //       in-flight Save (RECON-01 cases A and B); MM.3/MM.4/MM.5 cover an
+    //       INDETERMINATE Layout PUT resolved against the server's ACTUAL
+    //       coordinates+viewport (RECON-02: landed / definitely-not-written /
+    //       unverifiable). The auto-layout button is never disabled by a save in
+    //       flight (only an empty canvas disables it), so the in-flight clicks
+    //       below are genuinely reachable — the RECON-01 window. All five legs use
+    //       a FRESH page (kkFreshPage) and kkUnrouteAll cleanup.
+    //
+    //       ROUTING (critical — a Playwright `*` glob does NOT span the `/` before
+    //       `layout`, so `**/api/v1/instructions/*` matches the Definition channel
+    //       but NOT the Layout channel). The Layout PUT is therefore intercepted
+    //       with its OWN pattern `**/api/v1/instructions/*/layout` (the KK.7/LL.9
+    //       pattern), and the Definition/verification channel with
+    //       `**/api/v1/instructions/*`. Holding the LAYOUT PUT open is what makes
+    //       the in-flight auto-layout click land DURING the write (RECON-01).
+    //
+    //       STATE MODEL (the basis of every assertion below). llPutLayout(llB)
+    //       seeds the SERVER with llB; llOpen loads it into the LIVE state.
+    //       llScramble changes only the LIVE state (the server is untouched), so
+    //       the pre-draft state an auto-layout captures is whatever the LIVE state
+    //       was at the click. A layout PUT sends the LIVE geometry at CLICK time;
+    //       an auto-layout clicked WHILE the layout PUT is in flight changes the
+    //       live state but NOT the already-serialized payload. «Выйти без
+    //       сохранения» (llDiscard) restores the pending baseline and writes it;
+    //       with NO pending baseline it writes the LIVE state (the 3.1 manual-move
+    //       contract). The auto-layout grid below is {84,396,720,1044} on x.
+
+    // MM.1 Test K (RECON-01 case A — NO baseline pending at the send): the scramble
+    //       S1 is first SAVED (server=S1, no auto-layout yet ⇒ baseline null). The
+    //       LAYOUT PUT of a second Save is held in flight; an auto-layout runs WHILE
+    //       it travels, capturing S1 as the baseline and producing a draft. The
+    //       commit must KEEP that captured baseline, so the later discard reverts
+    //       the server to S1 — never to the unsaved in-flight draft. (On the
+    //       unfixed code the commit nulls the baseline unconditionally and the
+    //       discard persists the in-flight draft instead.)
+    try {
+      await kkFreshPage();
+      await llPutLayout(llB, { zoom: 1, x: 0, y: 0 });
+      await llOpen();
+      await llScramble(llS1);
+      // First Save: commit the scramble S1 (no auto-layout ⇒ baseline stays null).
+      await llSave();
+      const llSrvS1 = await llGeom();
+      const llServerIsS1 = llEq(llSrvS1.blocks, llS1);
+      // Second Save: hold the LAYOUT PUT in flight; auto-layout runs WHILE it travels.
+      const llDelay1 = async (route) => {
+        await new Promise((r) => setTimeout(r, 1200));
+        await route.continue();
+      };
+      await page.route('**/api/v1/instructions/*/layout', llDelay1);
+      await page.locator('.ins-ed-save').click();
+      await sleep(350);
+      await llLayout();
+      await sleep(300);
+      const llPos1c = await llReadPos();
+      const llDraft1 = llNe(llPos1c, llS1);
+      await page.waitForFunction(() => !document.querySelector('.ins-ed-save').disabled, null, { timeout: 15000, polling: 100 });
+      await sleep(500);
+      await page.unroute('**/api/v1/instructions/*/layout', llDelay1);
+      // The in-flight auto-layout draft is NOT what the server holds: the layout
+      // PUT sent the pre-click S1, so the server still holds S1 after the commit.
+      const llSrv1m = await llGeom();
+      const llServerStillS1 = llEq(llSrv1m.blocks, llS1);
+      await llDiscard();
+      const llGeom1m = await llGeom();
+      const llReverted1 = llEq(llGeom1m.blocks, llS1);
+      const llNotDraft1 = !llEq(llGeom1m.blocks, llPos1c);
+      await llOpen();
+      const llReopenPos1m = await llReadPos();
+      const llReopen1m = llEq(llReopenPos1m, llS1);
+      await llCloseClean();
+      const ll1m_ok = llServerIsS1 && llDraft1 && llServerStillS1 && llReverted1 && llNotDraft1 && llReopen1m;
+      suite.log('MM.1 CYCLE-A-RECON-01(A) no baseline at send, auto-layout DURING an in-flight Layout PUT: the commit keeps the captured baseline, so the later discard (GET + reopen) reverts the server to the pre-draft S1, never the unsaved in-flight auto-layout draft',
+        ll1m_ok, JSON.stringify({ llServerIsS1, llDraft1, llServerStillS1, llReverted1, llNotDraft1, llReopen1m, llSrvS1, llPos1c, llSrv1m, llGeom1m, llReopenPos1m }));
+    } catch (llErr1m) {
+      await kkUnrouteAll();
+      suite.log('MM.1 CYCLE-A-RECON-01(A) auto-layout during an in-flight Save is reverted by the later discard',
+        false, 'LEG THREW: ' + String(llErr1m && llErr1m.message).slice(0, 200));
+    } finally {
+      await kkUnrouteAll();
+    }
+
+    // MM.2 Test L (RECON-01 case B — a baseline IS pending at the send): a scramble
+    //       S2 + auto-layout establish a pending baseline (S2) and the canonical
+    //       grid; a MANUAL arrangement M (≠ the canonical grid) is then made the live
+    //       state. The LAYOUT PUT of a Save (payload M) is held in flight; an
+    //       auto-layout runs WHILE it travels and produces the canonical grid (the
+    //       auto-layout is canonical — it yields {84,396,720,1044} from ANY start, so
+    //       the in-flight draft is the grid, genuinely different from the SENT M).
+    //       Confirmation of the write must NOT accept the in-flight grid as the saved
+    //       geometry: the commit re-targets the baseline to the SENT M, so the later
+    //       discard restores M — never the in-flight grid. (On the unfixed code the
+    //       commit nulls the baseline and the discard persists the in-flight grid.)
+    const llS2m = { ain: { x: 250, y: 560 }, acond: { x: 820, y: 130 }, aset: { x: 360, y: 210 }, aout: { x: 150, y: 470 } };
+    const llMm = { ain: { x: 480, y: 360 }, acond: { x: 520, y: 200 }, aset: { x: 360, y: 520 }, aout: { x: 700, y: 300 } };
+    try {
+      await kkFreshPage();
+      await llPutLayout(llB, { zoom: 1, x: 0, y: 0 });
+      await llOpen();
+      // Establish a pending baseline: scramble S2, then auto-layout (captures S2,
+      // produces the canonical grid).
+      await llScramble(llS2m);
+      await llLayout();
+      await sleep(400);
+      const llPosGrid = await llReadPos();
+      // A MANUAL arrangement M becomes the live state (M ≠ the canonical grid).
+      await llScramble(llMm);
+      const llPosM = await llReadPos();
+      const llMdiffGrid = llNe(llPosM, llPosGrid);
+      // Save (payload M): hold the LAYOUT PUT in flight; an auto-layout runs WHILE
+      // it travels and produces the canonical grid (≠ M).
+      const llDelay2m = async (route) => {
+        await new Promise((r) => setTimeout(r, 1200));
+        await route.continue();
+      };
+      await page.route('**/api/v1/instructions/*/layout', llDelay2m);
+      await page.locator('.ins-ed-save').click();
+      await sleep(350);
+      await llLayout();
+      await sleep(300);
+      const llPosInflight = await llReadPos();
+      const llInflightIsGrid = llEq(llPosInflight, llPosGrid);
+      await page.waitForFunction(() => !document.querySelector('.ins-ed-save').disabled, null, { timeout: 15000, polling: 100 });
+      await sleep(500);
+      await page.unroute('**/api/v1/instructions/*/layout', llDelay2m);
+      // The write confirmed the SENT M (the payload at click time), not the grid.
+      const llSrv2m = await llGeom();
+      const llServerIsM = llEq(llSrv2m.blocks, llPosM);
+      await llDiscard();
+      const llGeom2m = await llGeom();
+      const llRestoredM = llEq(llGeom2m.blocks, llPosM);
+      const llNotInflight = !llEq(llGeom2m.blocks, llPosInflight);
+      await llOpen();
+      const llReopenPos2m = await llReadPos();
+      const llReopen2m = llEq(llReopenPos2m, llPosM);
+      await llCloseClean();
+      const ll2m_ok = llMdiffGrid && llInflightIsGrid && llServerIsM && llRestoredM && llNotInflight && llReopen2m;
+      suite.log('MM.2 CYCLE-A-RECON-01(B) a baseline pending at send, an auto-layout DURING an in-flight Layout PUT of a manual arrangement M: confirmation does NOT accept the in-flight grid as saved geometry — the later discard (GET + reopen) restores the SENT M, never the in-flight grid',
+        ll2m_ok, JSON.stringify({ llMdiffGrid, llInflightIsGrid, llServerIsM, llRestoredM, llNotInflight, llReopen2m, llPosM, llPosGrid, llPosInflight, llSrv2m, llGeom2m }));
+    } catch (llErr2m) {
+      await kkUnrouteAll();
+      suite.log('MM.2 CYCLE-A-RECON-01(B) a new auto-layout during an in-flight Save is not accepted as saved geometry',
+        false, 'LEG THREW: ' + String(llErr2m && llErr2m.message).slice(0, 200));
+    } finally {
+      await kkUnrouteAll();
+    }
+
+    // MM.3 Test M (RECON-02 landed): an indeterminate Layout PUT whose write DID
+    //       land (the LAYOUT route forwards it via route.fetch, then garbles the
+    //       response). The verification GET succeeds and shows the sent grid1, so
+    //       the baseline is re-established against the confirmed state. The later
+    //       discard must therefore KEEP the LANDED grid1 — never destructively
+    //       revert to the stale pre-draft baseline S1. (On the unfixed code the
+    //       baseline stays S1 and the discard reverts the server to S1, overwriting
+    //       the arrangement that actually landed.)
+    try {
+      await kkFreshPage();
+      await llPutLayout(llB, { zoom: 1, x: 0, y: 0 });
+      await llOpen();
+      await llScramble(llS1);
+      await llLayout();
+      await sleep(400);
+      const llPosG1m = await llReadPos();
+      const llMovedM = llNe(llPosG1m, llS1);
+      // LAYOUT PUT: land the write on the real server, then garble the response so
+      // the outcome is INDETERMINATE to the client.
+      const llRoute3mL = async (route) => {
+        await route.fetch();
+        await route.fulfill({ status: 200, contentType: 'application/json', body: '' });
+      };
+      // Definition PUT: garbled so saveSemantic reports the indeterminate state and
+      // the editor stays open; the verification GET is NOT routed here (it is issued
+      // after the unroute, returning the REAL server state).
+      const llRoute3mD = async (route) => {
+        const req = route.request();
+        if (req.method() === 'PUT') {
+          await route.fulfill({ status: 200, contentType: 'application/json', body: '' });
+          return;
+        }
+        await route.continue();
+      };
+      await page.route('**/api/v1/instructions/*/layout', llRoute3mL);
+      await page.route('**/api/v1/instructions/*', llRoute3mD);
+      await page.locator('.ins-ed-save').click();
+      await sleep(2000);
+      const llSt3m = await page.evaluate(() => ({
+        open: document.getElementById('ins-editor-host').style.display === 'flex',
+        toasts: Array.from(document.querySelectorAll('.toast')).map((t) => t.textContent),
+      }));
+      await page.unroute('**/api/v1/instructions/*/layout', llRoute3mL);
+      await page.unroute('**/api/v1/instructions/*', llRoute3mD);
+      // The verification GET (now unrouted) confirms the server holds grid1, and
+      // the editor stayed open on the indeterminate outcome.
+      const llSrv3m = await llGeom();
+      const llLanded3m = llEq(llSrv3m.blocks, llPosG1m);
+      const llOpen3m = llSt3m.open;
+      // The discard must KEEP the landed grid1, not revert to the stale S1.
+      await llDiscard();
+      const llGeom3m = await llGeom();
+      const llKeptG1 = llEq(llGeom3m.blocks, llPosG1m);
+      const llNotStaleS1 = !llEq(llGeom3m.blocks, llS1);
+      await llCloseClean();
+      const ll3m_ok = llMovedM && llLanded3m && llOpen3m && llKeptG1 && llNotStaleS1;
+      suite.log('MM.3 CYCLE-A-RECON-02(landed) an indeterminate Layout PUT whose write LANDED (verified GET): the editor stays open and the later discard (GET) KEEPS the landed grid1, never destructively reverts to the stale pre-draft baseline S1',
+        ll3m_ok, JSON.stringify({ llMovedM, llLanded3m, llOpen3m, llKeptG1, llNotStaleS1, llPosG1m, llSrv3m, llGeom3m }));
+    } catch (llErr3m) {
+      await kkUnrouteAll();
+      suite.log('MM.3 CYCLE-A-RECON-02(landed) an indeterminate Layout PUT that landed is not destructively reverted',
+        false, 'LEG THREW: ' + String(llErr3m && llErr3m.message).slice(0, 200));
+    } finally {
+      await kkUnrouteAll();
+    }
+
+    // MM.4 Test N (RECON-02 definitely-not-written): an indeterminate Layout PUT
+    //       whose write did NOT land (garbled response, route NOT forwarded). The
+    //       verification GET succeeds and shows the OLD llB, proving the write
+    //       definitely did not occur, so the pending baseline (S1) stays the
+    //       correct discard target: the discard reverts to S1, never to the draft.
+    try {
+      await kkFreshPage();
+      await llPutLayout(llB, { zoom: 1, x: 0, y: 0 });
+      await llOpen();
+      await llScramble(llS1);
+      await llLayout();
+      await sleep(400);
+      const llPos4m = await llReadPos();
+      const llMoved4m = llNe(llPos4m, llS1);
+      // LAYOUT PUT → unreadable response (INDETERMINATE), NOT forwarded.
+      const llRoute4mL = async (route) => {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: '' });
+      };
+      // Definition PUT garbled so the editor stays open; the verification GET is
+      // NOT routed and returns the REAL (old llB) state.
+      const llRoute4mD = async (route) => {
+        const req = route.request();
+        if (req.method() === 'PUT') {
+          await route.fulfill({ status: 200, contentType: 'application/json', body: '' });
+          return;
+        }
+        await route.continue();
+      };
+      await page.route('**/api/v1/instructions/*/layout', llRoute4mL);
+      await page.route('**/api/v1/instructions/*', llRoute4mD);
+      await page.locator('.ins-ed-save').click();
+      await sleep(2000);
+      const llSt4m = await page.evaluate(() => ({
+        open: document.getElementById('ins-editor-host').style.display === 'flex',
+        dirty: (document.querySelector('.ins-ed-state') || {}).className || '',
+        toasts: Array.from(document.querySelectorAll('.toast')).map((t) => t.textContent),
+      }));
+      await page.unroute('**/api/v1/instructions/*/layout', llRoute4mL);
+      await page.unroute('**/api/v1/instructions/*', llRoute4mD);
+      // The write definitely did NOT land: the server still holds the OLD llB.
+      const llSrv4m = await llGeom();
+      const llNotLanded4m = !llEq(llSrv4m.blocks, llPos4m);
+      const llStillB4m = llEq(llSrv4m.blocks, llB);
+      // The pending baseline (S1) is the correct discard target.
+      await llDiscard();
+      const llGeom4m = await llGeom();
+      const llReverted4m = llEq(llGeom4m.blocks, llS1);
+      const llNotDraft4m = !llEq(llGeom4m.blocks, llPos4m);
+      await llCloseClean();
+      const ll4m_ok = llMoved4m && llNotLanded4m && llStillB4m && llSt4m.open && llReverted4m && llNotDraft4m;
+      suite.log('MM.4 CYCLE-A-RECON-02(not-written) an indeterminate Layout PUT whose write definitely did NOT occur (the verification GET shows the old llB): the pending baseline stays the correct discard target and the discard (GET) reverts to the pre-draft S1, never the draft',
+        ll4m_ok, JSON.stringify({ llMoved4m, llNotLanded4m, llStillB4m, open: llSt4m.open, llReverted4m, llNotDraft4m, llPos4m, llSrv4m, llGeom4m }));
+    } catch (llErr4m) {
+      await kkUnrouteAll();
+      suite.log('MM.4 CYCLE-A-RECON-02(not-written) an indeterminate Layout PUT that definitely did not land keeps the correct discard target',
+        false, 'LEG THREW: ' + String(llErr4m && llErr4m.message).slice(0, 200));
+    } finally {
+      await kkUnrouteAll();
+    }
+
+    // MM.5 Test O (RECON-02 unverifiable + Owner clarification 2026-12-17): an
+    //       indeterminate Layout PUT whose write may have LANDED (the network
+    //       accepted it) AND a failing verification GET — the outcome CANNOT be
+    //       established. The ratified RECON-02 contract forbids reverting
+    //       potentially-saved data on an indeterminate outcome, so «Выйти без
+    //       сохранения» must NOT blindly overwrite the arrangement the server may
+    //       already hold with the stale pending baseline. The discard is therefore
+    //       REFUSED: the draft and the editor stay open, a clear warning is shown,
+    //       NO further Layout PUT is sent, and the server KEEPS the arrangement it
+    //       already holds. (The previous MM.5 only proved there was no auto-retry
+    //       BEFORE the discard and unrouted the Layout channel before discarding,
+    //       so it never observed the discard's own write — it even asserted the
+    //       destructive revert to S1 as the expected outcome.) Every geometry
+    //       assertion reads SERVER STATE through an independent Node-side GET.
+    try {
+      await kkFreshPage();
+      await llPutLayout(llB, { zoom: 1, x: 0, y: 0 });
+      await llOpen();
+      await llScramble(llS1);
+      await llLayout();
+      await sleep(400);
+      const llPos5m = await llReadPos();
+      const llMoved5m = llNe(llPos5m, llS1);
+      // The deterministic canonical auto-layout grid — the arrangement the save
+      // sends and that LANDS on the server even though its response is lost.
+      const llGrid5m = { ain: { x: 84, y: 84 }, acond: { x: 396, y: 84 }, aset: { x: 720, y: 84 }, aout: { x: 1044, y: 84 } };
+      let llPut5m = 0;
+      let llPhase5m = 'save';
+      // LAYOUT PUT: during the save, land it (route.fetch) then garble the
+      // response → INDETERMINATE; during the discard, count it and forward it so
+      // a destructive write would actually reach the server and be observed.
+      const llRoute5mL = async (route) => {
+        llPut5m++;
+        if (llPhase5m === 'save') {
+          await route.fetch();
+          await route.fulfill({ status: 200, contentType: 'application/json', body: '' });
+        } else {
+          await route.continue();
+        }
+      };
+      // The Definition PUT + the verification GET are BOTH garbled during the
+      // save, so the server state cannot be read and the outcome stays UNCONFIRMED.
+      const llRoute5mD = async (route) => {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: '' });
+      };
+      await page.route('**/api/v1/instructions/*/layout', llRoute5mL);
+      await page.route('**/api/v1/instructions/*', llRoute5mD);
+      await page.locator('.ins-ed-save').click();
+      await sleep(2000);
+      const llSt5m = await page.evaluate(() => ({
+        open: document.getElementById('ins-editor-host').style.display === 'flex',
+        dirty: (document.querySelector('.ins-ed-state') || {}).className || '',
+        toasts: Array.from(document.querySelectorAll('.toast')).map((t) => t.textContent),
+      }));
+      const llKeptDraft5m = llSt5m.open && llSt5m.dirty.indexOf('is-dirty') >= 0;
+      const llReported5m = llSt5m.toasts.some((t) => /не удалось подтвердить|could not confirm/i.test(t));
+      // No destructive auto-retry DURING the save: exactly one Layout PUT.
+      const llNoRetry5m = llPut5m === 1;
+      // The arrangement the save sent has ALREADY LANDED on the server (an
+      // independent GET, never browser-intercepted) even though the outcome is
+      // unconfirmed — this is the potentially-saved data the discard must not
+      // overwrite.
+      const llBefore5m = await llGeom();
+      const llBeforeIsGrid5m = llEq(llBefore5m.blocks, llGrid5m);
+      // Switch to the discard phase: stop garbling the verification GET (so
+      // llGeom reads the real server) but KEEP the counting Layout route so the
+      // discard's own write — if any — is observed and reaches the server.
+      llPhase5m = 'discard';
+      await page.unroute('**/api/v1/instructions/*', llRoute5mD);
+      // Clear any lingering toast so the discard's own warning is isolated.
+      await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
+      // «Выйти без сохранения» through the existing dirty guard.
+      await page.locator('.ins-ed-cancel').click();
+      const llModal5m = await waitFor(async () => page.evaluate(() => { const m = document.getElementById('ins-editor-discard-modal'); return !!(m && m.style.display === 'flex'); }), 6000);
+      if (llModal5m) await page.locator('#ins-editor-discard-modal [data-act="discard"]').click();
+      await sleep(1200);
+      const llAfterSt5m = await page.evaluate(() => ({
+        open: document.getElementById('ins-editor-host').style.display === 'flex',
+        dirty: (document.querySelector('.ins-ed-state') || {}).className || '',
+        toasts: Array.from(document.querySelectorAll('.toast')).map((t) => t.textContent),
+      }));
+      const llStillOpen5m = llAfterSt5m.open;
+      const llDraftKept5m = llAfterSt5m.open && llAfterSt5m.dirty.indexOf('is-dirty') >= 0;
+      const llWarned5m = llAfterSt5m.toasts.some((t) => /не удалось подтвердить|could not confirm/i.test(t));
+      // The decisive check: NO destructive write after the discard attempt — the
+      // discard sent no further Layout PUT and the server still holds the landed
+      // arrangement, never the stale pending baseline S1.
+      const llNoDestructiveWrite5m = llPut5m === 1;
+      const llAfter5m = await llGeom();
+      const llServerPreserved5m = llEq(llAfter5m.blocks, llGrid5m);
+      // Cleanup: the discard was refused, so the editor is still open with a
+      // dirty draft. Re-save (the GET is no longer garbled) to confirm and clear
+      // the dirty/unconfirmed state, then close cleanly so the fixture cleanup
+      // below reloads without a beforeunload guard.
+      if (llAfterSt5m.open) {
+        await page.locator('.ins-ed-save').click();
+        await waitFor(async () => !((await page.evaluate(() => ((document.querySelector('.ins-ed-state') || {}).className || '').indexOf('is-dirty') >= 0))), 8000);
+        await sleep(400);
+      }
+      await llCloseClean();
+      const ll5m_ok = llMoved5m && llKeptDraft5m && llReported5m && llNoRetry5m && llBeforeIsGrid5m && llStillOpen5m && llDraftKept5m && llWarned5m && llNoDestructiveWrite5m && llServerPreserved5m;
+      suite.log('MM.5 CYCLE-A-RECON-02(unverifiable, Owner clarification 2026-12-17) an indeterminate Layout PUT whose write LANDED (independent GET) with a FAILING verification GET: the discard is refused — the draft and editor stay open, a warning is shown, NO further Layout PUT is sent and the server KEEPS the landed arrangement, never destructively reverting it to the stale pending baseline S1',
+        ll5m_ok, JSON.stringify({ llMoved5m, llKeptDraft5m, llReported5m, llNoRetry5m, llBeforeIsGrid5m, llStillOpen5m, llDraftKept5m, llWarned5m, llNoDestructiveWrite5m, llServerPreserved5m, llPut5m, llPos5m, before: llBefore5m.blocks, after: llAfter5m.blocks }));
+    } catch (llErr5m) {
+      await kkUnrouteAll();
+      suite.log('MM.5 CYCLE-A-RECON-02(unverifiable) an unverifiable indeterminate Layout PUT never destructively overwrites potentially-landed geometry on discard',
+        false, 'LEG THREW: ' + String(llErr5m && llErr5m.message).slice(0, 200));
+    } finally {
+      await kkUnrouteAll();
+    }
+
+    // Cleanup: remove the fixture and restore the list view exactly as the KK
+    // cleanup left it, so H.1/H.2 observe the same clean session state.
+    await api('DELETE', '/api/v1/instructions/' + llId);
     await page.reload({ waitUntil: 'networkidle' });
     await page.evaluate(() => window.navigate('instructions'));
     await waitFor(async () => (await page.locator('#instructions-body tr').count()) > 0);

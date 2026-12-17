@@ -912,20 +912,18 @@ a table; on narrow screens it reflows into compact cards automatically.
 > increment its revision. Graph changes are stored only through **Save**; leaving with unsaved
 > changes asks what to do. A comment or color draft follows the same guard: it marks the editor
 > unsaved, **Save** persists it, «Stay» keeps the draft in the editor, and «Leave without saving» reverts the
-> draft to the stored value — block coordinates and the view position are still saved on close in every
-> case. Escape closes one effect per press: an open information hint first, then the selection, then the
+> draft to the stored value — block coordinates and the view position are still saved on close, with a single exception: an arrangement produced by an **unsaved Auto-layout** click is reverted by «Leave without saving» to the state before that click — manual moves made before the click are part of that state and survive, moves made after it are discarded with the draft, and a confirmed **Save** makes the new arrangement the new starting point. Escape closes one effect per press: an open information hint first, then the selection, then the
 > editor. The «Blocks» and «Properties» panels, like the main menu, collapse
 > independently (the state is stored in the browser). Once the canvas carries
 > blocks, the canvas control bar offers an **Auto-layout** action (I-5B) as its
-> last element, right after **Reset**: one click arranges the blocks in layers
+> last element, right after the **reset-zoom** icon: one click arranges the blocks in layers
 > along the connection direction — entry blocks first, every connection pointing
 > left to right — and centers the whole graph in the viewport. Blocks that carry
 > no connection at all are placed as one compact group below the connected graph,
 > at even spacing and without overlapping anything; the arrangement is
 > deterministic, so repeating the action reproduces exactly the same result. It
 > is a layout-only change: it never affects execution and never increments the
-> revision, and like any other arrangement it is kept only through **Save** (the
-> action is disabled while the canvas is empty). A field whose registry type
+> revision, and it is kept through **Save**; an arrangement that was never saved is reverted by «Leave without saving», which restores the coordinates and the view exactly as they were before the click (the action is disabled while the canvas is empty). A field whose registry type
 > declares a name pattern — the variable name of «Set variable» — is checked
 > locally before the save is sent: an invalid or empty value is flagged with a
 > red border and a short localized message under the field, the entered data is
@@ -933,9 +931,18 @@ a table; on narrow screens it reflows into compact cards automatically.
 > detailed rules of a field (the allowed characters, the first-character
 > restriction, the maximum length and whether the field accepts `{{…}}`
 > references) live in the single ⓘ hint beside its label, so no standing
-> reference text sits under the field. The editor top bar also carries the
+> reference text sits under the field.
+> When the server rejects a save, the report names what was and was not stored:
+> positions, comments and connection colors are committed before the definition,
+> so a rejected definition lists the saved and the unsaved channels instead of
+> failing bare, and the entered data is kept with the editor still open. When an
+> outcome cannot be read, the editor says the state is not confirmed rather than
+> guessing it, and edits made during a save already in flight are reported as not
+> saved. «Leave without saving» reverts a draft to the last value the server
+> confirmed, not the one the editor opened with.
+> The editor top bar also carries the
 > application's own **theme** and **language** controls, between the save state
-> and «Cancel»: they are the same shared controls as the sidebar footer, they
+> and «Exit»: they are the same shared controls as the sidebar footer, they
 > switch in place without leaving the editor, reloading, saving or creating a
 > revision, and they never mark the instruction as changed. Next to a block name an info button appears
 > **only** when the block carries a user comment, and its hint shows that comment — the block type
