@@ -217,9 +217,9 @@ function collectDomInPage(arg) {
     const mk = mrow.querySelector('.model-progress');
     out.model = Object.assign(badgeOf(mrow) || { cls: '', text: '', title: '' }, {
       transitional: !!mrow.querySelector('.model-transitional'),
-      stopBtn: !!mrow.querySelector('.icon-btn[onclick*="stopModel("]'),
-      startBtn: !!mrow.querySelector('.icon-btn[onclick*="startModel("]'),
-      restartBtn: !!mrow.querySelector('.icon-btn[onclick*="restartModel("]'),
+      stopBtn: !!mrow.querySelector('.icon-btn[data-action="stopModel"]'),
+      startBtn: !!mrow.querySelector('.icon-btn[data-action="startModel"]'),
+      restartBtn: !!mrow.querySelector('.icon-btn[data-action="restartModel"]'),
       stripText: strip ? (strip.textContent || '').trim() : null,
       // ADR 022: the transition indicator must be decorative — no text, no name of
       // any kind (title/data-tooltip/aria-label would re-introduce the state word as
@@ -566,9 +566,9 @@ async function runInterval(c, spec) {
 }
 
 function triggerSelector(spec, inst) {
-  if (spec.kind === 'pipeline') return `#pipeline-list .icon-btn[onclick="stopPipeline('${spec.pipelineId}')"]`;
-  if (spec.view === 'adv-instances') return `#adv-instances-body .icon-btn[onclick="stopInstance('${inst.id}')"]`;
-  return `#model-list .icon-btn[onclick="stopModel('${spec.modelId}')"]`;
+  if (spec.kind === 'pipeline') return `#pipeline-list .icon-btn[data-action="stopPipeline"][data-id="${spec.pipelineId}"]`;
+  if (spec.view === 'adv-instances') return `#adv-instances-body .icon-btn[data-action="stopInstance"][data-id="${inst.id}"]`;
+  return `#model-list .icon-btn[data-action="stopModel"][data-id="${spec.modelId}"]`;
 }
 
 function installCapture(page, capture, instId, stopUrl) {

@@ -307,7 +307,7 @@ async function main() {
     await page.evaluate(() => window.navigate('pipelines'));
     await page.waitForTimeout(400);
     await page.evaluate(() => {
-      const btn = document.querySelector('#pipeline-list .icon-btn[onclick*="editPipeline"]');
+      const btn = document.querySelector('#pipeline-list .icon-btn[data-action="editPipeline"]');
       if (btn) btn.click();
     });
     await page.waitForTimeout(500);

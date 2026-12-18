@@ -111,12 +111,12 @@ async function main() {
     await page.waitForTimeout(600);
     const rtCopyInfo = await page.evaluate((id) => {
       const row = Array.from(document.querySelectorAll('#adv-runtimes-body tr'))
-        .find(tr => tr.querySelector(`[onclick*="editRuntime('${id}')"]`));
+        .find(tr => tr.querySelector(`[data-action="editRuntime"][data-id="${id}"]`));
       if (!row) return { found: false };
       const btns = Array.from(row.querySelectorAll('.actions-cell button'));
-      const copyBtn = row.querySelector(`[onclick*="copyRuntime('${id}')"]`);
-      const editBtn = row.querySelector(`[onclick*="editRuntime('${id}')"]`);
-      const delBtn = row.querySelector(`[onclick*="deleteRuntime('${id}')"]`);
+      const copyBtn = row.querySelector(`[data-action="copyRuntime"][data-id="${id}"]`);
+      const editBtn = row.querySelector(`[data-action="editRuntime"][data-id="${id}"]`);
+      const delBtn = row.querySelector(`[data-action="deleteRuntime"][data-id="${id}"]`);
       const idxOf = (el) => btns.indexOf(el);
       return {
         found: true,
@@ -200,7 +200,7 @@ async function main() {
     // ═══ SECTION 2: Model copy (EN) ═══
     await page.evaluate(() => window.navigate('models'));
     await page.waitForTimeout(600);
-    const mdlCopyBtn = await page.$(`#model-list [onclick*="copyModel('${mdlId}')"]`);
+    const mdlCopyBtn = await page.$(`#model-list [data-action="copyModel"][data-id="${mdlId}"]`);
     suite.log('2.1 Copy button present in the model row', !!mdlCopyBtn);
     if (mdlCopyBtn) {
       const mdlBtnLabel = await mdlCopyBtn.evaluate(el => el.getAttribute('data-tooltip') || el.getAttribute('aria-label') || '');
@@ -279,7 +279,7 @@ async function main() {
     // ═══ SECTION 3: Pipeline copy (EN) ═══
     await page.evaluate(() => window.navigate('pipelines'));
     await page.waitForTimeout(600);
-    const plCopyBtn = await page.$(`#pipeline-list [onclick*="copyPipeline('${plId}')"]`);
+    const plCopyBtn = await page.$(`#pipeline-list [data-action="copyPipeline"][data-id="${plId}"]`);
     suite.log('3.1 Copy button present in the pipeline row', !!plCopyBtn);
     await page.evaluate((id) => window.copyPipeline(id), plId);
     await page.waitForTimeout(400);
@@ -331,7 +331,7 @@ async function main() {
     await page.waitForTimeout(800);
     await page.evaluate(() => window.navigate('adv-runtimes'));
     await page.waitForTimeout(600);
-    const ruCopyBtn = await page.$(`#adv-runtimes-body [onclick*="copyRuntime('${rtId}')"]`);
+    const ruCopyBtn = await page.$(`#adv-runtimes-body [data-action="copyRuntime"][data-id="${rtId}"]`);
     const ruCopyLabel = ruCopyBtn ? await ruCopyBtn.evaluate(el => el.getAttribute('data-tooltip') || el.getAttribute('aria-label') || '') : '';
     suite.log('4.1 RU copy label «Копировать»', ruCopyLabel === 'Копировать', `label=${JSON.stringify(ruCopyLabel)}`);
     await page.evaluate((id) => window.copyRuntime(id), rtId);
@@ -349,7 +349,7 @@ async function main() {
     await page.waitForTimeout(300);
     await page.evaluate(() => window.navigate('models'));
     await page.waitForTimeout(600);
-    const ruMdlCopyLabel = await page.$eval(`#model-list [onclick*="copyModel('${mdlId}')"]`,
+    const ruMdlCopyLabel = await page.$eval(`#model-list [data-action="copyModel"][data-id="${mdlId}"]`,
       el => el.getAttribute('data-tooltip') || el.getAttribute('aria-label') || '').catch(() => '');
     suite.log('4.4 RU model copy label «Копировать»', ruMdlCopyLabel === 'Копировать', `label=${JSON.stringify(ruMdlCopyLabel)}`);
     await page.evaluate((id) => window.copyModel(id), mdlId);

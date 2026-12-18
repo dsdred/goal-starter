@@ -251,14 +251,14 @@ async function main() {
     await page.evaluate(() => window.navigate('commands'));
     await page.waitForTimeout(600);
     const missingRow = await page.evaluate((id) => {
-      const tr = Array.from(document.querySelectorAll('#commands-body tr')).find(tr => tr.querySelector(`[onclick*="'${id}'"]`));
+      const tr = Array.from(document.querySelectorAll('#commands-body tr')).find(tr => tr.querySelector(`[data-id="${id}"]`));
       if (!tr) return { found: false };
       return {
         found: true,
-        runPresent: !!tr.querySelector('[onclick*="runCommand"]'),
-        hasEdit: !!tr.querySelector('[onclick*="openCommandModal"]'),
-        hasCopy: !!tr.querySelector('[onclick*="copyCommand"]'),
-        hasDelete: !!tr.querySelector('[onclick*="deleteCommand"]'),
+        runPresent: !!tr.querySelector('[data-action="runCommand"]'),
+        hasEdit: !!tr.querySelector('[data-action="openCommandModal"]'),
+        hasCopy: !!tr.querySelector('[data-action="copyCommand"]'),
+        hasDelete: !!tr.querySelector('[data-action="deleteCommand"]'),
         badge: tr.querySelector('.status-badge') ? tr.querySelector('.status-badge').textContent : null,
       };
     }, cmdA);
@@ -495,8 +495,8 @@ async function main() {
     await page.evaluate(() => window.navigate('commands'));
     await page.waitForTimeout(600);
     const restoredRow = await page.evaluate((id) => {
-      const tr = Array.from(document.querySelectorAll('#commands-body tr')).find(tr => tr.querySelector(`[onclick*="'${id}'"]`));
-      const runBtn = tr ? tr.querySelector('[onclick*="runCommand"]') : null;
+      const tr = Array.from(document.querySelectorAll('#commands-body tr')).find(tr => tr.querySelector(`[data-id="${id}"]`));
+      const runBtn = tr ? tr.querySelector('[data-action="runCommand"]') : null;
       return { runPresent: !!runBtn, runEnabled: runBtn ? !runBtn.disabled : false };
     }, cmdA);
     suite.log('E.5 Re-pointing to a valid target restores execution (target_missing=false, Run enabled)',
@@ -586,13 +586,13 @@ async function main() {
     await page.evaluate(() => window.navigate('commands'));
     await page.waitForTimeout(600);
     const desk = await page.evaluate((id) => {
-      const tr = Array.from(document.querySelectorAll('#commands-body tr')).find(tr => tr.querySelector(`[onclick*="'${id}'"]`));
+      const tr = Array.from(document.querySelectorAll('#commands-body tr')).find(tr => tr.querySelector(`[data-id="${id}"]`));
       if (!tr) return { found: false };
       const nameCell = tr.querySelector('td.cmd-name');
       const targetName = tr.querySelector('.cmd-target-name');
       const targetType = tr.querySelector('.cmd-target-type');
       const actionGroup = tr.querySelector('.action-group');
-      const order = Array.from(tr.querySelectorAll('.action-group button')).map(b => b.getAttribute('onclick') || '');
+      const order = Array.from(tr.querySelectorAll('.action-group button')).map(b => b.getAttribute('data-action') || '');
       return {
         found: true,
         nameNowrap: nameCell ? getComputedStyle(nameCell).whiteSpace === 'nowrap' : false,
@@ -744,16 +744,16 @@ async function main() {
 
     // ═══ N. Missing-target Run is absent (not disabled) + right-aligned actions ═══
     const nRow = await page.evaluate((id) => {
-      const tr = Array.from(document.querySelectorAll('#commands-body tr')).find(tr => tr.querySelector(`[onclick*="'${id}'"]`));
+      const tr = Array.from(document.querySelectorAll('#commands-body tr')).find(tr => tr.querySelector(`[data-id="${id}"]`));
       if (!tr) return { found: false };
       const groupBtns = Array.from(tr.querySelectorAll('.action-group button'));
       const group = tr.querySelector('.action-group');
       return {
         found: true,
-        runPresent: !!tr.querySelector('[onclick*="runCommand"]'),
-        hasEdit: !!tr.querySelector('[onclick*="openCommandModal"]'),
-        hasCopy: !!tr.querySelector('[onclick*="copyCommand"]'),
-        hasDelete: !!tr.querySelector('[onclick*="deleteCommand"]'),
+        runPresent: !!tr.querySelector('[data-action="runCommand"]'),
+        hasEdit: !!tr.querySelector('[data-action="openCommandModal"]'),
+        hasCopy: !!tr.querySelector('[data-action="copyCommand"]'),
+        hasDelete: !!tr.querySelector('[data-action="deleteCommand"]'),
         btnCount: groupBtns.length,
         rightAligned: group ? getComputedStyle(group).justifyContent === 'flex-end' : false,
       };
@@ -773,8 +773,8 @@ async function main() {
     await page.evaluate(() => window.navigate('commands'));
     await page.waitForTimeout(600);
     const nRestored = await page.evaluate((id) => {
-      const tr = Array.from(document.querySelectorAll('#commands-body tr')).find(tr => tr.querySelector(`[onclick*="'${id}'"]`));
-      return { runPresent: !!(tr && tr.querySelector('[onclick*="runCommand"]')) };
+      const tr = Array.from(document.querySelectorAll('#commands-body tr')).find(tr => tr.querySelector(`[data-id="${id}"]`));
+      return { runPresent: !!(tr && tr.querySelector('[data-action="runCommand"]')) };
     }, cmrId);
     const cmrNow = (await api('GET', `/api/v1/commands/${cmrId}`)).data;
     suite.log('N.3 Re-pointing a missing-target command to a valid target restores the Run action',

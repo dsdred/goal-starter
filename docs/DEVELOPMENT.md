@@ -261,3 +261,23 @@ reviews complete, and publishing a report in this repository is an Owner decisio
 
 The required checks above are **unchanged** by MMRR: it adds a review gate and does not replace
 `gofmt`, `go test`, `go test -race`, `go vet`, the build checks or the browser acceptance suites.
+
+Cycle status record (2026-12-18, v2.4.0): **Cycle A is CLOSED** — commit `679c53f` published
+(`origin/main == 679c53f`) with a green exact-SHA CI (run `50148493053`, attempt 1, 7/7 jobs;
+browser raw census 1906 PASS / 0 FAIL / 0 SKIP). **Cycle B (MMRR-009) diagnostic review is
+recorded** — production code unchanged, fix not implemented, awaiting Owner adjudication.
+**Cycle B update (2026-12-18, later the same day): the Owner APPROVED the diagnostic review and
+authorized the implementation (F1/F2/F3); the fix is IMPLEMENTED in the worktree — client-only
+`internal/webui/static/app.js` (escAttr for every attribute sink + identifiers-as-data via
+data-action/data-id and ONE delegated listener for the inline-handler class), the SECTION 16B
+regression legs are green RED→GREEN on identical test bytes (170|155|15 → 170|170|0), the 8
+existing browser suites whose selectors targeted the old onclick contract were adapted
+(disclosed test-side consequence), Windows REG4 is 615/615 green and the WSL legs are running on
+hash-verified synced bytes. The acceptance stand :19641 is prepared. STOP at the Cycle B Owner
+Acceptance Gate; commit/push/tag/release NOT authorized. Full record: the `CYCLE-B-IMPL` bullet
+in `BACKLOG.md` and `docs/agent/HANDOVER.md`.**
+**MMRR remains `REQUIRED BEFORE RELEASE`**: Cycles B–E, the MMRR-06 targeted re-review and the
+MMRR-07 release gate are not complete; v2.4.0 must not be tagged. The full records live in
+`BACKLOG.md` (Cycle A closure + Cycle B sections) and `docs/agent/HANDOVER.md`.
+
+Cycle B acceptance and Commit Gate (2026-12-18): Owner Acceptance completed 9/9 PASS on stand :19641. The full 23-suite browser chain on the final Commit Gate bytes finished 22/23 green (TOTAL 1928, PASS 1927, FAIL 1, SKIP 0); the single FAIL (acceptance A.1, history-representation probe) is classified read-only as an intermittent timing/fixture race unrelated to the Cycle B diff and stays FAIL pending the Owner disposition. The WSL stopping-suite FAIL keeps its implementation-layer classification (intermittent WSL fixture race, class-C test debt). Two pre-existing UX observations registered and deferred to the next release (SERVICES-TRUNC-HINT-01, PIPELINE-REFRESH-FLICKER-01). The evidence manifest is sealed with the Commit Gate layer at `E:\tmp\mmrr-cycle-b\EVIDENCE-MANIFEST.txt`. Commit remains NOT authorized; v2.4.0 must not be tagged while MMRR is `REQUIRED BEFORE RELEASE`.

@@ -126,7 +126,7 @@ async function main() {
     await page.waitForTimeout(500);
 
     // ═══ SECTION 1: canonical info button + goaltip dismissal contract ═══
-    const infoBtn = page.locator('#model-list button.ctx-info[onclick*="copyModel"]').first();
+    const infoBtn = page.locator('#model-list button.ctx-info[data-action="copyModel"]').first();
     const ib = await infoBtn.evaluate(el => ({
       tag: el.tagName,
       type: el.getAttribute('type'),
@@ -148,11 +148,11 @@ async function main() {
 
     // The 3 s model refresh re-renders the row, so every focus/click re-resolves
     // the trigger and the focus probe queries the live DOM.
-    const copyBtn = () => page.locator('#model-list button.ctx-info[onclick*="copyModel"]').first();
+    const copyBtn = () => page.locator('#model-list button.ctx-info[data-action="copyModel"]').first();
     const focusProbe = () => page.evaluate(() => ({
       tip: document.getElementById('goaltip').classList.contains('visible'),
-      focusOnTrigger: !!document.querySelector('#model-list button.ctx-info[onclick*="copyModel"]')
-        && document.activeElement === document.querySelector('#model-list button.ctx-info[onclick*="copyModel"]'),
+      focusOnTrigger: !!document.querySelector('#model-list button.ctx-info[data-action="copyModel"]')
+        && document.activeElement === document.querySelector('#model-list button.ctx-info[data-action="copyModel"]'),
     }));
 
     // Focus the trigger; Escape dismisses without moving focus.
@@ -184,7 +184,7 @@ async function main() {
     // live element in one evaluate, because the 3 s model refresh re-renders
     // the row and a Playwright action click would race the re-render.
     const domClickCopy = () => page.evaluate(() => {
-      const el = document.querySelector('#model-list button.ctx-info[onclick*="copyModel"]');
+      const el = document.querySelector('#model-list button.ctx-info[data-action="copyModel"]');
       if (el) el.click();
       return !!el;
     });

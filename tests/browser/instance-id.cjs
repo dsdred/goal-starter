@@ -167,24 +167,24 @@ async function main() {
     const routing = await page.evaluate((wantIds) => {
       const out = [];
       document.querySelectorAll('#adv-instances-body tr').forEach(tr => {
-        const stop = tr.querySelector(".icon-btn[onclick*='stopInstance(']");
-        const restart = tr.querySelector(".icon-btn[onclick*='restartInstance(']");
-        const logs = tr.querySelector(".icon-btn[onclick*='viewInstanceLogs(']");
+        const stop = tr.querySelector(".icon-btn[data-action='stopInstance']");
+        const restart = tr.querySelector(".icon-btn[data-action='restartInstance']");
+        const logs = tr.querySelector(".icon-btn[data-action='viewInstanceLogs']");
         if (stop && restart && logs) {
           out.push({
-            stop: stop.getAttribute('onclick'),
-            restart: restart.getAttribute('onclick'),
-            logs: logs.getAttribute('onclick'),
+            stop: stop.getAttribute('data-id'),
+            restart: restart.getAttribute('data-id'),
+            logs: logs.getAttribute('data-id'),
           });
         }
       });
-      return out.filter(r => wantIds.some(id => r.stop.includes("'" + id + "'")));
+      return out.filter(r => wantIds.includes(r.stop));
     }, ids);
-    suite.log('4.1 Stop targets the FULL instance id', routing.length === 3 && routing.every(r => ids.some(id => r.stop.includes("'" + id + "'"))),
+    suite.log('4.1 Stop targets the FULL instance id', routing.length === 3 && routing.every(r => ids.includes(r.stop)),
       `samples=${JSON.stringify(routing.slice(0, 1).map(r => r.stop))}`);
-    suite.log('4.2 Restart targets the FULL instance id', routing.length === 3 && routing.every(r => ids.some(id => r.restart.includes("'" + id + "'"))),
+    suite.log('4.2 Restart targets the FULL instance id', routing.length === 3 && routing.every(r => ids.includes(r.restart)),
       `samples=${JSON.stringify(routing.slice(0, 1).map(r => r.restart))}`);
-    suite.log('4.3 Logs action targets the FULL instance id', routing.length === 3 && routing.every(r => ids.some(id => r.logs.includes("'" + id + "'"))),
+    suite.log('4.3 Logs action targets the FULL instance id', routing.length === 3 && routing.every(r => ids.includes(r.logs)),
       `samples=${JSON.stringify(routing.slice(0, 1).map(r => r.logs))}`);
 
     // ═══ SECTION 5: Launch History keeps full id reachable ═══

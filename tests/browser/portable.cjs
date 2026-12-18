@@ -933,6 +933,519 @@ async function main() {
     suite.log('16.2 Warning mentions Args', warningText.includes('Args'));
     suite.log('16.3 Warning mentions environment values', warningText.toLowerCase().includes('значения') || warningText.includes('VALUES'));
 
+    // ═══ SECTION 16B: XSS sink safety (CYCLE-B / MMRR-009 + CYCLE-B-FINDING-01) ═══
+    // Owner decision 2026-12-18. The two confirmed classes: (1) esc() inside a
+    // double-quoted attribute lets a quote close the attribute (MMRR-009);
+    // (2) safeId() inside an inline handler JS string lets a quote close the
+    // JS literal (CYCLE-B-FINDING-01). The payloads below are the shapes
+    // proven end-to-end by the diagnostic probe. Every sink leg asserts BOTH
+    // the absence of injected handler attributes AND the verbatim preservation
+    // of the original data (the exact-data rule), so the fix can never pass by
+    // dropping or mangling a payload. The marker '__xss' in an attribute value
+    // or a fired window flag is the injection signature; the structural legs
+    // pin the post-fix contracts (data-action dispatch, this.dataset handlers).
+    const X_EXEC = 'x" onmouseover="window.__xssExec=1';
+    const X_WD = 'W" onmouseover="window.__xssWd=1';
+    const X_ID = "q\"');window.__xssId=1//";
+    const X_PIPE = 'p" onmouseover="window.__xssPipe=1';
+    const X_MODEL = 'm"<b>\'"& onmouseover="window.__xssModel=1';
+    const X_ENVKEY = 'K" onmouseover="window.__xssEnv=1';
+    const X_CMD = 'cmd" onmouseover="window.__xssCmd=1';
+    const X_TITLE = 't" onmouseover="window.__xssIns=1';
+    const X_DESC = "d'<b>\"& onmouseover=\"window.__xssIns=1";
+
+    const xssBundle = {
+        format: 'goal-portable-config',
+        version: 1,
+        runtimes: [
+            { id: 'rt-xss-esc', name: 'XssEscRT', executable: X_EXEC, working_directory: X_WD, environment_keys: [] },
+            { id: X_ID, name: 'XssIdRT', executable: 'id-target.exe', environment_keys: [] },
+        ],
+        models: [
+            { id: 'model-xss', name: X_MODEL, runtime_id: 'rt-xss-esc', args: [], active: false, environment_keys: [X_ENVKEY] },
+        ],
+        pipelines: [
+            { id: 'p-xss', name: X_PIPE, active: false, models: [{ id: 'pe-xss', model_id: 'model-xss', auto_start: false }] },
+        ],
+    };
+    const xssBundlePath = path.join(ws.dir, 'import-xss-sinks.json');
+    fs.writeFileSync(xssBundlePath, JSON.stringify(xssBundle));
+
+    await page.setInputFiles('#portable-import-file', xssBundlePath);
+    await page.waitForFunction(() => !document.querySelector('#portable-validate-btn').disabled, { timeout: 5000 });
+    await page.click('#portable-validate-btn');
+    await page.waitForFunction(() => {
+        const el = document.querySelector('#portable-import-result');
+        return el && el.style.display !== 'none' && el.innerHTML.includes('portable-result-success');
+    }, { timeout: 10000 });
+    await page.click('#portable-import-btn');
+    await page.waitForSelector('#confirm-modal', { state: 'visible', timeout: 5000 });
+    await page.click('#confirm-yes');
+    await page.waitForFunction(() => {
+        const el = document.querySelector('#portable-import-result');
+        return el && el.innerHTML.includes('Импорт завершён');
+    }, { timeout: 10000 });
+    await page.evaluate(() => window.reloadAllData());
+    await page.waitForTimeout(500);
+    suite.log('16B.1 The payload bundle imports through the UI (all entities NEW)', true);
+
+    // 16B.2 — stored bytes are EXACT (the import boundary never mangles data).
+    // NOTE: environment_keys are deliberately NOT asserted — the import contract
+    // drops them (convertBundle writes Environment: nil; the export carries no
+    // environment at all), which the RED run exposed as a test-side premise
+    // defect. The env-key sink (:1669 wizard) is exercised instead through the
+    // admin write path in 16B.14.
+    const echo = await page.evaluate(async (args) => {
+        const [X_EXEC, X_WD, X_ID, X_PIPE, X_MODEL] = args;
+        const rts = await (await fetch('/api/v1/runtimes')).json();
+        const mods = await (await fetch('/api/v1/models')).json();
+        const pipes = await (await fetch('/api/v1/pipelines')).json();
+        const ra = Array.isArray(rts) ? rts : [];
+        const ma = Array.isArray(mods) ? mods : [];
+        const pa = Array.isArray(pipes) ? pipes : [];
+        const rtE = ra.find(x => x.id === 'rt-xss-esc');
+        const rtI = ra.find(x => x.name === 'XssIdRT');
+        const mo = ma.find(x => x.id === 'model-xss');
+        const pi = pa.find(x => x.id === 'p-xss');
+        return {
+            exec: rtE ? rtE.executable === X_EXEC : null,
+            wd: rtE ? rtE.working_directory === X_WD : null,
+            id: rtI ? rtI.id === X_ID : null,
+            model: mo ? mo.name === X_MODEL : null,
+            pipe: pi ? pi.name === X_PIPE : null,
+        };
+    }, [X_EXEC, X_WD, X_ID, X_PIPE, X_MODEL]);
+    suite.log('16B.2 The stored bytes of every payload field are EXACT after import',
+        Object.values(echo).every(v => v === true), JSON.stringify(echo));
+
+    // 16B.3-5 — runtime table: executable + working_directory title attributes.
+    await page.evaluate(() => window.navigate('adv-runtimes'));
+    await page.waitForFunction(() => document.querySelectorAll('#adv-runtimes-body tr').length >= 4, { timeout: 10000 });
+    const rtScan = await page.evaluate((args) => {
+        const [X_EXEC, X_WD] = args;
+        const rows = Array.from(document.querySelectorAll('#adv-runtimes-body tr'));
+        const row = rows.find(tr => tr.textContent.includes('XssEscRT'));
+        if (!row) return { found: false };
+        const injected = [];
+        const tds = Array.from(row.querySelectorAll('td'));
+        [row, ...row.querySelectorAll('*')].forEach(el => Array.from(el.attributes).forEach(a => {
+            if (/^on/i.test(a.name) && a.value.includes('__xss')) injected.push(el.tagName + '[' + a.name + ']');
+        }));
+        const exeTd = tds.find(td => td.textContent.includes('onmouseover'));
+        tds.forEach(td => td.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })));
+        return {
+            found: true,
+            injected,
+            execTitleExact: exeTd ? exeTd.getAttribute('title') === X_EXEC : false,
+            wdTitleExact: tds.some(td => td.getAttribute('title') === X_WD),
+            execTextVerbatim: tds.some(td => td.textContent === X_EXEC),
+            flagExec: window.__xssExec === 1,
+            flagWd: window.__xssWd === 1,
+        };
+    }, [X_EXEC, X_WD]);
+    suite.log('16B.3 Runtime row: NO handler attribute carries the payload', rtScan.found && rtScan.injected.length === 0, JSON.stringify(rtScan.injected.slice(0, 4)));
+    suite.log('16B.4 Runtime row: executable/working_directory titles and text carry the payload VERBATIM',
+        rtScan.found && rtScan.execTitleExact && rtScan.wdTitleExact && rtScan.execTextVerbatim,
+        JSON.stringify({ t: rtScan.execTitleExact, w: rtScan.wdTitleExact, x: rtScan.execTextVerbatim }));
+    suite.log('16B.5 Runtime row: a dispatched mouseover executes no injected handler',
+        rtScan.found && !rtScan.flagExec && !rtScan.flagWd, JSON.stringify({ e: rtScan.flagExec, w: rtScan.flagWd }));
+
+    // 16B.6-8 — pipeline row title + model-name chip title.
+    await page.evaluate(() => window.navigate('pipelines'));
+    await page.waitForFunction(() => document.querySelectorAll('#pipeline-list .model-row').length >= 1, { timeout: 10000 });
+    const pipeScan = await page.evaluate((args) => {
+        const [X_PIPE, X_MODEL] = args;
+        const rows = Array.from(document.querySelectorAll('#pipeline-list .model-row'));
+        const row = rows.find(r => r.textContent.includes('__xssPipe'));
+        if (!row) return { found: false };
+        const injected = [];
+        [row, ...row.querySelectorAll('*')].forEach(el => Array.from(el.attributes).forEach(a => {
+            if (/^on/i.test(a.name) && a.value.includes('__xss')) injected.push(el.tagName + '[' + a.name + ']');
+        }));
+        const nameSpan = Array.from(row.querySelectorAll('.pl-name')).find(s => s.textContent.includes('__xssPipe'));
+        const chip = row.querySelector('.pl-chip');
+        if (nameSpan) nameSpan.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+        if (chip) chip.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+        return {
+            found: true,
+            injected,
+            pipeTitleExact: nameSpan ? nameSpan.getAttribute('title') === X_PIPE : false,
+            pipeTextVerbatim: nameSpan ? nameSpan.textContent === X_PIPE : false,
+            chipTitleExact: chip ? chip.getAttribute('title') === X_MODEL : false,
+            flagPipe: window.__xssPipe === 1,
+            flagModel: window.__xssModel === 1,
+        };
+    }, [X_PIPE, X_MODEL]);
+    suite.log('16B.6 Pipeline row: NO handler attribute carries the payload', pipeScan.found && pipeScan.injected.length === 0, JSON.stringify(pipeScan.injected.slice(0, 4)));
+    suite.log('16B.7 Pipeline row: the name title/text carry the payload VERBATIM',
+        pipeScan.found && pipeScan.pipeTitleExact && pipeScan.pipeTextVerbatim,
+        JSON.stringify({ t: pipeScan.pipeTitleExact, x: pipeScan.pipeTextVerbatim }));
+    suite.log('16B.8 Pipeline chip: the model-name title carries the payload VERBATIM; mouseover executes nothing',
+        pipeScan.found && pipeScan.chipTitleExact && !pipeScan.flagPipe && !pipeScan.flagModel,
+        JSON.stringify({ c: pipeScan.chipTitleExact, p: pipeScan.flagPipe, m: pipeScan.flagModel }));
+
+    // 16B.9 — T3 control: the model-row TEXT node keeps the payload literal
+    // (esc() is sufficient there; this leg pins that the fix does not regress
+    // text rendering — it passes on BOTH byte sets by design).
+    await page.evaluate(() => window.navigate('models'));
+    await page.waitForFunction(() => document.querySelectorAll('#model-list .model-row').length >= 1, { timeout: 10000 });
+    const modelScan = await page.evaluate((args) => {
+        const [X_MODEL] = args;
+        const rows = Array.from(document.querySelectorAll('#model-list .model-row'));
+        const row = rows.find(r => r.querySelector('.model-row-title') && r.querySelector('.model-row-title').textContent.includes('__xssModel'));
+        if (!row) return { found: false };
+        const titleSpan = row.querySelector('.model-row-title');
+        return {
+            found: true,
+            textVerbatim: titleSpan.textContent === X_MODEL,
+            noChildElements: titleSpan.querySelectorAll('*').length === 0,
+        };
+    }, [X_MODEL]);
+    suite.log('16B.9 Model row: the payload renders as ONE literal text node (control, passes pre- and post-fix)',
+        modelScan.found && modelScan.textVerbatim && modelScan.noChildElements,
+        JSON.stringify({ f: modelScan.found, t: modelScan.textVerbatim, c: modelScan.noChildElements }));
+
+    // 16B.10 — runtime filter option VALUE attribute (the quoted id must not
+    // close the attribute).
+    const optScan = await page.evaluate((args) => {
+        const [X_ID] = args;
+        const sel = document.getElementById('mf-runtime');
+        if (!sel) return { found: false };
+        const opts = Array.from(sel.options);
+        const byName = opts.find(o => o.textContent === 'XssIdRT');
+        const injected = [];
+        opts.forEach(o => Array.from(o.attributes).forEach(a => {
+            if (/^on/i.test(a.name) && a.value.includes('__xss')) injected.push('OPTION[' + a.name + ']');
+        }));
+        return { found: !!byName, valueExact: byName ? byName.getAttribute('value') === X_ID : false, injected };
+    }, [X_ID]);
+    suite.log('16B.10 Runtime filter: the option value carries the quoted id VERBATIM with no injected handler',
+        optScan.found && optScan.valueExact && optScan.injected.length === 0,
+        JSON.stringify({ f: optScan.found, v: optScan.valueExact, i: optScan.injected }));
+
+    // 16B.11-13 — CYCLE-B-FINDING-01: the id-bearing action buttons.
+    await page.evaluate(() => window.navigate('adv-runtimes'));
+    await page.waitForFunction(() => document.querySelectorAll('#adv-runtimes-body tr').length >= 4, { timeout: 10000 });
+    const btnScan = await page.evaluate(() => {
+        const rows = Array.from(document.querySelectorAll('#adv-runtimes-body tr'));
+        const row = rows.find(tr => tr.textContent.includes('XssIdRT'));
+        if (!row) return { found: false };
+        const btns = Array.from(row.querySelectorAll('button'));
+        const edit = btns.find(b => b.dataset.action === 'editRuntime' || (b.getAttribute('onclick') || '').includes('editRuntime'));
+        const del = btns.find(b => b.dataset.action === 'deleteRuntime' || (b.getAttribute('onclick') || '').includes('deleteRuntime'));
+        return {
+            found: true,
+            editHasDataAction: !!edit && edit.dataset.action === 'editRuntime' && (edit.getAttribute('onclick') === null),
+            editDataIdExact: !!edit && edit.dataset.id === "q\"');window.__xssId=1//",
+            delHasDataAction: !!del && del.dataset.action === 'deleteRuntime' && (del.getAttribute('onclick') === null),
+        };
+    });
+    suite.log('16B.11 Id-bearing action buttons carry the id as DATA (no id interpolated into handler source)',
+        btnScan.found && btnScan.editHasDataAction && btnScan.editDataIdExact && btnScan.delHasDataAction, JSON.stringify(btnScan));
+
+    await page.evaluate(() => {
+        const rows = Array.from(document.querySelectorAll('#adv-runtimes-body tr'));
+        const row = rows.find(tr => tr.textContent.includes('XssIdRT'));
+        const btn = Array.from(row.querySelectorAll('button')).find(b => b.dataset.action === 'editRuntime');
+        if (btn) btn.click();
+    });
+    await page.waitForTimeout(400);
+    const editCheck = await page.evaluate(() => {
+        const modal = document.getElementById('edit-runtime-modal');
+        const visible = modal && modal.style.display === 'flex';
+        const nameField = modal ? modal.querySelector('[name=name]') : null;
+        return { visible: !!visible, name: nameField ? nameField.value : null, flag: window.__xssId === 1 };
+    });
+    suite.log('16B.12 The edit button with a quoted id OPENS the edit modal for the correct runtime (behavior preserved)',
+        editCheck.visible && editCheck.name === 'XssIdRT' && !editCheck.flag, JSON.stringify(editCheck));
+    await page.evaluate(() => window.closeModal('edit-runtime-modal'));
+
+    await page.evaluate(() => {
+        const rows = Array.from(document.querySelectorAll('#adv-runtimes-body tr'));
+        const row = rows.find(tr => tr.textContent.includes('XssIdRT'));
+        const btn = Array.from(row.querySelectorAll('button')).find(b => b.dataset.action === 'deleteRuntime');
+        if (btn) btn.click();
+    });
+    await page.waitForTimeout(400);
+    const delCheck = await page.evaluate(() => {
+        const modal = document.getElementById('confirm-modal');
+        const visible = modal && modal.style.display === 'flex';
+        const msg = document.getElementById('confirm-message');
+        return { visible: !!visible, msgHasName: !!(msg && msg.textContent.includes('XssIdRT')), flag: window.__xssId === 1 };
+    });
+    suite.log('16B.13 The delete button with a quoted id opens the confirm dialog naming the runtime (behavior preserved)',
+        delCheck.visible && delCheck.msgHasName && !delCheck.flag, JSON.stringify(delCheck));
+    await page.evaluate(() => window.closeConfirm());
+
+    // 16B.14-16 — wizard: env-key value attribute + runtime dropdown attributes
+    // and the static onmousedown contract. The env-key sink is an ADMIN-WRITE
+    // path (import drops environment keys), so the model with a quoted env key
+    // is created through the API here, not through the bundle.
+    const envModel = await page.evaluate(async (args) => {
+        const [X_ENVKEY] = args;
+        const csrf = (document.cookie.match(/goal_csrf_token=([^;]+)/) || [])[1] || '';
+        const r = await fetch('/api/v1/models', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+            body: JSON.stringify({ name: 'XssEnvModel', runtime_id: 'rt-xss-esc', args: [], environment: { [X_ENVKEY]: 'secret-value' } }),
+        });
+        const data = await r.json().catch(() => null);
+        return { status: r.status, id: data && data.id ? data.id : null, keys: data && data.environment_keys ? data.environment_keys : null };
+    }, [X_ENVKEY]);
+    await page.evaluate(() => window.reloadAllData());
+    await page.waitForTimeout(400);
+    await page.evaluate((id) => window.openWizard(id), envModel.id);
+    await page.waitForTimeout(500);
+    const envScan = await page.evaluate((args) => {
+        const [X_ENVKEY] = args;
+        const c = document.getElementById('wiz-env-container');
+        if (!c) return { found: false };
+        const inputs = Array.from(c.querySelectorAll('input[type=text]'));
+        const injected = [];
+        inputs.forEach(inp => Array.from(inp.attributes).forEach(a => {
+            if (/^on/i.test(a.name) && a.value.includes('__xss')) injected.push('INPUT[' + a.name + ']');
+        }));
+        return {
+            found: inputs.length > 0,
+            valueExact: inputs.some(inp => inp.value === X_ENVKEY),
+            truncatedToK: inputs.some(inp => inp.value === 'K'),
+            injected,
+        };
+    }, [X_ENVKEY]);
+    suite.log('16B.14 Wizard env-key input: the payload value attribute is VERBATIM with no injected handler',
+        envModel.status === 201 && envScan.found && envScan.valueExact && !envScan.truncatedToK && envScan.injected.length === 0,
+        JSON.stringify({ s: envModel.status, f: envScan.found, v: envScan.valueExact, k: envScan.truncatedToK, i: envScan.injected }));
+
+    await page.evaluate(() => {
+        const s = document.getElementById('wiz-rt-search');
+        s.value = 'Xss';
+        window.renderRtDropdown();
+    });
+    await page.waitForTimeout(300);
+    const ddScan = await page.evaluate((args) => {
+        const [X_ID, X_EXEC, X_WD] = args;
+        const dd = document.getElementById('wiz-rt-dropdown');
+        const items = Array.from(dd.querySelectorAll('.rt-dropdown-item'));
+        const byId = items.find(it => it.getAttribute('data-id') === X_ID);
+        const byName = items.find(it => it.textContent.includes('XssEscRT'));
+        const mdSource = byName ? byName.getAttribute('onmousedown') : null;
+        const title = byName ? byName.getAttribute('title') : null;
+        const injected = [];
+        items.forEach(it => Array.from(it.attributes).forEach(a => {
+            if (a.name !== 'onmousedown' && /^on/i.test(a.name) && a.value.includes('__xss')) injected.push('ITEM[' + a.name + ']');
+            if (a.name === 'onmousedown' && a.value.includes('__xss')) injected.push('ITEM[onmousedown-interpolated]');
+        }));
+        return {
+            count: items.length,
+            idItemFound: !!byId,
+            idDataExact: byId ? byId.getAttribute('data-id') === X_ID : false,
+            // The dropdown title is the DISPLAY PATH (cwd + exe), so the payload
+            // fragments must appear VERBATIM inside it — pre-fix the attribute
+            // closes at the first quote and the fragments never survive.
+            titleCarriesPayload: !!title && title.includes(X_EXEC) && title.includes(X_WD),
+            mdStatic: mdSource === 'selectRtItem(this.dataset.id)',
+            injected,
+        };
+    }, [X_ID, X_EXEC, X_WD]);
+    suite.log('16B.15 Runtime dropdown: data-id VERBATIM, title carries the payload verbatim, onmousedown source carries NO interpolated id',
+        ddScan.count >= 2 && ddScan.idItemFound && ddScan.idDataExact && ddScan.titleCarriesPayload && ddScan.mdStatic && ddScan.injected.length === 0,
+        JSON.stringify(ddScan));
+
+    await page.evaluate(() => {
+        const dd = document.getElementById('wiz-rt-dropdown');
+        const item = Array.from(dd.querySelectorAll('.rt-dropdown-item')).find(it => it.textContent.includes('XssEscRT'));
+        if (item) item.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    });
+    await page.waitForTimeout(300);
+    const ddSel = await page.evaluate(() => {
+        const sel = document.querySelector('#wiz-rt-dropdown .rt-dropdown-item.selected');
+        return { selectedId: sel ? sel.dataset.id : null };
+    });
+    suite.log('16B.16 Dropdown mousedown still SELECTS the runtime (behavior preserved, pin)',
+        ddSel.selectedId === 'rt-xss-esc', JSON.stringify(ddSel));
+    await page.evaluate(() => window.closeWizard());
+    await page.waitForTimeout(200);
+
+    // 16B.17 — source sweep: NO inline handler attribute in any served client
+    // source interpolates data through safeId/esc into a JS-string context
+    // (the CYCLE-B-FINDING-01 pattern). Covers the DEAD pipelineActiveToggle
+    // site too (defined, never rendered — the RED run exposed that the toggle
+    // markup does not exist in the pipeline rows; the sweep is the only honest
+    // way to check it). Numeric builder indices (plDragStart(event, i)) are not
+    // data interpolations and stay out of scope.
+    const srcScan = await page.evaluate(async () => {
+        const re = /on(?:click|change|mousedown|mouseup|keydown|keyup|input|submit|focus|blur)="[^"]*'\s*\+\s*(?:safeId|esc)\(/g;
+        const hits = [];
+        for (const url of ['/static/app.js', '/static/editor.js', '/']) {
+            const src = await (await fetch(url)).text();
+            let m;
+            while ((m = re.exec(src))) {
+                hits.push(url + ': ' + src.slice(Math.max(0, m.index - 30), m.index + 70).replace(/\s+/g, ' '));
+            }
+        }
+        return { hits };
+    });
+    suite.log('16B.17 No served source contains an inline handler interpolating data through safeId/esc',
+        srcScan.hits.length === 0, JSON.stringify(srcScan.hits.slice(0, 3)));
+
+    // 16B.17b — the pipeline builder's model <select>: the imported model
+    // (quoted name, server id) renders as options whose values are byte-exact
+    // and whose onchange source interpolates only the numeric index; selecting
+    // an option stores the exact id. (The builder is normally reachable only
+    // with modelsData non-empty, which the import guarantees.)
+    await page.evaluate(() => { window.openCreatePipelineModal(); });
+    await page.waitForTimeout(400);
+    const builderScan = await page.evaluate((args) => {
+        const [X_MODEL] = args;
+        const sel = document.querySelector('#pipeline-modal select.pl-model-select');
+        if (!sel) return { found: false };
+        const opts = Array.from(sel.options);
+        const byName = opts.find(o => o.textContent === X_MODEL);
+        return {
+            found: true,
+            optCount: opts.length,
+            optionValueExact: byName ? byName.value === 'model-xss' : false,
+            onchangeSource: sel.getAttribute('onchange'),
+            selectedAfter: null,
+        };
+    }, [X_MODEL]);
+    await page.evaluate(() => {
+        const sel = document.querySelector('#pipeline-modal select.pl-model-select');
+        const opt = Array.from(sel.options).find(o => o.textContent.includes('__xssModel'));
+        if (opt) { sel.value = opt.value; sel.dispatchEvent(new Event('change', { bubbles: true })); }
+    });
+    await page.waitForTimeout(200);
+    const builderSel = await page.evaluate(() => {
+        const sel = document.querySelector('#pipeline-modal select.pl-model-select');
+        return { selectedValue: sel ? sel.value : null };
+    });
+    suite.log('16B.17b Pipeline builder model select: option values byte-exact, onchange source is index-only, selection stores the exact id',
+        builderScan.found && builderScan.optionValueExact && builderScan.onchangeSource === 'plSetModel(0, this.value)' && builderSel.selectedValue === 'model-xss',
+        JSON.stringify({ ...builderScan, selectedValue: builderSel.selectedValue }));
+    await page.evaluate(() => window.closeModal('pipeline-modal'));
+    await page.waitForTimeout(200);
+
+    // 16B.18-19 — admin write path: a command whose NAME carries the payload
+    // (commands are NOT in the bundle format — this sink is only reachable
+    // through the authenticated admin write path; the Owner required these
+    // sites to be fixed and checked too).
+    const created = await page.evaluate(async (args) => {
+        const [X_CMD, X_TITLE, X_DESC] = args;
+        const csrf = (document.cookie.match(/goal_csrf_token=([^;]+)/) || [])[1] || '';
+        const post = async (url, body) => {
+            const r = await fetch('/api/v1' + url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify(body) });
+            const text = await r.text();
+            let data = null;
+            try { data = JSON.parse(text); } catch { /* non-JSON */ }
+            return { status: r.status, data };
+        };
+        const models = await (await fetch('/api/v1/models')).json();
+        const arr = Array.isArray(models) ? models : [];
+        let targetId = arr.length ? arr[0].id : null;
+        if (!targetId) {
+            const rt = await post('/runtimes', { name: 'XssTargetRT', executable: 'seed.exe', working_directory: '' });
+            targetId = rt.data && rt.data.id;
+        }
+        const cmd = await post('/commands', { name: X_CMD, target_type: 'model', action: 'start', target_id: targetId });
+        const ins = await post('/instructions', {
+            name: 'ins-xss', title: X_TITLE, description: X_DESC,
+            inputs: [], output: [], edges: [],
+            blocks: [
+                { id: 'input', type: 'goalm.input' },
+                { id: 'output', type: 'goalm.output', config: { fields: [{ name: 'result', source: '{{blocks.input.output.values}}' }] } },
+            ],
+            execution: { timeout_seconds: 30, max_steps: 128 }, agent_visible: false,
+        });
+        return { cmdStatus: cmd.status, insStatus: ins.status, cmdId: (cmd.data && cmd.data.id) || null, insId: (ins.data && ins.data.id) || null };
+    }, [X_CMD, X_TITLE, X_DESC]);
+    suite.log('16B.18 A command and an instruction with quoted name/title/description are created (admin write path)',
+        created.cmdStatus === 201 && created.insStatus === 201, JSON.stringify(created));
+
+    await page.evaluate(() => window.reloadAllData());
+    await page.evaluate(() => window.navigate('commands'));
+    await page.waitForFunction(() => document.querySelectorAll('#commands-body tr').length >= 1, { timeout: 10000 });
+    const cmdScan = await page.evaluate((args) => {
+        const [X_CMD] = args;
+        const rows = Array.from(document.querySelectorAll('#commands-body tr'));
+        const row = rows.find(r => r.textContent.includes('__xssCmd'));
+        if (!row) return { found: false };
+        const injected = [];
+        [row, ...row.querySelectorAll('*')].forEach(el => Array.from(el.attributes).forEach(a => {
+            if (/^on/i.test(a.name) && a.value.includes('__xss')) injected.push(el.tagName + '[' + a.name + ']');
+        }));
+        const fullTexts = Array.from(row.querySelectorAll('[data-full-text]')).map(el => el.getAttribute('data-full-text'));
+        row.querySelectorAll('td').forEach(td => td.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })));
+        return {
+            found: true,
+            injected,
+            nameAttrExact: fullTexts.includes(X_CMD),
+            textVerbatim: row.textContent.includes(X_CMD),
+            flag: window.__xssCmd === 1,
+        };
+    }, [X_CMD]);
+    suite.log('16B.19 Command row: data-full-text VERBATIM, no injected handler, mouseover executes nothing',
+        cmdScan.found && cmdScan.nameAttrExact && cmdScan.textVerbatim && cmdScan.injected.length === 0 && !cmdScan.flag,
+        JSON.stringify({ f: cmdScan.found, a: cmdScan.nameAttrExact, t: cmdScan.textVerbatim, i: cmdScan.injected, fl: cmdScan.flag }));
+
+    await page.evaluate(() => window.navigate('instructions'));
+    await page.waitForFunction(() => document.querySelectorAll('#instructions-body tr').length >= 1, { timeout: 10000 });
+    const insScan = await page.evaluate((args) => {
+        const [X_TITLE, X_DESC] = args;
+        const rows = Array.from(document.querySelectorAll('#instructions-body tr'));
+        const row = rows.find(r => r.textContent.includes('__xssIns'));
+        if (!row) return { found: false };
+        const injected = [];
+        [row, ...row.querySelectorAll('*')].forEach(el => Array.from(el.attributes).forEach(a => {
+            if (/^on/i.test(a.name) && a.value.includes('__xss')) injected.push(el.tagName + '[' + a.name + ']');
+        }));
+        const fullTexts = Array.from(row.querySelectorAll('[data-full-text]')).map(el => el.getAttribute('data-full-text'));
+        row.querySelectorAll('td').forEach(td => td.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })));
+        return {
+            found: true,
+            injected,
+            titleAttrExact: fullTexts.includes(X_TITLE),
+            descAttrExact: fullTexts.includes(X_DESC),
+            textVerbatim: row.textContent.includes(X_TITLE) && row.textContent.includes(X_DESC),
+            flag: window.__xssIns === 1,
+        };
+    }, [X_TITLE, X_DESC]);
+    suite.log('16B.20 Instruction row: title/description data-full-text VERBATIM, no injected handler, mouseover executes nothing',
+        insScan.found && insScan.titleAttrExact && insScan.descAttrExact && insScan.textVerbatim && insScan.injected.length === 0 && !insScan.flag,
+        JSON.stringify({ f: insScan.found, t: insScan.titleAttrExact, d: insScan.descAttrExact, i: insScan.injected, fl: insScan.flag }));
+
+    // 16B.21 — the exact-data round trip: import → store → display → RE-EXPORT
+    // returns every payload byte unchanged (Owner verification step 5).
+    // environment_keys are out of scope by contract (the export carries no
+    // environment data; see the 16B.2 note).
+    const exportCheck = await page.evaluate(async (args) => {
+        const [X_EXEC, X_WD, X_ID, X_PIPE, X_MODEL] = args;
+        const r = await fetch('/api/v1/export');
+        const doc = await r.json();
+        const rtE = (doc.runtimes || []).find(x => x.id === 'rt-xss-esc');
+        const rtI = (doc.runtimes || []).find(x => x.id === X_ID);
+        const mo = (doc.models || []).find(x => x.id === 'model-xss');
+        const pi = (doc.pipelines || []).find(x => x.id === 'p-xss');
+        return {
+            status: r.status,
+            exec: rtE ? rtE.executable === X_EXEC : null,
+            wd: rtE ? rtE.working_directory === X_WD : null,
+            id: rtI ? rtI.id === X_ID : null,
+            model: mo ? mo.name === X_MODEL : null,
+            pipe: pi ? pi.name === X_PIPE : null,
+            // 16B.21b: a non-string field must survive the round trip too —
+            // the RED-2 run exposed that spreading every field (including the
+            // numeric HTTP status) into the boolean check made this leg fail
+            // for the wrong reason; the assertion is now explicit.
+            active: pi ? pi.active === false : null,
+        };
+    }, [X_EXEC, X_WD, X_ID, X_PIPE, X_MODEL]);
+    suite.log('16B.21 The re-export returns every payload field EXACTLY (round-trip fidelity)',
+        exportCheck.status === 200 && ['exec', 'wd', 'id', 'model', 'pipe', 'active'].every(k => exportCheck[k] === true), JSON.stringify(exportCheck));
+
+    // 16B.22 — no page error was introduced by the XSS legs themselves.
+    const lateXssErrors = suite.consoleErrors.filter(e => e.includes('__xss') || e.includes('SyntaxError'));
+    suite.log('16B.22 No page/console error carries the payload or a SyntaxError', lateXssErrors.length === 0, lateXssErrors.slice(0, 3).join('; ') || 'clean');
+
     // ═══ SECTION 17: Console errors + 5xx ═══
     // 400/409 are exercised by design; 403 is the injected failed-check case (8.3).
     const unexpectedErrors = suite.consoleErrors.filter(e => !e.includes('409') && !e.includes('400') && !e.includes('403'));

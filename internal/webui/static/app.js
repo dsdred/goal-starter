@@ -471,14 +471,14 @@ function updateFilterOptions() {
     if (mfRt) {
         const cur = mfRt.value;
         mfRt.innerHTML = '<option value="">' + t('models.filter.runtime') + '</option>' +
-            runtimesData.map(function (r) { return '<option value="' + esc(r.id) + '">' + esc(r.name) + '</option>'; }).join('');
+            runtimesData.map(function (r) { return '<option value="' + escAttr(r.id) + '">' + esc(r.name) + '</option>'; }).join('');
         mfRt.value = cur;
     }
     const hfM = document.getElementById('hf-model');
     if (hfM) {
         const cur = hfM.value;
         hfM.innerHTML = '<option value="">' + t('history.filter.model') + '</option>' +
-            modelsData.map(function (m) { return '<option value="' + esc(m.id) + '">' + esc(m.name) + '</option>'; }).join('');
+            modelsData.map(function (m) { return '<option value="' + escAttr(m.id) + '">' + esc(m.name) + '</option>'; }).join('');
         hfM.value = cur;
     }
 }
@@ -568,6 +568,19 @@ function esc(s) {
     return d.innerHTML;
 }
 
+// escAttr is the context-appropriate encoder for DOUBLE-QUOTED HTML attribute
+// values (CYCLE-B / MMRR-009, Owner 2026-12-18): esc() escapes only < > & —
+// enough for text nodes — and would let a quote close the attribute. Every
+// JS-built attribute value goes through escAttr; text nodes keep esc().
+function escAttr(s) {
+    return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
 // Compact instance ID for display. The differentiating part of an instance
 // id is its per-launch suffix (timestamp-seq), while the head is the model id
 // prefix shared by every instance of the same model — so the tail is kept and
@@ -589,9 +602,22 @@ function safeId(id) {
 // data-tooltip (the single canonical tooltip system) + aria-label; a native
 // title attribute is never set, so no native browser tooltip can appear
 // alongside the custom one.
+// iconBtn carries the action name and the entity id as DATA (CYCLE-B /
+// CYCLE-B-FINDING-01, Owner 2026-12-18); the single delegated click listener
+// below resolves the action at event time. No identifier is ever interpolated
+// into handler source, so HTML escaping is never the only barrier between
+// data and a JS context.
 function iconBtn(icon, label, color, action, id) {
-    return '<button type="button" class="icon-btn ctx-info icon-btn-' + color + '" data-tooltip="' + esc(label) + '" aria-label="' + esc(label) + '" onclick="' + action + '(\'' + safeId(id) + '\')">' + icon + '</button>';
+    return '<button type="button" class="icon-btn ctx-info icon-btn-' + color + '" data-tooltip="' + escAttr(label) + '" aria-label="' + escAttr(label) + '" data-action="' + escAttr(action) + '" data-id="' + escAttr(id == null ? '' : String(id)) + '">' + icon + '</button>';
 }
+
+document.addEventListener('click', function (e) {
+    const btn = e.target && e.target.closest ? e.target.closest('button[data-action]') : null;
+    if (!btn) return;
+    const fn = window[btn.dataset.action];
+    if (typeof fn !== 'function') return;
+    fn(btn.dataset.id || '');
+});
 
 // infoTip is the canonical contextual info button (UI-FEEDBACK-01): the same
 // appearance as the action icon buttons, no onclick, and the same
@@ -600,9 +626,9 @@ function iconBtn(icon, label, color, action, id) {
 // tipId is the stable logical identity of a repeated control (the entity it
 // describes), carried as data-tip-id for the click-latch (tipControlKey).
 function infoTip(text, extraClass, tipId) {
-    return '<button type="button" class="icon-btn ctx-info' + (extraClass ? ' ' + extraClass : '') + '" data-tooltip="' + esc(text) + '"' +
+    return '<button type="button" class="icon-btn ctx-info' + (extraClass ? ' ' + extraClass : '') + '" data-tooltip="' + escAttr(text) + '"' +
         (tipId ? ' data-tip-id="' + safeId(tipId) + '"' : '') +
-        ' aria-label="' + esc(text) + '">' + ICONS.info + '</button>';
+        ' aria-label="' + escAttr(text) + '">' + ICONS.info + '</button>';
 }
 
 var ICONS = {
@@ -1025,11 +1051,11 @@ function pipelineChips(p) {
             // must not let two entries share a click-latch identity.
             actions = infoTip(hint, 'pl-chip-hint', m.id);
         }
-        return '<span class="pl-chip status-badge ' + rc.state + '" title="' + esc(name) + '"><span class="pl-chip-name">' + esc(name) + '</span>' + actions + '</span>';
+        return '<span class="pl-chip status-badge ' + rc.state + '" title="' + escAttr(name) + '"><span class="pl-chip-name">' + esc(name) + '</span>' + actions + '</span>';
     }).join(' ');
     if (rest.length > 0) {
         const names = rest.map(function (m) { return getModelName(m.model_id); }).join(', ');
-        html += ' <span class="pl-chip-more" title="' + esc(t('pipelines.chip.more_title', { names: names })) + '">' + esc(t('pipelines.chip.more', { count: rest.length })) + '</span>';
+        html += ' <span class="pl-chip-more" title="' + escAttr(t('pipelines.chip.more_title', { names: names })) + '">' + esc(t('pipelines.chip.more', { count: rest.length })) + '</span>';
     }
     return html;
 }
@@ -1058,8 +1084,8 @@ function pipelineHasOwnedActive(p) {
 
 function pipelineActiveToggle(p) {
     return '<label class="filter-switch" title="' + esc(t('pipelines.field.active_hint')) + '">' +
-        '<span class="toggle-switch toggle-pipeline"><input type="checkbox"' + (p.active ? ' checked' : '') +
-        ' onchange="togglePipelineActive(\'' + safeId(p.id) + '\', this.checked)"><span class="toggle-slider"></span></span></label>';
+        '<span class="toggle-switch toggle-pipeline"><input type="checkbox" data-id="' + escAttr(p.id) + '"' + (p.active ? ' checked' : '') +
+        ' onchange="togglePipelineActive(this.dataset.id, this.checked)"><span class="toggle-slider"></span></span></label>';
 }
 
 // pipelineActionStrip is the Models-style inline action strip (ADR 013 UX):
@@ -1112,7 +1138,7 @@ function renderPipelines() {
                 '<div class="model-row-name">' +
                     autoBadge +
                     '<span class="status-badge ' + st + '">' + t('models.status.' + st) + '</span>' +
-                    '<span class="model-row-title pl-name" title="' + esc(p.name) + '">' + esc(p.name) + '</span>' +
+                    '<span class="model-row-title pl-name" title="' + escAttr(p.name) + '">' + esc(p.name) + '</span>' +
                 '</div>' +
                 '<div class="model-row-sub pl-chips-wrap">' + pipelineChips(p) + '</div>' +
             '</div>' +
@@ -1194,7 +1220,7 @@ function deletePipeline(id) {
 function plModelOptions(selectedId) {
     return '<option value="">' + esc(t('pipelines.field.model_select')) + '</option>' +
         modelsData.map(function (m) {
-            return '<option value="' + esc(m.id) + '"' + (m.id === selectedId ? ' selected' : '') + '>' + esc(m.name) + '</option>';
+            return '<option value="' + escAttr(m.id) + '"' + (m.id === selectedId ? ' selected' : '') + '>' + esc(m.name) + '</option>';
         }).join('');
 }
 
@@ -1442,7 +1468,7 @@ function updateLogInstanceSelect() {
         allInsts.map(function (i) {
             const stateLabel = historyStateLabel(i.state);
             const label = getModelName(i.model_id) + ' | ' + compactInstanceId(i.id) + ' | ' + stateLabel;
-            return '<option value="' + esc(i.id) + '">' + esc(label) + '</option>';
+            return '<option value="' + escAttr(i.id) + '">' + esc(label) + '</option>';
         }).join('');
     sel.value = cur;
 }
@@ -1461,8 +1487,8 @@ function updateLogInstanceBar(instId) {
     if (!inst) { bar.style.display = 'none'; return; }
     const started = fmtTime(inst.started_at);
     const stateLabel = historyStateLabel(inst.state);
-    bar.innerHTML = '<span class="log-bar-model" title="' + esc(getModelName(inst.model_id)) + '">' + esc(getModelName(inst.model_id)) + '</span>' +
-        ' <span class="log-sep">|</span> <code title="' + esc(inst.id) + '">' + esc(compactInstanceId(inst.id)) + '</code>' +
+    bar.innerHTML = '<span class="log-bar-model" title="' + escAttr(getModelName(inst.model_id)) + '">' + esc(getModelName(inst.model_id)) + '</span>' +
+        ' <span class="log-sep">|</span> <code title="' + escAttr(inst.id) + '">' + esc(compactInstanceId(inst.id)) + '</code>' +
         ' <span class="log-sep">|</span> ' + t('logs.bar.pid') + ': ' + (inst.pid || '—') +
         ' <span class="log-sep">|</span> <span class="status-badge ' + esc(inst.state) + '">' + esc(stateLabel) + '</span>' +
         ' <span class="log-sep">|</span> ' + t('logs.bar.started') + ': ' + started;
@@ -1515,7 +1541,7 @@ function appendLogLine(d) {
     const div = document.createElement('div');
     div.className = 'log-line ' + stream;
     const ts = d.time ? new Date(d.time).toLocaleTimeString() : '';
-    const instLabel = d.instance_id ? '<span class="log-inst" title="' + esc(d.instance_id) + '">' + esc(compactInstanceId(d.instance_id, true)) + '</span>' : '';
+    const instLabel = d.instance_id ? '<span class="log-inst" title="' + escAttr(d.instance_id) + '">' + esc(compactInstanceId(d.instance_id, true)) + '</span>' : '';
     div.innerHTML = '<span class="log-time">' + ts + '</span>' + instLabel + '<span class="log-source">[' + esc(stream) + ']</span>' + esc(d.message);
     view.appendChild(div);
 
@@ -1666,7 +1692,7 @@ function openWizard(modelId) {
                     div.style.gap = '6px';
                     div.style.marginBottom = '6px';
                     div.setAttribute('data-existing', 'true');
-                    div.innerHTML = '<input type="text" value="' + esc(key) + '" readonly style="flex:1;padding:6px;border:1px solid var(--border);border-radius:4px;background:var(--bg-input);color:var(--text-primary);opacity:0.7;">' +
+                    div.innerHTML = '<input type="text" value="' + escAttr(key) + '" readonly style="flex:1;padding:6px;border:1px solid var(--border);border-radius:4px;background:var(--bg-input);color:var(--text-primary);opacity:0.7;">' +
                         '<input type="text" placeholder="' + esc(t('wizard.env.write_only_placeholder')) + '" style="flex:2;padding:6px;border:1px solid var(--border);border-radius:4px;background:var(--bg-input);color:var(--text-primary);">' +
                         '<button type="button" class="btn btn-danger btn-sm" onclick="this.parentElement.remove()">&times;</button>';
                     envContainer.appendChild(div);
@@ -1746,7 +1772,7 @@ function renderRtDropdown() {
     dd.innerHTML = filtered.map(function (r) {
         const sel = r.id === rtSelectedId;
         const path = rtDisplayPath(r);
-        return '<div class="rt-dropdown-item' + (sel ? ' selected' : '') + '" data-id="' + esc(r.id) + '" title="' + esc(path) + '" onmousedown="selectRtItem(\'' + safeId(r.id) + '\')">' +
+        return '<div class="rt-dropdown-item' + (sel ? ' selected' : '') + '" data-id="' + escAttr(r.id) + '" title="' + escAttr(path) + '" onmousedown="selectRtItem(this.dataset.id)">' +
             (sel ? '<span class="rt-check">✓</span>' : '') +
             '<span class="rt-name">' + esc(r.name) + '</span>' +
             (path ? '<span class="rt-sep"> · </span><span class="rt-path">' + esc(path) + '</span>' : '') +
@@ -2025,7 +2051,7 @@ function renderAdvRuntimes() {
     if (empty) empty.style.display = 'none';
     if (tableWrap) tableWrap.dataset.has = '1';
     document.getElementById('adv-runtimes-body').innerHTML = runtimesData.map(function (r) {
-        return '<tr><td>' + esc(r.name) + '</td><td title="' + esc(r.executable || '') + '">' + esc(r.executable) + '</td><td title="' + esc(r.working_directory || '') + '">' + esc(r.working_directory || '—') + '</td>' +
+        return '<tr><td>' + esc(r.name) + '</td><td title="' + escAttr(r.executable || '') + '">' + esc(r.executable) + '</td><td title="' + escAttr(r.working_directory || '') + '">' + esc(r.working_directory || '—') + '</td>' +
             '<td class="actions-cell"><div class="action-group">' + iconBtn(ICONS.edit, t('runtimes.actions.edit'), 'ghost', 'editRuntime', r.id) +
             iconBtn(ICONS.copy, t('runtimes.actions.copy'), 'ghost', 'copyRuntime', r.id) +
             iconBtn(ICONS.del, t('runtimes.actions.delete'), 'danger', 'deleteRuntime', r.id) + '</div></td></tr>';
@@ -2038,8 +2064,8 @@ function renderAdvRuntimes() {
             return '<div class="compact-row crt-row">' +
                 '<div class="compact-main">' +
                     '<div class="compact-l1">' + esc(r.name) + '</div>' +
-                    '<div class="compact-l2" title="' + esc(r.executable || '') + '">' + esc(r.executable || '—') + '</div>' +
-                    (cwd ? '<div class="compact-l3" title="' + esc(cwd) + '">' + esc(cwd) + '</div>' : '') +
+                    '<div class="compact-l2" title="' + escAttr(r.executable || '') + '">' + esc(r.executable || '—') + '</div>' +
+                    (cwd ? '<div class="compact-l3" title="' + escAttr(cwd) + '">' + esc(cwd) + '</div>' : '') +
                 '</div>' +
                 '<div class="compact-actions">' +
                     iconBtn(ICONS.edit, t('runtimes.actions.edit'), 'ghost', 'editRuntime', r.id) +
@@ -2201,7 +2227,7 @@ function openRTReplace() {
     const sel = document.getElementById('rt-replace-select');
     const otherRt = runtimesData.filter(function (r) { return r.id !== rtDeleteId; });
     sel.innerHTML = otherRt.map(function (r) {
-        return '<option value="' + esc(r.id) + '">' + esc(r.name) + '</option>';
+        return '<option value="' + escAttr(r.id) + '">' + esc(r.name) + '</option>';
     }).join('');
     document.getElementById('rt-replace-modal').style.display = 'flex';
 }
@@ -2286,8 +2312,8 @@ function renderAdvInstances() {
                 iconBtn(ICONS.stop, t('instances.actions.stop'), 'danger', 'stopInstance', i.id) +
                 iconBtn(ICONS.restart, t('instances.actions.restart'), 'warning', 'restartInstance', i.id);
         }
-        return '<tr><td class="inst-mono" title="' + esc(i.id) + '">' + esc(compactInstanceId(i.id)) + '</td>' +
-            '<td class="inst-model" title="' + esc(getModelName(i.model_id)) + '">' + esc(getModelName(i.model_id)) + '</td>' +
+        return '<tr><td class="inst-mono" title="' + escAttr(i.id) + '">' + esc(compactInstanceId(i.id)) + '</td>' +
+            '<td class="inst-model" title="' + escAttr(getModelName(i.model_id)) + '">' + esc(getModelName(i.model_id)) + '</td>' +
             '<td class="inst-state">' + badge + '</td>' +
             '<td class="inst-mono">' + (i.pid || '—') + '</td><td class="inst-time" title="' + esc(fmtTime(i.started_at)) + '">' + fmtTime(i.started_at) + '</td><td class="inst-time">' + fmtTime(i.stopped_at) + '</td>' +
             '<td class="inst-mono">' + (i.exit_code != null ? i.exit_code : '—') + '</td>' +
@@ -2314,9 +2340,9 @@ function renderAdvInstances() {
                 '<div class="compact-main">' +
                     '<div class="compact-l1">' +
                         badge +
-                        '<span class="compact-title" title="' + esc(getModelName(i.model_id)) + '">' + esc(getModelName(i.model_id)) + '</span>' +
+                        '<span class="compact-title" title="' + escAttr(getModelName(i.model_id)) + '">' + esc(getModelName(i.model_id)) + '</span>' +
                     '</div>' +
-                    '<div class="compact-l2" title="' + esc(i.id) + '">' + esc(compactInstanceId(i.id)) + ' · PID ' + (i.pid || '—') + (range ? ' · ' + range : '') + '</div>' +
+                    '<div class="compact-l2" title="' + escAttr(i.id) + '">' + esc(compactInstanceId(i.id)) + ' · PID ' + (i.pid || '—') + (range ? ' · ' + range : '') + '</div>' +
                 '</div>' +
                 '<div class="compact-actions">' + actions + '</div>' +
             '</div>';
@@ -2454,10 +2480,10 @@ function renderHistory() {
         const reason = exitReason(i);
         const reasonText = reason || '—';
         const reasonTitle = i.exit_code != null
-            ? ' title="' + esc(t('history.reason.exit_code', { code: i.exit_code })) + '"'
+            ? ' title="' + escAttr(t('history.reason.exit_code', { code: i.exit_code })) + '"'
             : '';
-        return '<tr><td class="inst-model" title="' + esc(modelName) + '">' + esc(modelName) + '</td>' +
-            '<td class="inst-mono" title="' + esc(i.id) + '">' + esc(compactInstanceId(i.id)) + '</td>' +
+        return '<tr><td class="inst-model" title="' + escAttr(modelName) + '">' + esc(modelName) + '</td>' +
+            '<td class="inst-mono" title="' + escAttr(i.id) + '">' + esc(compactInstanceId(i.id)) + '</td>' +
             '<td class="inst-state"><span class="status-badge ' + esc(i.state) + '">' + esc(historyStateLabel(i.state)) + '</span></td>' +
             '<td class="inst-mono">' + (i.pid || '—') + '</td>' +
             '<td class="inst-time" title="' + esc(fmtTime(i.started_at)) + '">' + fmtTime(i.started_at) + '</td><td class="inst-time" title="' + esc(fmtTime(i.stopped_at)) + '">' + fmtTime(i.stopped_at) + '</td>' +
@@ -2476,13 +2502,13 @@ function renderHistory() {
             if (range) tooltipText += ' · ' + title;
             if (i.exit_code != null) tooltipText += ' · ' + t('history.reason.exit_code', { code: i.exit_code });
             if (reason && reason !== exitReasonShort(i, reason)) tooltipText += ' · ' + reason;
-            const rangeTitle = ' title="' + esc(tooltipText) + '"';
+            const rangeTitle = ' title="' + escAttr(tooltipText) + '"';
             const reasonPart = reason ? ' · ' + esc(exitReasonShort(i, reason)) : '';
             return '<div class="compact-row chist-row">' +
                 '<div class="compact-main">' +
                     '<div class="compact-l1">' +
                         '<span class="status-badge ' + esc(i.state) + '">' + esc(historyStateLabel(i.state)) + '</span>' +
-                        '<span class="compact-title" title="' + esc(modelName) + '">' + esc(modelName) + '</span>' +
+                        '<span class="compact-title" title="' + escAttr(modelName) + '">' + esc(modelName) + '</span>' +
                     '</div>' +
                     '<div class="compact-l2"' + rangeTitle + '>' + esc(compactInstanceId(i.id)) + ' · PID ' + (i.pid || '—') + reasonPart + (range ? ' · ' + range : '') + '</div>' +
                 '</div>' +
@@ -3302,11 +3328,11 @@ function portableUpdateEntitySelector() {
     entitySel.style.display = '';
     let options = '<option value="">' + t('portable.export.scope') + '</option>';
     if (scope === 'runtime') {
-        options += runtimesData.map(function (r) { return '<option value="' + esc(r.id) + '">' + esc(r.name) + '</option>'; }).join('');
+        options += runtimesData.map(function (r) { return '<option value="' + escAttr(r.id) + '">' + esc(r.name) + '</option>'; }).join('');
     } else if (scope === 'model') {
-        options += modelsData.map(function (m) { return '<option value="' + esc(m.id) + '">' + esc(m.name) + '</option>'; }).join('');
+        options += modelsData.map(function (m) { return '<option value="' + escAttr(m.id) + '">' + esc(m.name) + '</option>'; }).join('');
     } else if (scope === 'pipeline') {
-        options += pipelinesData.map(function (p) { return '<option value="' + esc(p.id) + '">' + esc(p.name) + '</option>'; }).join('');
+        options += pipelinesData.map(function (p) { return '<option value="' + escAttr(p.id) + '">' + esc(p.name) + '</option>'; }).join('');
     }
     entitySel.innerHTML = options;
 }
@@ -4431,9 +4457,9 @@ function renderCommands() {
         // Instructions tables follow the same pattern.
         return '<tr>' +
             '<td class="cmd-status">' + commandStatusBadge(missing) + '</td>' +
-            '<td class="cmd-name"><span class="trunc-candidate" data-full-text="' + esc(c.name) + '">' + esc(c.name) + '</span></td>' +
+            '<td class="cmd-name"><span class="trunc-candidate" data-full-text="' + escAttr(c.name) + '">' + esc(c.name) + '</span></td>' +
             '<td class="cmd-target">' +
-            '<span class="cmd-target-name trunc-candidate" data-full-text="' + esc(targetName) + '">' + esc(targetName) + '</span>' +
+            '<span class="cmd-target-name trunc-candidate" data-full-text="' + escAttr(targetName) + '">' + esc(targetName) + '</span>' +
             '<span class="cmd-target-type">' + esc(commandTargetTypeLabel(c.target_type)) + '</span></td>' +
             '<td class="cmd-action">' + esc(commandActionLabel(c.action)) + '</td>' +
             '<td class="actions-cell"><div class="action-group">' + commandActionButtons(c, missing) + '</div></td>' +
@@ -4449,8 +4475,8 @@ function renderCommands() {
             return '<div class="compact-row">' +
                 '<div class="compact-main">' +
                     '<div class="compact-l1">' + commandStatusBadge(missing) +
-                        '<span class="compact-title trunc-candidate" data-full-text="' + esc(c.name) + '">' + esc(c.name) + '</span></div>' +
-                    '<div class="compact-l2 trunc-candidate" data-full-text="' + esc(targetLine) + '">' + esc(targetLine) + '</div>' +
+                        '<span class="compact-title trunc-candidate" data-full-text="' + escAttr(c.name) + '">' + esc(c.name) + '</span></div>' +
+                    '<div class="compact-l2 trunc-candidate" data-full-text="' + escAttr(targetLine) + '">' + esc(targetLine) + '</div>' +
                     '<div class="compact-l3">' + esc(commandActionLabel(c.action)) + '</div>' +
                 '</div>' +
                 '<div class="compact-actions">' + commandActionButtons(c, missing) + '</div>' +
@@ -4464,7 +4490,7 @@ function renderCommands() {
 function commandTargetOptions(type, selectedId) {
     const src = type === 'pipeline' ? pipelinesData : modelsData;
     return src.map(function (e) {
-        return '<option value="' + esc(e.id) + '"' + (e.id === selectedId ? ' selected' : '') + '>' + esc(e.name) + '</option>';
+        return '<option value="' + escAttr(e.id) + '"' + (e.id === selectedId ? ' selected' : '') + '>' + esc(e.name) + '</option>';
     }).join('');
 }
 
@@ -4482,7 +4508,7 @@ function populateCommandTargets(selectedId, missing, mode) {
         // option is never auto-chosen. Picking a live target explicitly still
         // saves through the existing contract. COPY keeps its own semantics
         // (value="" — a new command requires an existing target).
-        html = '<option value="' + esc(selectedId) + '" disabled selected>' + esc(t('commands.edit.missing_target')) + '</option>' + html;
+        html = '<option value="' + escAttr(selectedId) + '" disabled selected>' + esc(t('commands.edit.missing_target')) + '</option>' + html;
     } else if (missing) {
         // A copied missing-target command keeps its original target reference as an
         // inert (unselectable) placeholder: value="" so the server rejects a save
@@ -4809,9 +4835,9 @@ function renderInstructions() {
             '<td class="cmd-status">' + instructionAgentBadge(e) + '</td>' +
             '<td class="cmd-status">' + (active ? instructionRunStateBadge(active.state) : '—') + '</td>' +
             '<td class="cmd-name ins-col"><div class="ins-cell">' +
-                '<span class="ins-title trunc-candidate" data-full-text="' + esc(e.title) + '">' + esc(e.title) + '</span>' +
-                '<span class="ins-machine trunc-candidate" data-full-text="' + esc(e.name) + '">' + esc(e.name) + '</span>' +
-                (e.description ? '<span class="ins-desc trunc-candidate" data-full-text="' + esc(e.description) + '">' + esc(e.description) + '</span>' : '') +
+                '<span class="ins-title trunc-candidate" data-full-text="' + escAttr(e.title) + '">' + esc(e.title) + '</span>' +
+                '<span class="ins-machine trunc-candidate" data-full-text="' + escAttr(e.name) + '">' + esc(e.name) + '</span>' +
+                (e.description ? '<span class="ins-desc trunc-candidate" data-full-text="' + escAttr(e.description) + '">' + esc(e.description) + '</span>' : '') +
                 '</div></td>' +
             '<td class="cmd-action">' + ((e.blocks || []).length) + '</td>' +
             '<td class="actions-cell"><div class="action-group">' + instructionActionButtons(e) + '</div></td>' +
@@ -4829,10 +4855,10 @@ function renderInstructions() {
                 '<div class="compact-main">' +
                     '<div class="compact-l1">' + instructionAgentBadge(e) +
                         (active ? instructionRunStateBadge(active.state) : '') +
-                        '<span class="compact-title trunc-candidate" data-full-text="' + esc(e.title) + '">' + esc(e.title) + '</span></div>' +
-                    '<div class="compact-l2 trunc-candidate" data-full-text="' + esc(metaLine) + '">' + esc(metaLine) + '</div>' +
+                        '<span class="compact-title trunc-candidate" data-full-text="' + escAttr(e.title) + '">' + esc(e.title) + '</span></div>' +
+                    '<div class="compact-l2 trunc-candidate" data-full-text="' + escAttr(metaLine) + '">' + esc(metaLine) + '</div>' +
                     (e.description
-                        ? '<span class="compact-l3 ins-desc-full trunc-candidate" data-full-text="' + esc(e.description) + '">' + esc(e.description) + '</span>'
+                        ? '<span class="compact-l3 ins-desc-full trunc-candidate" data-full-text="' + escAttr(e.description) + '">' + esc(e.description) + '</span>'
                         : '') +
                 '</div>' +
                 '<div class="compact-actions">' + instructionActionButtons(e) + '</div>' +
@@ -5382,7 +5408,7 @@ function renderInstructionRuns() {
             return html;
         }
         html += '<div class="ins-runs">' + runs.map(function (r) {
-            return '<button type="button" class="ins-run-row" onclick="openInstructionResult(\'' + safeId(r.run_id) + '\')">' +
+            return '<button type="button" class="ins-run-row" data-action="openInstructionResult" data-id="' + escAttr(r.run_id) + '">' +
                 '<span class="ins-run-name" title="' + safeId(r.instruction_name || r.instruction_id) + '">' + esc(r.instruction_name || r.instruction_id) + '</span>' +
                 '<span class="ins-run-rev">r' + esc(String(r.revision)) + '</span>' +
                 instructionRunStateBadge(r.state) +

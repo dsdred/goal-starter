@@ -1220,7 +1220,7 @@ async function main() {
     }));
     const firstRowId = await page.evaluate(() => {
       const row = document.querySelector('#instruction-runs-body .ins-run-row');
-      return row ? row.getAttribute('onclick') : null;
+      return row ? row.getAttribute('data-id') : null;
     });
     const archivedAtE4 = (await recentRuns()).length;
     suite.log('E.4 Runs modal lists recent runs with the bounded-history note',
@@ -2028,10 +2028,10 @@ async function main() {
         await page.evaluate(() => window.openRunsModal());
         await page.waitForFunction((rid) => {
           const m = document.getElementById('instruction-runs-modal');
-          const row = m && m.querySelector('.ins-run-row[onclick*="' + rid + '"]');
+          const row = m && m.querySelector('.ins-run-row[data-id="' + rid + '"]');
           return !!(m && m.style.display === 'flex' && row && row.getClientRects().length > 0);
         }, targetRunId, { timeout: 8000, polling: 150 });
-        await page.locator('#instruction-runs-body .ins-run-row[onclick*="' + targetRunId + '"]').click();
+        await page.locator('#instruction-runs-body .ins-run-row[data-id="' + targetRunId + '"]').click();
         await page.waitForFunction((rid) => {
           const el = document.querySelector('#instruction-result-body .ins-run-id');
           return !!(el && el.textContent.trim() === rid);

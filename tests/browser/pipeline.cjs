@@ -137,13 +137,13 @@ async function main() {
   suite.watchPage(page);
 
   // The pipeline list uses the Models-style inline icon strip (no overflow
-  // "…" menu), so an action is a direct icon button whose onclick names the
+  // "…" menu), so an action is a direct icon button whose data-action names the
   // handler (startPipeline / stopPipeline / restartPipeline / editPipeline /
   // deletePipeline). Both the desktop table row and the mobile card render a
   // copy of the strip; at a given viewport exactly one is rendered (the other is
   // display:none), so filter to the visible icon button and click it directly.
-  const actionClick = async (scopeSel, onclickSubstr) => {
-    const btn = page.locator(scopeSel + ' .icon-btn[onclick*="' + onclickSubstr + '"]').filter({ visible: true }).first();
+  const actionClick = async (scopeSel, actionName) => {
+    const btn = page.locator(scopeSel + ' .icon-btn[data-action="' + actionName + '"]').filter({ visible: true }).first();
     await btn.click({ timeout: 3000 });
     await page.waitForTimeout(150);
   };
@@ -347,7 +347,7 @@ async function main() {
     // Copy + Delete (4 icon buttons after ADR 027); no overflow "…" menu.
     const stripIcons = await page.locator('#pipeline-list .model-row .model-row-actions .icon-btn').count();
     const overflowCount = await page.locator('#pipeline-list .pl-overflow').count();
-    const startIconPresent = (await page.locator('#pipeline-list .icon-btn[onclick*="startPipeline"]').count()) === 1;
+    const startIconPresent = (await page.locator('#pipeline-list .icon-btn[data-action="startPipeline"]').count()) === 1;
     suite.log('3.13 List shows the inline icon strip (Start+Edit+Copy+Delete), no overflow',
       stripIcons === 4 && overflowCount === 0 && startIconPresent, `icons=${stripIcons} overflow=${overflowCount} start=${startIconPresent}`);
 
@@ -356,7 +356,7 @@ async function main() {
     suite.log('4.1 Per-model status renders as stopped (2)', stoppedChips === 2, `stopped=${stoppedChips}`);
 
     // ═══ SECTION 5: Start pipeline (icon strip, end-to-end) ═══
-    await page.locator('#pipeline-list .icon-btn[onclick*="startPipeline"]').filter({ visible: true }).first().click();
+    await page.locator('#pipeline-list .icon-btn[data-action="startPipeline"]').filter({ visible: true }).first().click();
     const bothRunning = await poll(async () => {
       const r = await runningFor(pipeId);
       return r.length === 2 ? r : null;
@@ -369,8 +369,8 @@ async function main() {
     suite.log('5.3 Per-model status chips show running (2)', runningChips === 2, `running=${runningChips}`);
     // Running: the icon strip flips to Restart + Stop (plus Edit + Copy + Delete).
     const runningStrip = await page.locator('#pipeline-list .model-row .model-row-actions .icon-btn').count();
-    const stopIcon = (await page.locator('#pipeline-list .icon-btn[onclick*="stopPipeline"]').count()) === 1;
-    const restartIcon = (await page.locator('#pipeline-list .icon-btn[onclick*="restartPipeline"]').count()) === 1;
+    const stopIcon = (await page.locator('#pipeline-list .icon-btn[data-action="stopPipeline"]').count()) === 1;
+    const restartIcon = (await page.locator('#pipeline-list .icon-btn[data-action="restartPipeline"]').count()) === 1;
     suite.log('5.4 Icon strip shows Restart+Stop while running (5 icons after ADR 027)', runningStrip === 5 && stopIcon && restartIcon, `icons=${runningStrip} stop=${stopIcon} restart=${restartIcon}`);
     await H.screenshot(page, ws, '03-pipeline-running');
 
@@ -386,11 +386,11 @@ async function main() {
       r.forEach(i => { map[i.model_id] = i; });
       return map;
     };
-    const stopChipBtn = (title) => page.locator('#pipeline-list .pl-chip[title="' + title + '"] .icon-btn[onclick*="stopComponent"]').first();
-    const restartChipBtn = (title) => page.locator('#pipeline-list .pl-chip[title="' + title + '"] .icon-btn[onclick*="restartComponent"]').first();
+    const stopChipBtn = (title) => page.locator('#pipeline-list .pl-chip[title="' + title + '"] .icon-btn[data-action="stopComponent"]').first();
+    const restartChipBtn = (title) => page.locator('#pipeline-list .pl-chip[title="' + title + '"] .icon-btn[data-action="restartComponent"]').first();
 
     const compActionBtns = await page.locator('#pipeline-list .pl-chip .pl-chip-actions .icon-btn').count();
-    const compStartBtns = await page.locator('#pipeline-list .pl-chip .icon-btn[onclick^="startComponent"]').count();
+    const compStartBtns = await page.locator('#pipeline-list .pl-chip .icon-btn[data-action="startComponent"]').count();
     suite.log('5b.1 Running components expose inline Stop + Restart (2 chips x 2), no Start',
       compActionBtns === 4 && compStartBtns === 0, `action=${compActionBtns} start=${compStartBtns}`);
 
@@ -434,22 +434,22 @@ async function main() {
     // 5b.4 The stopped chip A (precise attribution, exited) exposes a single
     // per-component Start (ADR 024 D-12) and no hint — recovery of a precisely
     // attributed terminal component is now per-component, not pipeline-wide.
-    await poll(async () => (await page.locator('#pipeline-list .pl-chip[title="Pipe Model A"].stopped .icon-btn[onclick^="startComponent"]').count()) === 1, 8000);
-    const aChipStart = await page.locator('#pipeline-list .pl-chip[title="Pipe Model A"].stopped .icon-btn[onclick^="startComponent"]').count();
+    await poll(async () => (await page.locator('#pipeline-list .pl-chip[title="Pipe Model A"].stopped .icon-btn[data-action="startComponent"]').count()) === 1, 8000);
+    const aChipStart = await page.locator('#pipeline-list .pl-chip[title="Pipe Model A"].stopped .icon-btn[data-action="startComponent"]').count();
     const aChipHint = await page.locator('#pipeline-list .pl-chip[title="Pipe Model A"].stopped .pl-chip-hint').count();
     const aChipActions = await page.locator('#pipeline-list .pl-chip[title="Pipe Model A"] .pl-chip-actions .icon-btn').count();
     suite.log('5b.4 Stopped component A shows a single Start button (precise terminal attribution)',
       aChipStart === 1 && aChipHint === 0 && aChipActions === 1, `start=${aChipStart} hint=${aChipHint} actions=${aChipActions}`);
-    const aStartTarget = ((await page.locator('#pipeline-list .pl-chip[title="Pipe Model A"].stopped .icon-btn[onclick^="startComponent"]').first().getAttribute('onclick')) || '').match(/'([^']+)'/) || null;
+    const aStartTarget = (await page.locator('#pipeline-list .pl-chip[title="Pipe Model A"].stopped .icon-btn[data-action="startComponent"]').first().getAttribute('data-id')) || null;
     suite.log('5b.4b The chip Start targets the exited component InstanceID (D-12 precise attribution)',
-      !!aStartTarget && aStartTarget[1] === aIdBeforeStop, `target=${aStartTarget ? aStartTarget[1] : 'none'} want=${aIdBeforeStop}`);
+      !!aStartTarget && aStartTarget === aIdBeforeStop, `target=${aStartTarget || 'none'} want=${aIdBeforeStop}`);
     await H.screenshot(page, ws, '03b-per-component-stopped');
 
     // 5b.4c Clicking the chip Start brings the SAME InstanceID back to running
     // (new PID) and leaves sibling B untouched — the D-12 leg end-to-end.
     if (aStartTarget && aIdBeforeStop) {
       const bIdBeforeStart = afterStopA[idB] ? afterStopA[idB].id : null;
-      await page.locator('#pipeline-list .pl-chip[title="Pipe Model A"].stopped .icon-btn[onclick^="startComponent"]').first().click();
+      await page.locator('#pipeline-list .pl-chip[title="Pipe Model A"].stopped .icon-btn[data-action="startComponent"]').first().click();
       const startedA = await poll(async () => {
         const a = await api('GET', '/api/v1/instances/' + aIdBeforeStop);
         return (a.status === 200 && a.data && a.data.state === 'running') ? a.data : null;
@@ -477,8 +477,8 @@ async function main() {
     const guardChips = await page.evaluate(() => [...document.querySelectorAll('#pipeline-list .pl-chip')].map(c => ({
       running: c.className.split(' ').includes('running'),
       stopped: c.className.split(' ').includes('stopped'),
-      hasStopRestart: !!c.querySelector('.icon-btn[onclick*="stopComponent"], .icon-btn[onclick*="restartComponent"]'),
-      hasStart: !!c.querySelector('.icon-btn[onclick^="startComponent"]'),
+      hasStopRestart: !!c.querySelector('.icon-btn[data-action="stopComponent"], .icon-btn[data-action="restartComponent"]'),
+      hasStart: !!c.querySelector('.icon-btn[data-action="startComponent"]'),
     })));
     const nonRunningWithStopRestart = guardChips.filter(c => c.hasStopRestart && !c.running).length;
     const stoppedWithNonStart = guardChips.filter(c => c.stopped && c.hasStopRestart).length;
@@ -505,10 +505,9 @@ async function main() {
     suite.log('5b.6c Each same-model entry chip shows its own Stop + Restart',
       isoChipCount === 2 && isoChipActionBtns === 4, `chips=${isoChipCount} action=${isoChipActionBtns}`);
     const firstIsoChip = page.locator('#pipeline-list .pl-chip[title="Iso Model"].running').first();
-    const firstIsoInst = (await firstIsoChip.locator('.icon-btn[onclick*="stopComponent"]').first().getAttribute('onclick')) || '';
-    const firstIsoTarget = (firstIsoInst.match(/'([^']+)'/) || [])[1] || null;
+    const firstIsoTarget = (await firstIsoChip.locator('.icon-btn[data-action="stopComponent"]').first().getAttribute('data-id')) || null;
     if (firstIsoTarget) {
-      await firstIsoChip.locator('.icon-btn[onclick*="stopComponent"]').first().click();
+      await firstIsoChip.locator('.icon-btn[data-action="stopComponent"]').first().click();
       await poll(async () => {
         const a = await api('GET', '/api/v1/instances/' + firstIsoTarget);
         return (a.status === 200 && a.data && a.data.state === 'exited') ? true : null;
@@ -519,8 +518,8 @@ async function main() {
     suite.log('5b.6d Stopping one entry stops only it (sibling still running)',
       isoRunning.length === 1 && !!stoppedOne && stoppedOne.state === 'exited' && isoRunning[0].id !== firstIsoTarget,
       `running=${isoRunning.map(i => i.id).join(',')} stopped=${stoppedOne ? stoppedOne.id + ':' + stoppedOne.state : 'n/a'}`);
-    await poll(async () => (await page.locator('#pipeline-list .pl-chip[title="Iso Model"].stopped .icon-btn[onclick^="startComponent"]').count()) === 1, 8000);
-    const isoStoppedStarts = await page.locator('#pipeline-list .pl-chip[title="Iso Model"].stopped .icon-btn[onclick^="startComponent"]').count();
+    await poll(async () => (await page.locator('#pipeline-list .pl-chip[title="Iso Model"].stopped .icon-btn[data-action="startComponent"]').count()) === 1, 8000);
+    const isoStoppedStarts = await page.locator('#pipeline-list .pl-chip[title="Iso Model"].stopped .icon-btn[data-action="startComponent"]').count();
     const isoStoppedHints = await page.locator('#pipeline-list .pl-chip[title="Iso Model"].stopped .pl-chip-hint').count();
     const isoRunningChips = await page.locator('#pipeline-list .pl-chip[title="Iso Model"].running').count();
     suite.log('5b.6e The stopped entry shows a single per-component Start; the sibling chip stays running with its controls',
@@ -555,10 +554,10 @@ async function main() {
     // history, not an ambiguity). Each chip must still expose exactly its own
     // Stop + Restart for the single running instance — pre-fix the entry
     // matched 2 records and the chip rendered NO per-component controls.
-    await poll(async () => (await page.locator('#pipeline-list .pl-chip .icon-btn[onclick*="stopComponent"]').count()) === 2, 8000);
-    const histStop = await page.locator('#pipeline-list .pl-chip .icon-btn[onclick*="stopComponent"]').count();
-    const histRestart = await page.locator('#pipeline-list .pl-chip .icon-btn[onclick*="restartComponent"]').count();
-    const histStart = await page.locator('#pipeline-list .pl-chip .icon-btn[onclick^="startComponent"]').count();
+    await poll(async () => (await page.locator('#pipeline-list .pl-chip .icon-btn[data-action="stopComponent"]').count()) === 2, 8000);
+    const histStop = await page.locator('#pipeline-list .pl-chip .icon-btn[data-action="stopComponent"]').count();
+    const histRestart = await page.locator('#pipeline-list .pl-chip .icon-btn[data-action="restartComponent"]').count();
+    const histStart = await page.locator('#pipeline-list .pl-chip .icon-btn[data-action="startComponent"]').count();
     const histHint = await page.locator('#pipeline-list .pl-chip .pl-chip-hint').count();
     const ownedAfterRestart = (await pipelineInstances()).filter(i => i.pipeline_id === pipeId);
     const exitedAfterRestart = ownedAfterRestart.filter(i => i.state === 'exited').length;
@@ -578,7 +577,7 @@ async function main() {
       r => r.request().method() === 'POST' && r.url().includes('/api/v1/pipelines/' + pipeId + '/stop'),
       { timeout: 45000 },
     ).catch(() => null);
-    await page.locator('#pipeline-list .icon-btn[onclick*="stopPipeline"]').filter({ visible: true }).first().click();
+    await page.locator('#pipeline-list .icon-btn[data-action="stopPipeline"]').filter({ visible: true }).first().click();
     const stopRes = await stopResponse;
     suite.log('7.0 Stop request completed (200)', !!stopRes && stopRes.status() === 200,
       `status=${stopRes ? stopRes.status() : 'timeout'} expected_instances=${stopIds.length}`);
@@ -626,15 +625,14 @@ async function main() {
       });
       return t[0] || null;
     };
-    await poll(async () => (await page.locator('#pipeline-list .pl-chip .icon-btn[onclick^="startComponent"]').count()) === 2, 8000);
+    await poll(async () => (await page.locator('#pipeline-list .pl-chip .icon-btn[data-action="startComponent"]').count()) === 2, 8000);
     const histChecks = [];
     for (const [title, mid] of [['Pipe Model A', idA], ['Pipe Model B', idB]]) {
       const chip = page.locator('#pipeline-list .pl-chip[title="' + title + '"]');
-      const startCount = await chip.locator('.icon-btn[onclick^="startComponent"]').count();
+      const startCount = await chip.locator('.icon-btn[data-action="startComponent"]').count();
       const hintCount = await chip.locator('.pl-chip-hint').count();
       const actionCount = await chip.locator('.pl-chip-actions .icon-btn').count();
-      const oc = startCount === 1 ? ((await chip.locator('.icon-btn[onclick^="startComponent"]').first().getAttribute('onclick')) || '') : '';
-      const tgt = (oc.match(/'([^']+)'/) || [])[1] || null;
+      const tgt = startCount === 1 ? ((await chip.locator('.icon-btn[data-action="startComponent"]').first().getAttribute('data-id')) || null) : null;
       const want = newestTerminalFor(mid);
       histChecks.push({ chip: title, start: startCount, hint: hintCount, actions: actionCount,
         target: tgt, wantNewest: want ? want.id : null, terminals: ownedTerminal.filter(i => i.model_id === mid).length });
@@ -651,8 +649,8 @@ async function main() {
     // reachable DOM projection is asserted here instead: no chip mixes Start
     // with Stop/Restart, and no chip renders more than one control pair.
     const invChips = await page.evaluate(() => [...document.querySelectorAll('#pipeline-list .pl-chip')].map(c => ({
-      start: c.querySelectorAll('.icon-btn[onclick^="startComponent"]').length,
-      stopRestart: c.querySelectorAll('.icon-btn[onclick*="stopComponent"], .icon-btn[onclick*="restartComponent"]').length,
+      start: c.querySelectorAll('.icon-btn[data-action="startComponent"]').length,
+      stopRestart: c.querySelectorAll('.icon-btn[data-action="stopComponent"], .icon-btn[data-action="restartComponent"]').length,
     })));
     suite.log('7.4 Structural invariant: no chip mixes Start with Stop/Restart; at most one Start per chip',
       invChips.every(c => !(c.start > 0 && c.stopRestart > 0) && c.start <= 1), JSON.stringify(invChips));
@@ -878,7 +876,7 @@ async function main() {
 
     // Open edit modal and save without any changes (no-op save).
     const noOpRow = page.locator('#pipeline-list .model-row', { hasText: 'NoOp 4x Dup' });
-    await noOpRow.locator('.icon-btn[onclick*="editPipeline"]').filter({ visible: true }).first().click();
+    await noOpRow.locator('.icon-btn[data-action="editPipeline"]').filter({ visible: true }).first().click();
     await page.waitForTimeout(400);
     const noOpEditBlocks = await page.locator('#pl-models-container .pl-block').count();
     suite.log('10c.4 Edit modal opens with 4 blocks', noOpEditBlocks === 4, `blocks=${noOpEditBlocks}`);
@@ -1071,7 +1069,7 @@ async function main() {
     // (card) the inline icon strip (stopped → Start + Edit + Copy + Delete)
     // sits on the right; no overflow "..." menu.
     const cardIcons = await page.locator('#pipeline-list .model-row .model-row-actions .icon-btn').count();
-    const cardStart = (await page.locator('#pipeline-list .icon-btn[onclick*="startPipeline"]').count()) === 1;
+    const cardStart = (await page.locator('#pipeline-list .icon-btn[data-action="startPipeline"]').count()) === 1;
     suite.log('12b.12 Card shows the inline icon strip (Start+Edit+Copy+Delete)', cardIcons === 4 && cardStart, `icons=${cardIcons} start=${cardStart}`);
     const cardOverflow = await page.locator('#pipeline-list .pl-overflow').count();
     suite.log('12b.13 Card has no overflow "..." menu', cardOverflow === 0, `overflow=${cardOverflow}`);
