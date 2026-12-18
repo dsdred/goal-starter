@@ -314,7 +314,9 @@ func TestEmbeddedAssetsNoRejectedUIMarkers(t *testing.T) {
 
 	required := map[string][]string{
 		"app.js": {
-			`data-tooltip="' + esc(label) + '"`,
+			// Cycle B F1: the tooltip attribute moved from esc to escAttr (XSS fix);
+			// the pin tracks the ratified safe bytes, guard intent unchanged.
+			`data-tooltip="' + escAttr(label) + '"`,
 			"getElementById('goaltip')",
 			// The fit verdict is a FRACTIONAL right-edge comparison (I5A-CI-FIX-01):
 			// the old integer `scrollWidth <= clientWidth + 1` rounded the table's
