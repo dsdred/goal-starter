@@ -29,6 +29,22 @@ type ProcessControl interface {
 	// (e.g., Job Object handles, process group references).
 	Close() error
 
+	// DrainGroup completes the cleanup of the process group that belongs to
+	// the managed command and confirms it (MMRR-004). It returns nil ONLY
+	// when the group is confirmed empty:
+	//   - Linux: a bounded scan/signal loop over the existing group (PGID ==
+	//     root PID). Membership is identity-anchored on the session ID
+	//     captured at spawn; a member whose session differs (a recycled group
+	//     identifier) is NEVER signalled and the outcome is an error. The loop
+	//     is bounded in time and iterations — never infinite.
+	//   - Windows: nil without further syscalls — JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	//     terminated the whole tree when the Job handle closed.
+	//   - macOS: ErrOwnershipUnsupported — there is no confirmed ownership
+	//     mechanism, so an empty group can never be CONFIRMED; an unconfirmed
+	//     outcome is never presented as success.
+	// DrainGroup never affects processes outside the managed group.
+	DrainGroup() error
+
 	// OwnedProcessPIDs returns the PIDs of the processes this control owns,
 	// INCLUDING the root PID itself (R-3.1B, ADR 026 A-026-2). It is read-only:
 	// it never controls, signals or observes lifecycle state.

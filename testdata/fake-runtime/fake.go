@@ -43,6 +43,23 @@ import (
 //                     atomically and exit 0. safety-ms (default 120000) bounds a
 //                     stale manual run only; it is not a synchronization
 //                     mechanism, and its expiry exits 1.
+//   - orphaning-leader <marker-dir>
+//                     Spawn the built-in orphan-child (in this process
+//                     group), write the child PID to <marker-dir>/child.pid,
+//                     wait for <marker-dir>/child-ready.json (the child's
+//                     signal handlers are registered and it ignores SIGTERM),
+//                     then exit 0 on SIGTERM/SIGINT — leaving the child
+//                     alive in the group. The group-cleanup (drain) regression
+//                     fixture. The ready handshake is mandatory: without it
+//                     the group SIGTERM can reach the child before its
+//                     handlers exist and the default disposition kills it,
+//                     which would mask the defect the fixture must expose.
+//   - orphan-child <marker-dir>
+//                     The child half: register SIGTERM-ignore/SIGINT-exit
+//                     handlers, write <marker-dir>/child-ready.json, then
+//                     stay alive (prints "orphan-alive" every 500 ms).
+//                     Invoked by orphaning-leader via os.Executable; can
+//                     also run standalone for fixture self-tests.
 
 func main() {
 	// Check for -sleep <duration> flag (used by supervisor tests).
@@ -96,6 +113,10 @@ func main() {
 		doSignalDelay()
 	case "signal-hold":
 		doSignalHold()
+	case "orphaning-leader":
+		doOrphaningLeader()
+	case "orphan-child":
+		doOrphanChild()
 	default:
 		fmt.Fprintf(os.Stderr, "Unknown mode: %s\n", mode)
 		os.Exit(1)
@@ -479,6 +500,133 @@ func doFlood() {
 		}
 		if intervalMs > 0 {
 			time.Sleep(time.Duration(intervalMs) * time.Millisecond)
+		}
+	}
+}
+
+// doOrphaningLeader is the group-cleanup (drain) regression fixture: the
+// leader spawns the built-in orphan-child in its own process group (inherited),
+// publishes the child PID, waits for the child's ready marker (handlers
+// registered, SIGTERM ignored), and exits promptly on SIGTERM/SIGINT — so a
+// stop that only confirms the leader leaves the child alive in the group.
+func doOrphaningLeader() {
+	if len(os.Args) < 3 {
+		fmt.Fprintln(os.Stderr, "orphaning-leader mode: need <marker-dir>")
+		os.Exit(1)
+	}
+	markerDir := os.Args[2]
+	if err := os.MkdirAll(markerDir, 0o755); err != nil {
+		fmt.Fprintln(os.Stderr, "orphaning-leader mode: mkdir:", err)
+		os.Exit(1)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "orphaning-leader mode: executable:", err)
+		os.Exit(1)
+	}
+	// The child's stdio MUST NOT be the leader's (manager-owned) pipes: when
+	// the manager tears down those pipes the child would die of SIGPIPE on its
+	// next write — a fixture artifact, never the group-cleanup defect under
+	// test. File-backed stdio keeps the child alive exactly until the group
+	// drain (or SIGKILL) ends it.
+	childOut, err := os.Create(filepath.Join(markerDir, "child.log"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "orphaning-leader mode: create child log:", err)
+		os.Exit(1)
+	}
+	defer childOut.Close()
+	child := exec.Command(self, "orphan-child", markerDir)
+	child.Stdout = childOut
+	child.Stderr = childOut
+	if err := child.Start(); err != nil {
+		fmt.Fprintln(os.Stderr, "orphaning-leader mode: start child:", err)
+		os.Exit(1)
+	}
+	pidPath := filepath.Join(markerDir, "child.pid")
+	tmp := pidPath + ".tmp"
+	if err := os.WriteFile(tmp, []byte(strconv.Itoa(child.Process.Pid)), 0o644); err != nil {
+		fmt.Fprintln(os.Stderr, "orphaning-leader mode: write pid:", err)
+		os.Exit(1)
+	}
+	if err := os.Rename(tmp, pidPath); err != nil {
+		fmt.Fprintln(os.Stderr, "orphaning-leader mode: rename pid:", err)
+		os.Exit(1)
+	}
+
+	// Ready handshake: the child writes child-ready.json AFTER signal.Notify,
+	// so the group SIGTERM can never race the child's default disposition.
+	// Bounded wait (10 s); expiry is a fixture error, never a silent pass.
+	readyPath := filepath.Join(markerDir, "child-ready.json")
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(readyPath); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			fmt.Fprintln(os.Stderr, "orphaning-leader mode: child not ready within 10s")
+			os.Exit(1)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
+	<-sigCh
+	// The leader exits without reaping or signalling the child: the child
+	// stays alive in the group until the group-wide cleanup runs.
+	os.Exit(0)
+}
+
+// doOrphanChild is the child half of the drain fixture: it registers
+// SIGTERM-ignore / SIGINT-exit handlers, publishes a ready marker, then stays
+// alive until SIGKILL (or SIGINT).
+func doOrphanChild() {
+	if len(os.Args) < 3 {
+		fmt.Fprintln(os.Stderr, "orphan-child mode: need <marker-dir>")
+		os.Exit(1)
+	}
+	markerDir := os.Args[2]
+
+	// DIAGNOSTIC (Cycle C fixture development): record the exit reason. A
+	// clean os.Exit/return writes child-exit.json; a SIGPIPE/SIGKILL death
+	// leaves the file ABSENT (os.Exit and signal death skip defers).
+	defer func() {
+		reason := "returned"
+		if r := recover(); r != nil {
+			reason = "panic: " + fmt.Sprint(r)
+		}
+		_ = os.WriteFile(filepath.Join(markerDir, "child-exit.json"),
+			[]byte(fmt.Sprintf("{\"pid\":%d,\"reason\":%q}\n", os.Getpid(), reason)), 0o644)
+	}()
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
+
+	readyPath := filepath.Join(markerDir, "child-ready.json")
+	if err := os.MkdirAll(markerDir, 0o755); err != nil {
+		fmt.Fprintln(os.Stderr, "orphan-child mode: mkdir:", err)
+		os.Exit(1)
+	}
+	ready := fmt.Sprintf("{\"pid\":%d,\"ready\":true}\n", os.Getpid())
+	tmp := readyPath + ".tmp"
+	if err := os.WriteFile(tmp, []byte(ready), 0o644); err != nil {
+		fmt.Fprintln(os.Stderr, "orphan-child mode: write ready:", err)
+		os.Exit(1)
+	}
+	if err := os.Rename(tmp, readyPath); err != nil {
+		fmt.Fprintln(os.Stderr, "orphan-child mode: rename ready:", err)
+		os.Exit(1)
+	}
+
+	for {
+		select {
+		case sig := <-sigCh:
+			if sig == syscall.SIGINT {
+				os.Exit(0)
+			}
+			// SIGTERM — ignore (the fixture's whole point).
+		case <-time.After(500 * time.Millisecond):
+			fmt.Fprintln(os.Stdout, "orphan-alive")
 		}
 	}
 }

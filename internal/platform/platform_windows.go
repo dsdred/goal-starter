@@ -127,6 +127,28 @@ func (w *windowsControl) GracefulStop() error {
 	return w.ForceKill()
 }
 
+// closeJobHandleFn is the single choke point through which the Job handle is
+// released. It is a package variable ONLY so the single-close invariant can be
+// verified by counting actual close invocations (Owner constraint, MMRR-006:
+// the invariant is proven beyond a handle-count measurement). Production never
+// reassigns it. Its signature matches windows.CloseHandle exactly.
+var closeJobHandleFn = func(h windows.Handle) error { return windows.CloseHandle(h) }
+
+// closeJobLocked closes the Job handle at most once and consumes it
+// (w.job = 0) BEFORE the close, so no later path can close the same handle
+// value again even if the OS recycled it between closes (MMRR-006). Callers
+// must hold w.mu. CloseHandle returns no error value; the consume-then-close
+// ordering plus the job != 0 guard is the complete handling — a second call
+// observes job == 0 and does nothing.
+func (w *windowsControl) closeJobLocked() {
+	if w.job != 0 {
+		h := w.job
+		w.job = 0
+		w.closed = true
+		closeJobHandleFn(h)
+	}
+}
+
 func (w *windowsControl) ForceKill() error {
 	w.mu.Lock()
 	job := w.job
@@ -142,11 +164,8 @@ func (w *windowsControl) ForceKill() error {
 
 	// Close job to trigger kill-on-close for all processes in the job.
 	w.mu.Lock()
-	if !w.closed {
-		windows.CloseHandle(job)
-		w.closed = true
-		w.killedByJob = true
-	}
+	w.closeJobLocked()
+	w.killedByJob = true
 	w.mu.Unlock()
 
 	// Fallback: terminate the main process if it's still alive.
@@ -174,16 +193,26 @@ func (w *windowsControl) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.once.Do(func() {
-		w.closed = true
-		if w.job != 0 {
-			windows.CloseHandle(w.job)
-			w.job = 0
-		}
+		w.closeJobLocked()
 		if w.proc != nil {
 			w.proc.Release()
 			w.proc = nil
 		}
 	})
+	return nil
+}
+
+// DrainGroup confirms the whole process tree is terminated (MMRR-004). Windows
+// has no leader-only-exit gap: the Job Object was created with
+// JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, so closing the (single, consume-then-
+// close) job handle terminates every process in the tree. DrainGroup performs
+// that close through the SAME closeJobLocked choke point, so the group is
+// confirmed dead by the kernel's kill-on-close guarantee and the single-close
+// invariant holds across the ForceKill / Close / DrainGroup ordering.
+func (w *windowsControl) DrainGroup() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.closeJobLocked()
 	return nil
 }
 

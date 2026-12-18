@@ -155,6 +155,45 @@ func OwnedSetsForSample(roots []int, controlFor func(int) ProcessControl) (map[i
 	return processGroupMembersMap(roots)
 }
 
+// drainGroupSessionScan answers the live members of one process group with
+// each member's session ID (field 6), in ONE bounded /proc pass. Unlike
+// ownedGroupSets it does NOT require the root to be alive and leading: the
+// group-cleanup drain runs after the leader exited, and the session ID is the
+// identity anchor the caller compares against the value captured at spawn. A
+// member whose session differs proves the group identifier was recycled by an
+// unrelated group, which the caller must never signal.
+func drainGroupSessionScan(pgid int) (map[int]int, error) {
+	records, err := procPassRecords()
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[int]int)
+	for pid, rec := range records {
+		if rec.pgrp == pgid {
+			out[pid] = rec.sid
+		}
+	}
+	return out, nil
+}
+
+// unixGroupSessionID reads the session ID (field 6 of /proc/<pid>/stat) of a
+// live process. It returns 0 when the process is gone or unreadable, which
+// makes the group identity unconfirmable — DrainGroup then refuses to signal.
+func unixGroupSessionID(pid int) int {
+	if pid <= 0 {
+		return 0
+	}
+	raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return 0
+	}
+	rec, err := procStatOwnedRecord(raw)
+	if err != nil {
+		return 0
+	}
+	return rec.sid
+}
+
 // OwnedAttributionRequiresRootIdentity reports whether the platform's
 // ownership mechanism attributes by group identifier alone (Linux process
 // group): there the caller must confirm the root's OWN identity against the

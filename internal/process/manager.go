@@ -17,6 +17,15 @@ import (
 	"github.com/dsdred/goal/internal/platform"
 )
 
+// ErrGroupCleanupUnconfirmed reports that the managed leader process exited but
+// the process-group cleanup could NOT be confirmed (MMRR-004 / Cycle C Q1).
+// Manager.Stop returns it (wrapped) instead of a false success when the leader
+// is gone but the group drain did not confirm the group empty. It is an
+// observability signal, NEVER a reclassification of the leader's exit: the
+// leader's actual ExitClass is preserved, and an unconfirmed cleanup must not
+// be reported as a confirmed one. Callers match it with errors.Is.
+var ErrGroupCleanupUnconfirmed = errors.New("process group cleanup unconfirmed")
+
 // State represents the lifecycle state of a managed process.
 type State string
 
@@ -96,6 +105,22 @@ type Manager struct {
 	// allocation. It is package-private and has no exported installer, so no
 	// caller outside internal/process and no configuration can widen the window.
 	stopGate func()
+	// prepareOverride, if set, is used in place of platform.Prepare and supplies
+	// the ProcessControl for the managed command (test seam, MMRR-007). It lets a
+	// test inject a control whose Close it can count, to assert the failed-Start
+	// path releases the resource deterministically — independent of GC and of any
+	// handle census. It is nil in production: the nil path calls platform.Prepare
+	// exactly as before. Package-private with no exported installer, so no caller
+	// outside internal/process can widen it.
+	prepareOverride func(cmd *exec.Cmd) (platform.ProcessControl, error)
+	// drainErr holds the result of the process-group drain that ran in wait()
+	// (MMRR-004 / Cycle C Q1). wait() — the single cmd.Wait() owner — writes it
+	// BEFORE close(m.done), so Stop reads it after <-done with a happens-before
+	// edge and no lock (no wait/Stop race). A non-nil drainErr means the leader
+	// exited but the group cleanup was NOT confirmed; Stop then returns
+	// ErrGroupCleanupUnconfirmed instead of a false success. The leader's actual
+	// ExitClass in m.status is never altered by the drain outcome.
+	drainErr error
 }
 
 // NewManager creates a Manager already in the stopped state.
@@ -172,8 +197,14 @@ func (m *Manager) Start(ctx context.Context, spec CommandSpec) error {
 	}
 
 	// platform.Prepare sets platform-specific attributes (Job Object on Windows,
-	// process group on Linux) and returns a ProcessControl handle.
-	control, err := platform.Prepare(cmd)
+	// process group on Linux) and returns a ProcessControl handle. prepareOverride
+	// is a test seam (MMRR-007): when set it supplies the control so a test can
+	// count the failed-Start release; it is nil in production.
+	prepare := platform.Prepare
+	if m.prepareOverride != nil {
+		prepare = m.prepareOverride
+	}
+	control, err := prepare(cmd)
 	if err != nil {
 		return err
 	}
@@ -181,6 +212,14 @@ func (m *Manager) Start(ctx context.Context, spec CommandSpec) error {
 	m.status = Status{State: StateStarting}
 
 	if err := cmd.Start(); err != nil {
+		// MMRR-007: Prepare already acquired the platform resource (Windows
+		// Job Object handle). Release it on the failed-Start path — the only
+		// other Close calls live in the AfterStart failure path and wait(),
+		// neither of which is reached here. The handle is otherwise reclaimed
+		// only by the GC finalizer (a handle census therefore cannot observe
+		// the leak); explicit release makes it deterministic. Close is
+		// once-idempotent.
+		_ = control.Close()
 		m.status = Status{
 			State:     StateFailed,
 			ExitClass: ExitError,
@@ -270,7 +309,15 @@ func (m *Manager) Stop(ctx context.Context) error {
 	var forceErr error
 	select {
 	case <-done:
-		// Process exited gracefully. Return graceful error if present.
+		// Process exited gracefully. If the group cleanup could NOT be confirmed
+		// (MMRR-004 / Cycle C Q1), return ErrGroupCleanupUnconfirmed instead of a
+		// false success — the leader's exit class is untouched (wait() already set
+		// it from the leader's own exit). Otherwise return the graceful error
+		// (usually nil). m.drainErr is written by wait() before close(done), so
+		// this post-<-done read is race-free via the channel happens-before edge.
+		if m.drainErr != nil {
+			return fmt.Errorf("%w: %v", ErrGroupCleanupUnconfirmed, m.drainErr)
+		}
 		return gracefulErr
 	case <-time.After(5 * time.Second):
 		// Grace period elapsed: force-kill. The ctx.Done() branch below sends the
@@ -287,12 +334,23 @@ func (m *Manager) Stop(ctx context.Context) error {
 		// Wait for process to fully terminate after force kill.
 		select {
 		case <-done:
-			// Return the more informative error.
+			// An unconfirmed group cleanup (MMRR-004 / Cycle C Q1) takes priority
+			// over the force-kill result so Stop never returns a false success;
+			// the leader's exit class is untouched. Otherwise return the more
+			// informative error (existing behaviour preserved).
+			if m.drainErr != nil {
+				return fmt.Errorf("%w: %v", ErrGroupCleanupUnconfirmed, m.drainErr)
+			}
 			if gracefulErr != nil {
 				return gracefulErr
 			}
 			return forceErr
 		case <-ctx.Done():
+			// Cancellation context preserved: the leader's exit/cleanup state is
+			// not confirmed on this branch, so the caller receives ctx.Err()
+			// (existing contract). A cleanup outcome, if any, is surfaced via the
+			// wait() system event and the instance LastError warning — never as a
+			// fabricated success.
 			return ctx.Err()
 		}
 	case <-ctx.Done():
@@ -414,6 +472,23 @@ func (m *Manager) wait(cmd *exec.Cmd, control platform.ProcessControl) {
 		exitCodePtr = exitCodeFromProcessState(cmd.ProcessState)
 	}
 
+	// MMRR-004: complete and CONFIRM the process-group cleanup before the
+	// platform resources are released and before done closes, so a successful
+	// Stop means the whole group is dead, not only the leader. This runs in the
+	// single cmd.Wait() owner goroutine (the single-Wait-owner invariant is
+	// preserved). An unconfirmed outcome is never silent: it is published as a
+	// system event and is never reported as a confirmed cleanup. Exit-class
+	// semantics below are untouched — the drain confirms group death, it does
+	// not reclassify the leader's exit.
+	drainErr := control.DrainGroup()
+	if drainErr != nil {
+		m.publish(LogEvent{
+			Time:    time.Now(),
+			Stream:  "system",
+			Message: fmt.Sprintf("process group cleanup unconfirmed: %v", drainErr),
+		})
+	}
+
 	// Close platform resources (job object, process group).
 	_ = control.Close()
 
@@ -462,6 +537,13 @@ func (m *Manager) wait(cmd *exec.Cmd, control platform.ProcessControl) {
 		m.cmd = nil
 		m.control = nil
 	}
+
+	// MMRR-004 / Cycle C Q1: expose the drain result to Stop. The write happens
+	// under m.mu BEFORE close(m.done), so Stop reads it after <-done with a
+	// happens-before edge — no lock needed on the read side and no wait/Stop race.
+	// This never touches the leader's exit class (m.status.ExitClass above): the
+	// drain confirms group death, it does not reclassify the leader's exit.
+	m.drainErr = drainErr
 
 	close(m.done)
 }

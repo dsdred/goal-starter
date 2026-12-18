@@ -1900,7 +1900,19 @@ func (ic *InstanceController) stopCore(ctx context.Context) error {
 	// Update instance error if stop failed.
 	ic.mu.Lock()
 	if stopErr != nil {
-		ic.setErrorLocked(stopErr.Error(), domain.InstanceExitError)
+		if errors.Is(stopErr, ErrGroupCleanupUnconfirmed) {
+			// MMRR-004 / Cycle C Q1: an unconfirmed group cleanup is a WARNING,
+			// never a reclassification of the leader's exit. The controller's wait
+			// already published the true terminal exit class from the manager
+			// status (e.g. InstanceExitSignaled for an intentional stop), so record
+			// the cleanup warning via LastError WITHOUT touching ExitClass/UpdatedAt
+			// (the existing warning channel). The sentinel is still returned to the
+			// caller below (stopCore returns stopErr) — no false success, no
+			// reclassification, no new persisted field or REST contract.
+			ic.setLastErrorLocked(stopErr.Error())
+		} else {
+			ic.setErrorLocked(stopErr.Error(), domain.InstanceExitError)
+		}
 	}
 	ic.mu.Unlock()
 
