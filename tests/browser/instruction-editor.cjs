@@ -7460,6 +7460,611 @@ async function main() {
       await kkUnrouteAll();
     }
 
+    // ── SECTION NN: MMRR-06 Cycle F1 — EDITOR DATA INTEGRITY (Owner decision
+    //       2026-12-19: ARB-01/02/03/04/05/06/09). Each leg uses a FRESH page
+    //       (kkFreshPage), re-seeds the stored Layout through the SAME REST
+    //       endpoint (the legs are independent in BOTH runs), controls the HTTP
+    //       surface with Playwright routes and asserts REAL SERVER STATE
+    //       through an independent GET — never DOM appearance alone (the
+    //       SECTION MM philosophy: the UI is the actor, the server is the
+    //       evidence). NN.5/NN.8 assert the post-fix close contract; their
+    //       RED direction on the pre-fix bytes is the UNRESTRICTED close
+    //       (dialog appears / editor closes), a deterministic code fact —
+    //       ARB-03 is PARTIALLY CONFIRMED and no race hypothesis is asserted.
+    //
+    //       NN.1 ARB-01  delete-in-draft → discard: the server KEEPS the deleted
+    //                     element's stored position + comment and the color of
+    //                     the connection that died with it; reopen restores them.
+    //       NN.2 ARB-01  a NEW draft element and a draft-deleted CONNECTION are
+    //                     never persisted by a discard.
+    //       NN.3 ARB-01/FIX-23-24 a CONFIRMED deletion (SAVE) still removes the
+    //                     metadata for good — nothing is resurrected (the
+    //                     contract-preservation leg: GREEN on both runs).
+    //       NN.4 ARB-02  BOTH PUTs of ONE Save carry the SAME draft snapshot: a
+    //                     late edit inside the Layout window is NOT committed by
+    //                     the Definition PUT and stays unsaved.
+    //       NN.5 ARB-03  closing during an active save is safely limited: no
+    //                     dialog, no second write, the editor stays open.
+    //       NN.6 ARB-04  a rejected Layout write whose metadata matches is NEVER
+    //                     silent: a clear message appears, the editor stays open.
+    //       NN.7 ARB-05  an unknown Definition outcome (accepted request, lost
+    //                     answer) is reported as UNCONFIRMED — never combined
+    //                     with the categorical «not saved» denial.
+    //       NN.8 ARB-06  the close path reports a rejected mandatory Layout write
+    //                     and KEEPS THE EDITOR OPEN instead of closing on it.
+    //       NN.9 ARB-09  invalid JSON is part of the draft: it marks the editor
+    //                     dirty, BLOCKS both save variants with zero requests and
+    //                     an inline report; «Выйти без сохранения» stays available.
+
+    const nnSeedRes = await api('POST', '/api/v1/instructions', {
+      name: 'nn_seed',
+      title: 'NN Cycle F1 seed',
+      description: 'Fixture for the MMRR-06 Cycle F1 editor data-integrity legs.',
+      inputs: [{ name: 'threshold', type: 'number', required: false, default: 50 }],
+      output: [{ name: 'result', type: 'string' }],
+      blocks: [
+        { id: 'ain', type: 'goalm.input' },
+        { id: 'acond', type: 'goalm.logic.condition', config: { left: '{{inputs.threshold}}', op: 'gt', right: 40 } },
+        { id: 'aset', type: 'goalm.logic.set_variable', config: { name: 'level', value: '{{inputs.threshold}}' } },
+        { id: 'aout', type: 'goalm.output', config: { fields: [{ name: 'result', source: '{{vars.level}}' }] } },
+        // NN.3 deletes THIS block through a real SAVE: nothing references
+        // spare_var and no block reference is broken by its removal (the
+        // aout {{vars.level}} binding must stay valid in every leg).
+        { id: 'aspare', type: 'goalm.logic.set_variable', config: { name: 'spare_var', value: '7' } }
+      ],
+      edges: [
+        { from: 'ain', to: 'acond' },
+        { from: 'acond', from_port: 'true', to: 'aset' },
+        { from: 'aset', to: 'aout' },
+        { from: 'aset', to: 'aspare' }
+      ],
+      execution: { timeout_seconds: 30, max_steps: 128 }
+    });
+    const nnSeed = nnSeedRes.data;
+    if (!nnSeed || !nnSeed.id) {
+      throw new Error('NN seed rejected: ' + JSON.stringify(nnSeedRes).slice(0, 300));
+    }
+    const nnId = nnSeed.id;
+    const nnComment1 = 'NN.1 сохр. комментарий';
+    // The stored Layout every leg re-seeds: distinctive positions, one block
+    // comment and one connection color — the three metadata channels ARB-01 protects.
+    const nnLayout0 = {
+      blocks: {
+        ain: { x: 100, y: 120, comment: nnComment1 },
+        acond: { x: 420, y: 120 },
+        aset: { x: 420, y: 360 },
+        aout: { x: 740, y: 360 },
+        aspare: { x: 740, y: 600 }
+      },
+      edges: {
+        'ain||acond': { color: 'green' },
+        'acond|true|aset': { color: 'red' },
+        'aset||aout': { color: 'teal' },
+        'aset||aspare': { color: 'purple' }
+      },
+      viewport: { zoom: 1, x: 0, y: 0 }
+    };
+    const nnPutLayout0 = async () => {
+      const r = await api('PUT', '/api/v1/instructions/' + nnId + '/layout', { layout: nnLayout0 });
+      if (!r || r.status < 200 || r.status >= 300) {
+        throw new Error('nnPutLayout0 rejected: ' + JSON.stringify(r).slice(0, 200));
+      }
+    };
+    const nnStored = async () => (await api('GET', '/api/v1/instructions/' + nnId)).data;
+    const nnOpen = async () => {
+      await page.evaluate(() => window.setLanguage('ru'));
+      await sleep(300);
+      const modalOpen = await page.evaluate(() => {
+        const m = document.getElementById('ins-editor-discard-modal');
+        return !!(m && m.style.display === 'flex');
+      });
+      if (modalOpen) { await page.locator('#ins-editor-discard-modal [data-act="discard"]').click(); await sleep(400); }
+      const alreadyOpen = await page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'flex');
+      if (!alreadyOpen) {
+        await page.evaluate(() => window.navigate('instructions'));
+        await waitFor(async () => (await page.locator('#instructions-body tr').count()) > 0);
+        await page.locator('#instructions-body tr:has(.ins-machine:text-is("nn_seed")) .icon-btn').nth(3).click();
+        await page.waitForFunction(() => document.getElementById('ins-editor-host').style.display === 'flex', null, { timeout: 10000, polling: 100 });
+      }
+      await sleep(400);
+    };
+    const nnState = async () => page.evaluate(() => ({
+      open: document.getElementById('ins-editor-host').style.display === 'flex',
+      dirty: (document.querySelector('.ins-ed-state') || {}).className || '',
+      modal: (() => {
+        const m = document.getElementById('ins-editor-discard-modal');
+        return !!(m && m.style.display === 'flex');
+      })(),
+      toasts: Array.from(document.querySelectorAll('.toast')).map((t) => t.textContent),
+    }));
+    const nnWaitToast = async (re, timeout) => waitFor(async () => {
+      const toasts = await page.evaluate(() => Array.from(document.querySelectorAll('.toast')).map((t) => t.textContent));
+      const hit = toasts.find((t) => re.test(t));
+      return hit || null;
+    }, timeout || 5000);
+    // Close the editor whatever the state: a clean editor closes WITHOUT the
+    // dialog, a dirty one through «Выйти без сохранения». Routes must already
+    // be gone when this runs, or the close write may be rejected on purpose.
+    const nnClose = async () => {
+      const s0 = await nnState();
+      if (!s0.open) return;
+      await page.locator('.ins-ed-cancel').click();
+      await sleep(500);
+      const s1 = await nnState();
+      if (s1.modal) { await page.locator('#ins-editor-discard-modal [data-act="discard"]').click(); }
+      await waitFor(async () => page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none'), 8000);
+      await sleep(300);
+    };
+
+    // NN.1 ARB-01: delete-in-draft → discard preserves the stored metadata.
+    try {
+      await kkFreshPage();
+      await nnPutLayout0();
+      await nnOpen();
+      const nnRev0 = (await nnStored()).revision;
+      if (!(await kkSelectBlock('ain'))) throw new Error('NN.1: ain is not selectable');
+      await page.locator('.ins-ed-block[data-block-id="ain"] .ins-ed-block-del').click();
+      await sleep(400);
+      await kkDiscard();
+      const nnSt1 = await nnStored();
+      const b1 = (nnSt1.layout && nnSt1.layout.blocks && nnSt1.layout.blocks.ain) || {};
+      const e1 = (nnSt1.layout && nnSt1.layout.edges && nnSt1.layout.edges['ain||acond']) || {};
+      const nnKeptMeta = b1.x === 100 && b1.y === 120 && b1.comment === nnComment1 && e1.color === 'green';
+      const nnOthersIntact = ['acond', 'aset', 'aout'].every((id) => {
+        const p = (nnSt1.layout.blocks || {})[id] || {};
+        return p.x === nnLayout0.blocks[id].x && p.y === nnLayout0.blocks[id].y;
+      });
+      const nnRevUnchanged = nnSt1.revision === nnRev0;
+      const nnDefIntact = (nnSt1.blocks || []).length === 5 && (nnSt1.blocks || []).some((b) => b.id === 'ain');
+      await nnOpen();
+      const nnReopen1 = await page.evaluate(() => {
+        const n = document.querySelector('.ins-ed-block[data-block-id="ain"]');
+        return n ? { x: parseFloat(n.style.left), y: parseFloat(n.style.top) } : null;
+      });
+      if (!(await kkSelectBlock('ain'))) throw new Error('NN.1: ain not selectable after reopen');
+      const nnReopenComment = await page.evaluate(() => {
+        const f = document.getElementById('ins-ed-comment-ain');
+        return f ? f.value : null;
+      });
+      await nnClose();
+      const nn1ok = nnKeptMeta && nnOthersIntact && nnRevUnchanged && nnDefIntact &&
+        !!nnReopen1 && nnReopen1.x === 100 && nnReopen1.y === 120 &&
+        nnReopenComment === nnComment1;
+      suite.log('NN.1 ARB-01 «Выйти без сохранения» after a draft deletion preserves the server-confirmed Layout of the deleted element (position + comment) and the color of the connection that died with it; the reopen restores them; the Definition and the revision are untouched',
+        nn1ok, JSON.stringify({ nnKeptMeta, nnOthersIntact, nnRevUnchanged, nnDefIntact, nnReopen1, nnReopenComment, stored: b1, edge: e1 }));
+    } catch (nnErr1) {
+      await kkUnrouteAll();
+      suite.log('NN.1 ARB-01 a draft deletion followed by «Выйти без сохранения» preserves the stored metadata of the deleted element',
+        false, 'LEG THREW: ' + String(nnErr1 && nnErr1.message).slice(0, 200));
+    } finally {
+      await kkUnrouteAll();
+    }
+
+    // NN.2 ARB-01 boundary: a NEW draft element and a draft-deleted connection
+    // are never persisted by a discard.
+    try {
+      await kkFreshPage();
+      await nnPutLayout0();
+      await nnOpen();
+      const nnEdgeDel = page.locator('[data-edge-del="acond|true|aset"]');
+      if (await nnEdgeDel.count() === 0) throw new Error('NN.2: the edge delete control is missing');
+      await nnEdgeDel.first().click();
+      await sleep(400);
+      await page.locator('.ins-ed-cat-item[data-type-id="goalm.logic.set_variable"]').click();
+      await sleep(250);
+      await page.locator('.ins-ed-type-add').click();
+      await sleep(400);
+      const nnNewId = 'setvariable1';
+      const nnAdded = await page.evaluate((id) =>
+        !!document.querySelector('.ins-ed-block[data-block-id="' + id + '"]'), nnNewId);
+      await kkDiscard();
+      const nnSt2 = await nnStored();
+      const nnNewAbsent = !((nnSt2.layout.blocks || {})[nnNewId]);
+      // The draft-deleted connection's stored color SURVIVES the discard (the
+      // connection is still in the stored Definition — only a SAVE confirms it).
+      const nnEdgeColorKept = ((nnSt2.layout.edges || {})['acond|true|aset'] || {}).color === 'red';
+      const nnMetaIntact = ((nnSt2.layout.blocks || {}).ain || {}).comment === nnComment1;
+      const nnDefUnchanged = !(nnSt2.blocks || []).some((b) => b.id === nnNewId) &&
+        (nnSt2.blocks || []).length === 5;
+      await nnClose();
+      const nn2ok = nnAdded && nnNewAbsent && nnEdgeColorKept && nnMetaIntact && nnDefUnchanged;
+      suite.log('NN.2 ARB-01 a discard persists NOTHING for a NEW draft element, KEEPS the stored color of a draft-deleted connection, and the stored metadata of the kept elements survives; the Definition is untouched',
+        nn2ok, JSON.stringify({ nnAdded, nnNewAbsent, nnEdgeColorKept, nnMetaIntact, nnDefUnchanged,
+          storedBlocks: Object.keys(nnSt2.layout.blocks || {}), storedEdges: Object.keys(nnSt2.layout.edges || {}) }));
+    } catch (nnErr2) {
+      await kkUnrouteAll();
+      suite.log('NN.2 ARB-01 a discard never persists a new draft element or a draft-deleted connection',
+        false, 'LEG THREW: ' + String(nnErr2 && nnErr2.message).slice(0, 200));
+    } finally {
+      await kkUnrouteAll();
+    }
+
+    // NN.3 ARB-01/FIX-23-24 contract preservation: a CONFIRMED deletion (SAVE)
+    // still removes the metadata for good and a later close never resurrects it.
+    // GREEN on BOTH runs by design — this leg pins the boundary ARB-01 must NOT
+    // cross (BB.13 asserts the storage level; this is the UI + reopen level).
+    try {
+      await kkFreshPage();
+      await nnPutLayout0();
+      await nnOpen();
+      // The deletion target is the SPARE block: nothing references spare_var,
+      // so the confirmed SAVE passes the server validation (an earlier draft
+      // of this leg deleted a referenced block and the Definition PUT came
+      // back unresolved_reference — a fixture defect, disclosed in the run log).
+      if (!(await kkSelectBlock('aspare'))) throw new Error('NN.3: aspare is not selectable');
+      await page.locator('.ins-ed-block[data-block-id="aspare"] .ins-ed-block-del').click();
+      await sleep(400);
+      await page.locator('.ins-ed-save').click();
+      const nnCleaned3 = await waitFor(async () => {
+        const d = await page.evaluate(() => ((document.querySelector('.ins-ed-state') || {}).className || '').indexOf('is-dirty') >= 0);
+        return !d ? true : null;
+      }, 10000);
+      if (nnCleaned3 === null) throw new Error('NN.3: the confirmed save never reached a clean state');
+      await sleep(400);
+      const nnSt3 = await nnStored();
+      const nnDefDeleted = !(nnSt3.blocks || []).some((b) => b.id === 'aspare');
+      const nnMetaDeleted = !((nnSt3.layout.blocks || {}).aspare);
+      // The connection that died with the confirmed deletion loses its color too.
+      const nnEdgeDeleted = !((nnSt3.layout.edges || {})['aset||aspare']);
+      const nnAinIntact = ((nnSt3.layout.blocks || {}).ain || {}).comment === nnComment1;
+      const nnTealIntact = ((nnSt3.layout.edges || {})['aset||aout'] || {}).color === 'teal';
+      await nnOpen();
+      await nnClose();
+      const nnSt3b = await nnStored();
+      const nnNoResurrect = !((nnSt3b.layout.blocks || {}).aspare) &&
+        !((nnSt3b.layout.edges || {})['aset||aspare']);
+      const nn3ok = nnDefDeleted && nnMetaDeleted && nnEdgeDeleted && nnAinIntact && nnTealIntact && nnNoResurrect;
+      suite.log('NN.3 ARB-01/FIX-23-24 a CONFIRMED deletion (SAVE) really removes the block metadata and the deleted connection\'s color for good; a later close/reopen never resurrects them; the kept elements and their colors survive',
+        nn3ok, JSON.stringify({ nnDefDeleted, nnMetaDeleted, nnEdgeDeleted, nnAinIntact, nnTealIntact, nnNoResurrect,
+          storedBlocks: Object.keys(nnSt3b.layout.blocks || {}), storedEdges: Object.keys(nnSt3b.layout.edges || {}) }));
+    } catch (nnErr3) {
+      await kkUnrouteAll();
+      suite.log('NN.3 ARB-01/FIX-23-24 a confirmed deletion removes the metadata for good and nothing is resurrected',
+        false, 'LEG THREW: ' + String(nnErr3 && nnErr3.message).slice(0, 200));
+    } finally {
+      await kkUnrouteAll();
+    }
+
+    // NN.4 ARB-02: BOTH PUTs of ONE Save carry the SAME draft snapshot — a late
+    // edit inside the Layout window is NOT committed by the Definition PUT.
+    try {
+      await kkFreshPage();
+      await nnPutLayout0();
+      await nnOpen();
+      const nnRev4 = (await nnStored()).revision;
+      let nnPuts4 = 0;
+      const nnDelay4 = async (route) => {
+        nnPuts4++;
+        await new Promise((r) => setTimeout(r, 1200));
+        await route.continue();
+      };
+      await page.route('**/api/v1/instructions/*/layout', nnDelay4);
+      await page.locator('.ins-ed-save').click();
+      await sleep(350);
+      // The LATE semantic edit while the Layout PUT is in flight: the condition's
+      // `right` operand — the SECOND textarea (`left` carries a bare template
+      // reference). Nothing references this literal, so the Definition stays
+      // server-valid in BOTH runs (the first draft of this leg renamed a
+      // REFERENCED variable and the Definition PUT came back unresolved_reference
+      // — a fixture defect, disclosed in the run log).
+      if (!(await kkSelectBlock('acond'))) throw new Error('NN.4: acond is not selectable');
+      const nnRight4 = page.locator('.ins-ed-props-body textarea').nth(1);
+      await nnRight4.fill('41');
+      await sleep(250);
+      await page.waitForFunction(() => !document.querySelector('.ins-ed-save').disabled, null, { timeout: 15000, polling: 100 });
+      await sleep(500);
+      await page.unroute('**/api/v1/instructions/*/layout', nnDelay4);
+      const nnSt4 = await nnStored();
+      const nnCfg4 = (nnSt4.blocks || []).find((b) => b.id === 'acond') || {};
+      const nnLateAbsent = (nnCfg4.config || {}).right !== 41;
+      const nnUi4 = await page.evaluate(() => ({
+        dirty: (document.querySelector('.ins-ed-state') || {}).className || '',
+        toasts: Array.from(document.querySelectorAll('.toast')).map((t) => t.textContent),
+        field: (() => { const n = document.querySelectorAll('.ins-ed-props-body textarea')[1]; return n ? n.value : null; })(),
+      }));
+      const nnLateKeptDirty = nnUi4.dirty.indexOf('is-dirty') >= 0;
+      const nnLateFieldKept = nnUi4.field === '41';
+      const nnWithEditsReported = nnUi4.toasts.some((t) => /изменения, внесённые во время сохранения|changes made during the save/i.test(t));
+      const nnSingleLayoutPut = nnPuts4 === 1;
+      await kkDiscard();
+      const nn4ok = nnLateAbsent && nnLateKeptDirty && nnLateFieldKept && nnWithEditsReported && nnSingleLayoutPut;
+      suite.log('NN.4 ARB-02 both PUTs of ONE Save use ONE consistent draft snapshot: the late edit inside the Layout window is NOT committed by the Definition PUT, stays in the field, keeps the state dirty and is honestly reported as not saved',
+        nn4ok, JSON.stringify({ nnLateAbsent, nnLateKeptDirty, nnLateFieldKept, nnWithEditsReported, nnSingleLayoutPut,
+          serverRight: (nnCfg4.config || {}).right, revBefore: nnRev4, revAfter: nnSt4.revision }));
+    } catch (nnErr4) {
+      await kkUnrouteAll();
+      suite.log('NN.4 ARB-02 both PUTs of one Save carry one consistent snapshot; a late in-flight edit is not committed',
+        false, 'LEG THREW: ' + String(nnErr4 && nnErr4.message).slice(0, 200));
+    } finally {
+      await kkUnrouteAll();
+    }
+
+    // NN.5 ARB-03: closing during an ACTIVE save is safely limited — no dialog,
+    // no second write, the editor stays open. RED direction on the pre-fix bytes:
+    // the exit button is active mid-save and the discard dialog APPEARS (the
+    // unrestricted close). No race timing is asserted (PARTIALLY CONFIRMED).
+    try {
+      await kkFreshPage();
+      await nnPutLayout0();
+      await nnOpen();
+      if (!(await kkSelectBlock('ain'))) throw new Error('NN.5: ain is not selectable');
+      await page.locator('#ins-ed-comment-ain').fill('NN.5 черновик');
+      await sleep(300);
+      let nnPuts5 = 0;
+      const nnDelay5 = async (route) => {
+        nnPuts5++;
+        await new Promise((r) => setTimeout(r, 1200));
+        await route.continue();
+      };
+      await page.route('**/api/v1/instructions/*/layout', nnDelay5);
+      await page.locator('.ins-ed-save').click();
+      await sleep(300);
+      // The close attempt DURING the active save.
+      await page.locator('.ins-ed-cancel').click();
+      await sleep(400);
+      const nnMid5 = await nnState();
+      const nnLimited = nnMid5.open && !nnMid5.modal;
+      await page.waitForFunction(() => !document.querySelector('.ins-ed-save').disabled, null, { timeout: 15000, polling: 100 });
+      await sleep(500);
+      const nnEnd5 = await nnState();
+      await page.unroute('**/api/v1/instructions/*/layout', nnDelay5);
+      const nnStillOpenAfter = nnEnd5.open;
+      const nnSinglePut5 = nnPuts5 === 1;
+      // Cleanup: the fixed editor is open and clean; the pre-fix one may carry
+      // the dialog — resolve it through «Остаться» if present.
+      if (nnEnd5.modal) { await page.locator('#ins-editor-discard-modal [data-act="keep"]').click(); await sleep(300); }
+      await nnClose();
+      const nn5ok = nnLimited && nnStillOpenAfter && nnSinglePut5;
+      suite.log('NN.5 ARB-03 closing during an active save is safely limited: the exit attempt mid-save opens NO dialog, sends NO second Layout write and leaves the editor open; the in-flight save still completes',
+        nn5ok, JSON.stringify({ nnLimited, nnStillOpenAfter, nnSinglePut5, midModal: nnMid5.modal, midOpen: nnMid5.open, puts: nnPuts5 }));
+    } catch (nnErr5) {
+      await kkUnrouteAll();
+      suite.log('NN.5 ARB-03 closing during an active save is safely limited',
+        false, 'LEG THREW: ' + String(nnErr5 && nnErr5.message).slice(0, 200));
+    } finally {
+      await kkUnrouteAll();
+    }
+
+    // NN.6 ARB-04: a rejected Layout write whose metadata matches the server is
+    // NEVER silent — a clear message appears and the editor stays open.
+    try {
+      await kkFreshPage();
+      await nnPutLayout0();
+      await nnOpen();
+      // The server already carries the comment we would send: the rejected PUT
+      // lands on the SILENT branch (metadata match) of the pre-fix matrix.
+      const nnReject6 = async (route) => {
+        await route.fulfill({
+          status: 400, statusText: 'Bad Request', contentType: 'application/json',
+          body: JSON.stringify({ error: 'nn.6 rejection' })
+        });
+      };
+      await page.route('**/api/v1/instructions/*/layout', nnReject6);
+      await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
+      await page.locator('.ins-ed-save').click();
+      const nnToast6 = await nnWaitToast(/не удалось сохранить расположение|failed to save the block arrangement/i, 6000);
+      await page.unroute('**/api/v1/instructions/*/layout', nnReject6);
+      const nnSt6 = await nnState();
+      const nnOpen6 = nnSt6.open;
+      const nn6ok = !!nnToast6 && nnOpen6;
+      suite.log('NN.6 ARB-04 a rejected Layout write is reported on EVERY branch — including the branch where the server metadata happens to match: a clear message appears and the editor stays open with the draft',
+        nn6ok, JSON.stringify({ nnReported: !!nnToast6, toast: nnToast6 ? String(nnToast6).slice(0, 160) : null, nnOpen6,
+          toasts: nnSt6.toasts.map((t) => t.slice(0, 160)) }));
+    } catch (nnErr6) {
+      await kkUnrouteAll();
+      suite.log('NN.6 ARB-04 a rejected Layout write with matching metadata is never silent',
+        false, 'LEG THREW: ' + String(nnErr6 && nnErr6.message).slice(0, 200));
+    } finally {
+      await kkUnrouteAll();
+    }
+
+    // NN.7 ARB-05: an UNKNOWN Definition outcome (the request was ACCEPTED, the
+    // answer lost) is reported as unconfirmed — the categorical «not saved»
+    // denial is never composed with it. The definition PUT is forwarded to the
+    // server (route.fetch) and its response garbled: the write lands, the client
+    // cannot read the result, the revision HAS moved.
+    try {
+      await kkFreshPage();
+      await nnPutLayout0();
+      await nnOpen();
+      // The semantic edit is the condition's `right` operand (42) — nothing
+      // references this literal, so the replayed commit is server-valid in
+      // BOTH runs (the first draft renamed a REFERENCED variable; the rejected
+      // commit made the leg prove nothing — a fixture defect, disclosed).
+      if (!(await kkSelectBlock('acond'))) throw new Error('NN.7: acond is not selectable');
+      const nnRight7 = page.locator('.ins-ed-props-body textarea').nth(1);
+      await nnRight7.fill('42');
+      await sleep(300);
+      let nnReplay7 = null;
+      const nnRoute7 = async (route) => {
+        const req = route.request();
+        if (req.method() === 'PUT' && !req.url().endsWith('/layout')) {
+          // The request is ACCEPTED — the commit is replayed from the TEST
+          // process (auth is disabled: no CSRF token needed) — and the page
+          // receives an unreadable answer: lost-response-after-acceptance.
+          try {
+            const rr = await fetch(req.url(), {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: req.postData()
+            });
+            nnReplay7 = rr.status;
+          } catch (e) {
+            nnReplay7 = 'ERR:' + String(e && e.message).slice(0, 80);
+          }
+          await route.fulfill({ status: 200, contentType: 'application/json', body: '' });
+          return;
+        }
+        await route.continue();
+      };
+      await page.route('**/api/v1/instructions/*', nnRoute7);
+      await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
+      await page.locator('.ins-ed-save').click();
+      const nnToast7 = await nnWaitToast(/не удалось подтвердить|could not confirm/i, 8000);
+      await page.unroute('**/api/v1/instructions/*', nnRoute7);
+      const nnSt7 = await nnStored();
+      const nnLanded7 = ((nnSt7.blocks || []).find((b) => b.id === 'acond') || {}).config.right === 42;
+      const nnUi7 = await page.evaluate(() => ({
+        open: document.getElementById('ins-editor-host').style.display === 'flex',
+        toasts: Array.from(document.querySelectorAll('.toast')).map((t) => t.textContent),
+      }));
+      const nnNoCategorical = !nnUi7.toasts.some((t) => /не сохранены: блоки|not saved: blocks/i.test(t));
+      const nnOpen7 = nnUi7.open;
+      const nn7ok = !!nnToast7 && nnLanded7 && nnNoCategorical && nnOpen7;
+      // Cleanup: re-save (routes are gone) so the landed state is confirmed and
+      // the editor closes clean.
+      await page.locator('.ins-ed-save').click();
+      await waitFor(async () => {
+        const d = await page.evaluate(() => ((document.querySelector('.ins-ed-state') || {}).className || '').indexOf('is-dirty') >= 0);
+        return !d ? true : null;
+      }, 10000);
+      await sleep(300);
+      await nnClose();
+      suite.log('NN.7 ARB-05 an unknown Definition outcome (accepted request, lost answer — the revision moved) is reported as UNCONFIRMED and is NEVER combined with the categorical «Не сохранены: блоки…» denial; the editor stays open',
+        nn7ok, JSON.stringify({ nnReported: !!nnToast7, nnLanded7, nnNoCategorical, nnOpen7, nnReplay7,
+          serverRight: ((nnSt7.blocks || []).find((b) => b.id === 'acond') || {}).config.right,
+          toasts: nnUi7.toasts.map((t) => t.slice(0, 200)) }));
+    } catch (nnErr7) {
+      await kkUnrouteAll();
+      suite.log('NN.7 ARB-05 an unknown Definition outcome never composes the categorical denial with the unconfirmed report',
+        false, 'LEG THREW: ' + String(nnErr7 && nnErr7.message).slice(0, 200));
+    } finally {
+      await kkUnrouteAll();
+    }
+
+    // NN.8 ARB-06: the close path reports a rejected MANDATORY Layout write and
+    // KEEPS THE EDITOR OPEN. «Сохранить и выйти»: the saveSemantic Layout PUT
+    // commits, the close-path Layout PUT is rejected (400) — the pre-fix code
+    // toasts and CLOSES ANYWAY; the fixed code keeps the editor open.
+    try {
+      await kkFreshPage();
+      await nnPutLayout0();
+      await nnOpen();
+      if (!(await kkSelectBlock('ain'))) throw new Error('NN.8: ain is not selectable');
+      await page.locator('#ins-ed-comment-ain').fill('NN.8 черновик');
+      await sleep(300);
+      let nnPuts8 = 0;
+      const nnRoute8 = async (route) => {
+        nnPuts8++;
+        if (nnPuts8 === 1) { await route.continue(); return; }
+        await route.fulfill({
+          status: 400, statusText: 'Bad Request', contentType: 'application/json',
+          body: JSON.stringify({ error: 'nn.8 rejection' })
+        });
+      };
+      await page.route('**/api/v1/instructions/*/layout', nnRoute8);
+      await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
+      await page.locator('.ins-ed-cancel').click();
+      const nnModal8 = await waitFor(async () => page.evaluate(() => {
+        const m = document.getElementById('ins-editor-discard-modal');
+        return !!(m && m.style.display === 'flex');
+      }), 6000);
+      if (nnModal8) await page.locator('#ins-editor-discard-modal [data-act="save"]').click();
+      const nnToast8 = await nnWaitToast(/не удалось сохранить расположение|failed to save the block arrangement/i, 8000);
+      await sleep(600);
+      await page.unroute('**/api/v1/instructions/*/layout', nnRoute8);
+      const nnSt8 = await nnState();
+      const nnStaysOpen8 = nnSt8.open;
+      const nnTwoPuts8 = nnPuts8 === 2;
+      // Cleanup: routes are gone — close whatever state the editor is in.
+      if (nnSt8.modal) { await page.locator('#ins-editor-discard-modal [data-act="keep"]').click(); await sleep(300); }
+      await nnClose();
+      const nn8ok = !!nnToast8 && nnStaysOpen8 && nnTwoPuts8;
+      suite.log('NN.8 ARB-06 a rejected mandatory Layout write on the «Сохранить и выйти» close path is reported AND keeps the editor open — the close never proceeds on a failed layout write (the pre-fix code closed anyway)',
+        nn8ok, JSON.stringify({ nnReported: !!nnToast8, nnStaysOpen8, nnTwoPuts8, puts: nnPuts8,
+          toasts: nnSt8.toasts.map((t) => t.slice(0, 160)) }));
+    } catch (nnErr8) {
+      await kkUnrouteAll();
+      suite.log('NN.8 ARB-06 the close path keeps the editor open on a rejected mandatory Layout write',
+        false, 'LEG THREW: ' + String(nnErr8 && nnErr8.message).slice(0, 200));
+    } finally {
+      await kkUnrouteAll();
+    }
+
+    // NN.9 ARB-09: invalid JSON is part of the draft — it marks the editor dirty,
+    // BLOCKS both save variants with ZERO requests and an inline report, and the
+    // discard stays available. RED direction on the pre-fix bytes: the invalid
+    // text is NOT dirty (no dialog on Exit) and the Save goes THROUGH with the
+    // stale model (requests sent, «Инструкция сохранена»).
+    try {
+      await kkFreshPage();
+      await nnPutLayout0();
+      await nnOpen();
+      if (!(await kkSelectBlock('acond'))) throw new Error('NN.9: acond is not selectable');
+      const nnTa9 = page.locator('.ins-ed-props-body textarea').first();
+      if (await nnTa9.count() === 0) throw new Error('NN.9: the json textarea is missing');
+      const nnBad9 = '{"broken": ';
+      await nnTa9.fill(nnBad9);
+      await sleep(350);
+      const nnDirty9 = await page.evaluate(() =>
+        ((document.querySelector('.ins-ed-state') || {}).className || '').indexOf('is-dirty') >= 0);
+      let nnReqs9 = [];
+      const nnOnReq9 = (r) => { if (r.method() === 'PUT' || r.method() === 'POST') nnReqs9.push(r.method() + ' ' + r.url()); };
+      page.on('request', nnOnReq9);
+      await page.locator('.ins-ed-save').click();
+      await sleep(1200);
+      const nnBlock9 = await page.evaluate(() => {
+        const ta = document.querySelector('.ins-ed-props-body textarea');
+        const err = ta ? ta.closest('.form-group').querySelector('.ins-ed-field-error') : null;
+        return {
+          invalid: ta ? ta.classList.contains('is-invalid') : null,
+          errText: err ? err.textContent : null,
+          focused: document.activeElement === ta,
+          toasts: Array.from(document.querySelectorAll('.toast')).map((t) => t.textContent),
+        };
+      });
+      // The second save variant: «Сохранить и выйти» must be blocked too.
+      await page.locator('.ins-ed-cancel').click();
+      const nnModal9 = await waitFor(async () => page.evaluate(() => {
+        const m = document.getElementById('ins-editor-discard-modal');
+        return !!(m && m.style.display === 'flex');
+      }), 6000);
+      if (nnModal9) await page.locator('#ins-editor-discard-modal [data-act="save"]').click();
+      await sleep(1000);
+      const nnAfterSaveExit9 = await nnState();
+      const nnStillBlocked9 = nnReqs9.length === 0 && nnAfterSaveExit9.open && !nnAfterSaveExit9.modal;
+      page.off('request', nnOnReq9);
+      // The discard stays available: it closes through the guard. Defensive —
+      // on the pre-fix bytes the editor may ALREADY be closed (the invalid text
+      // never made the draft dirty, so the earlier Exit closed it silently);
+      // that is itself the RED evidence, recorded as a false boolean, not an
+      // exception.
+      let nnDiscardOk9 = false;
+      const nnOpen9b = await page.evaluate(() =>
+        document.getElementById('ins-editor-host').style.display === 'flex');
+      if (nnOpen9b) {
+        await page.locator('.ins-ed-cancel').click();
+        const nnModal9b = await waitFor(async () => page.evaluate(() => {
+          const m = document.getElementById('ins-editor-discard-modal');
+          return !!(m && m.style.display === 'flex');
+        }), 6000);
+        if (nnModal9b) await page.locator('#ins-editor-discard-modal [data-act="discard"]').click();
+        nnDiscardOk9 = (await waitFor(async () => page.evaluate(() =>
+          document.getElementById('ins-editor-host').style.display === 'none'), 8000)) !== null;
+        await sleep(300);
+      }
+      const nnSt9 = await nnStored();
+      const nnDraftTextNotCommitted = (((nnSt9.blocks || []).find((b) => b.id === 'acond') || {}).config || {}).left !== nnBad9;
+      const nn9ok = nnDirty9 && nnReqs9.length === 0 && nnBlock9.invalid === true &&
+        !!nnBlock9.errText && nnBlock9.focused === true && nnStillBlocked9 &&
+        nnDiscardOk9 && nnDraftTextNotCommitted;
+      suite.log('NN.9 ARB-09 invalid JSON is part of the draft: the editor goes dirty, BOTH save variants are blocked with ZERO requests and an inline «Некорректный JSON» report with the field focused, and «Выйти без сохранения» stays available; the invalid text is never committed',
+        nn9ok, JSON.stringify({ nnDirty9, nnReqs9, invalid: nnBlock9.invalid, errText: nnBlock9.errText,
+          focused: nnBlock9.focused, stillBlocked: nnStillBlocked9, discardClosed: nnDiscardOk9,
+          toasts: nnBlock9.toasts.map((t) => t.slice(0, 120)) }));
+    } catch (nnErr9) {
+      await kkUnrouteAll();
+      suite.log('NN.9 ARB-09 invalid JSON blocks both save variants, is part of the draft, and the discard stays available',
+        false, 'LEG THREW: ' + String(nnErr9 && nnErr9.message).slice(0, 200));
+    } finally {
+      await kkUnrouteAll();
+    }
+
+    await api('DELETE', '/api/v1/instructions/' + nnId);
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.evaluate(() => window.navigate('instructions'));
+    await waitFor(async () => (await page.locator('#instructions-body tr').count()) > 0);
+
     // Cleanup: remove the fixture and restore the list view exactly as the KK
     // cleanup left it, so H.1/H.2 observe the same clean session state.
     await api('DELETE', '/api/v1/instructions/' + llId);

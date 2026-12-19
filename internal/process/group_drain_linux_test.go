@@ -35,6 +35,26 @@ func readChildPID(t *testing.T, markerDir string) int {
 	}
 }
 
+// readChildReady waits for the child's readiness barrier: child-ready.json is
+// published by the fixture child AFTER its signal.Notify registered the
+// SIGTERM-ignore handler. Stop must not begin before this barrier, or the
+// group SIGTERM could race the child's default disposition and the test would
+// pass vacuously (the ARB-12 coverage gap).
+func readChildReady(t *testing.T, markerDir string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		_, err := os.Stat(filepath.Join(markerDir, "child-ready.json"))
+		if err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("child-ready.json not published within 10s - the child's handler-readiness is unconfirmed (last err: %v)", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func pidAlive(t *testing.T, pid int) bool {
 	t.Helper()
 	alive, err := platform.NewRecoveryProber().IsProcessAlive(pid)
@@ -51,8 +71,11 @@ func pidAlive(t *testing.T, pid int) bool {
 // Stop's success implies the whole group is dead.
 //
 // RED on the pre-drain bytes: the post-Stop liveness assertion fails with the
-// child alive. GREEN on the drained bytes: the child is dead within a bounded
-// window after Stop returns nil.
+// child alive. GREEN on the drained bytes: the child is dead AT THE BOUNDARY —
+// the moment Stop returns nil (the drain runs inside wait() before done
+// closes). Strengthened by ARB-12: a child-readiness barrier (the SIGTERM-ignore
+// handler registered) before Stop, and the child-exit marker must be ABSENT —
+// a clean child exit would invalidate the attribution to the drain.
 func TestGroupDrain_StopConfirmsGroupDead(t *testing.T) {
 	fake := fakeruntime.Path(t)
 	markerDir := t.TempDir()
@@ -79,6 +102,10 @@ func TestGroupDrain_StopConfirmsGroupDead(t *testing.T) {
 	})
 
 	childPID := readChildPID(t, markerDir)
+	// ARB-12 readiness barrier: the child's SIGTERM-ignore handler must be
+	// registered BEFORE Stop begins — otherwise the group SIGTERM could kill
+	// the child by its default disposition and the drain would never be proven.
+	readChildReady(t, markerDir)
 	// Precondition: the child is alive while the leader runs. Without this the
 	// test could pass vacuously on a fixture that never spawned the child.
 	if !pidAlive(t, childPID) {
@@ -93,26 +120,26 @@ func TestGroupDrain_StopConfirmsGroupDead(t *testing.T) {
 	if stopErr != nil {
 		t.Fatalf("Stop returned %v after %s", stopErr, elapsed)
 	}
-	if data, rerr := os.ReadFile(filepath.Join(markerDir, "child-exit.json")); rerr == nil {
-		t.Logf("fixture child-exit marker (a clean child exit would invalidate the test): %s", strings.TrimSpace(string(data)))
+
+	// ARB-12 boundary verification: the group drain runs inside wait() BEFORE
+	// done closes, so Stop's nil return IS the confirmation boundary — the
+	// child must be dead AT THAT MOMENT, not merely within a later grace
+	// window. The old 5 s re-probe could not attribute the death to the drain
+	// (a child killed early by the group SIGTERM's default disposition also
+	// satisfied it); the readiness barrier above plus the marker check below
+	// make the attribution sound and the boundary check strict.
+	if pidAlive(t, childPID) {
+		t.Errorf("MMRR-004/ARB-12 defect signature: Stop returned nil after %s but child %d is STILL ALIVE at the confirmation boundary — the group was not drained", elapsed, childPID)
+	} else {
+		t.Logf("group drained: Stop returned nil after %s, child %d dead at the boundary", elapsed, childPID)
 	}
 
-	// The group drain runs inside wait() before done closes, so the child must
-	// already be dead when Stop returns; the bounded re-probe only absorbs OS
-	// scheduling jitter and must never carry a survivor for long.
-	deadBy := 5 * time.Second
-	deadline := time.Now().Add(deadBy)
-	alive := true
-	for time.Now().Before(deadline) {
-		if !pidAlive(t, childPID) {
-			alive = false
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if alive {
-		t.Errorf("MMRR-004 defect signature: Stop returned nil after %s but child %d is STILL ALIVE %s later — the group was not drained", elapsed, childPID, deadBy)
-	} else {
-		t.Logf("group drained: Stop returned nil after %s, child %d dead within the bound", elapsed, childPID)
+	// ARB-12 meaningful marker check: the drain kills with the group SIGKILL,
+	// which skips the child's defers — child-exit.json is written ONLY by a
+	// clean return, so it must be ABSENT. Its presence would mean the child
+	// exited on its own and the drain's contribution is unproven (an invalid
+	// fixture outcome, never a silent pass).
+	if data, rerr := os.ReadFile(filepath.Join(markerDir, "child-exit.json")); rerr == nil {
+		t.Errorf("invalid fixture outcome: the child exited CLEANLY (marker: %s) — the drain's contribution is unproven", strings.TrimSpace(string(data)))
 	}
 }

@@ -247,7 +247,7 @@ func (h *CommandsHandler) writeInstanceRestart(w http.ResponseWriter, r *http.Re
 }
 
 // writePipelineStart is the pipeline.start wire mapping (ADR 024 D-5/D-8): an
-// incomplete group (PipelineStartError) is classified by groupFailureClass and
+// incomplete group (PipelineStartError) is classified by application.GroupFailureClass and
 // rendered as the aggregate body + failure rows with the ADR 007 pipeline.start event;
 // a success is the aggregate body. An unresolvable pipeline is a bounded 404.
 func (h *CommandsHandler) writePipelineStart(w http.ResponseWriter, r *http.Request, out application.DispatchOutcome) {
@@ -259,8 +259,8 @@ func (h *CommandsHandler) writePipelineStart(w http.ResponseWriter, r *http.Requ
 	if err != nil {
 		var agg *application.PipelineStartError
 		if errors.As(err, &agg) {
-			apiErr := groupFailureClass(agg.Phase, err)
-			h.auditPipeline(r, audit.EventPipelineStart, startAuditDetail(res), apiErr)
+			apiErr := application.GroupFailureClass(agg.Phase, err)
+			h.auditPipeline(r, audit.EventPipelineStart, application.StartAuditDetail(res), apiErr)
 			writeJSON(w, statusForAPICode(apiErr.Code), pipelineStartBody{
 				PipelineStartResult: *res,
 				Code:                string(apiErr.Code),
@@ -271,7 +271,7 @@ func (h *CommandsHandler) writePipelineStart(w http.ResponseWriter, r *http.Requ
 		writeServiceError(w, err)
 		return
 	}
-	logAudit(h.audit, h.sess, r, audit.EventPipelineStart, startAuditDetail(res))
+	logAudit(h.audit, h.sess, r, audit.EventPipelineStart, application.StartAuditDetail(res))
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -287,8 +287,8 @@ func (h *CommandsHandler) writePipelineStop(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		var agg *application.PipelineStopError
 		if errors.As(err, &agg) {
-			apiErr := groupFailureClass(agg.Phase, err)
-			h.auditPipeline(r, audit.EventPipelineStop, stopAuditDetail(res), apiErr)
+			apiErr := application.GroupFailureClass(agg.Phase, err)
+			h.auditPipeline(r, audit.EventPipelineStop, application.StopAuditDetail(res), apiErr)
 			writeJSON(w, statusForAPICode(apiErr.Code), pipelineStopBody{
 				PipelineStopResult: *res,
 				Results:            stopFailureRows(res.Results, agg.Failures),
@@ -300,7 +300,7 @@ func (h *CommandsHandler) writePipelineStop(w http.ResponseWriter, r *http.Reque
 		writeServiceError(w, err)
 		return
 	}
-	logAudit(h.audit, h.sess, r, audit.EventPipelineStop, stopAuditDetail(res))
+	logAudit(h.audit, h.sess, r, audit.EventPipelineStop, application.StopAuditDetail(res))
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -316,8 +316,8 @@ func (h *CommandsHandler) writePipelineRestart(w http.ResponseWriter, r *http.Re
 	if err != nil {
 		var agg *application.PipelineStopError
 		if errors.As(err, &agg) {
-			apiErr := groupFailureClass(agg.Phase, err)
-			h.auditPipeline(r, audit.EventPipelineRestart, restartAuditDetail(out.TargetID, res), apiErr)
+			apiErr := application.GroupFailureClass(agg.Phase, err)
+			h.auditPipeline(r, audit.EventPipelineRestart, application.RestartAuditDetail(out.TargetID, res), apiErr)
 			writeJSON(w, statusForAPICode(apiErr.Code), pipelineRestartBody{
 				PipelineRestartResult: *res,
 				StopResults:           stopFailureRows(res.StopResults, agg.Failures),
@@ -329,7 +329,7 @@ func (h *CommandsHandler) writePipelineRestart(w http.ResponseWriter, r *http.Re
 		writeServiceError(w, err)
 		return
 	}
-	logAudit(h.audit, h.sess, r, audit.EventPipelineRestart, restartAuditDetail(out.TargetID, res))
+	logAudit(h.audit, h.sess, r, audit.EventPipelineRestart, application.RestartAuditDetail(out.TargetID, res))
 	writeJSON(w, http.StatusOK, res)
 }
 

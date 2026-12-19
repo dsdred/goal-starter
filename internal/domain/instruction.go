@@ -618,8 +618,15 @@ func validateInstructionExecution(ex InstructionExecution) error {
 }
 
 // validateInstructionSize bounds the serialized Definition (clarification A).
+// ARB-07 / ADR 029 D-4: the limit measures the semantic projection — Layout is
+// NEVER counted (validation and the engine never read layout; Layout has its
+// own standalone bounds, enforced by ValidateInstructionLayout at every layout
+// write). Marshalling the whole entry let an admissible decoration turn an
+// executable Definition into definition_too_large ("saved but not executable").
 func validateInstructionSize(e *InstructionEntry) error {
-	data, err := json.Marshal(e)
+	proj := *e
+	proj.Layout = nil
+	data, err := json.Marshal(&proj)
 	if err != nil {
 		return fmt.Errorf("invalid_definition: cannot serialize: %v", err)
 	}

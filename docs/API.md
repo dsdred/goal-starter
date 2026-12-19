@@ -615,6 +615,8 @@ first, because persisting the launch is the cause the operator acts on. This can
 persistence/termination/rollback cause in a group aggregate is never demoted to a retry-later `503`.
 An error of a class outside this table keeps the endpoint's previous plain `500` with the error text.
 
+The `ErrGroupCleanupUnconfirmed` sentinel (an unconfirmed process-group cleanup after a stop — MMRR-004 / Cycle C Q1) is **not** one of the classified classes: a single-target stop that ends with it answers the plain `500` carrying the sentinel text (`process group cleanup unconfirmed: …`). It is recorded on the instance's `LastError` warning channel WITHOUT reclassifying the leader's exit class, and it is never presented as a successful cleanup. A pipeline-group request whose aggregate carries it is classified by the group rules below (`pipeline_stop_incomplete` / `pipeline_restart_incomplete`).
+
 `503` responses carry no `Retry-After`; the client learns completion from `GET /api/v1/instances`.
 
 ### Pipeline group lifecycle results
@@ -886,7 +888,7 @@ An **Instruction** is a declarative, versioned block-graph Definition (schema v1
 | `GET` | `/api/v1/runs` | Yes | — | All **active** (not yet settled) runs, sorted by run id. |
 | `GET` | `/api/v1/runs/recent` | Yes | — | The bounded completed-run **history**, newest first. |
 | `GET` | `/api/v1/runs/{id}` | Yes | — | One run record — live or archived. Unknown/expired → `404` with `run_not_found`. |
-| `POST` | `/api/v1/runs/{id}/cancel` | Yes | Yes | Request cancellation → `200 {"run_id","state"}` + `instruction.run.cancel` audit. Idempotent; unknown → `404 run_not_found`. |
+| `POST` | `/api/v1/runs/{id}/cancel` | Yes | Yes | Request cancellation → `200 {"run_id","state"}` + `instruction.run.cancel` audit. Idempotent while the run is active (a repeat cancel of an already-terminal run is a no-op); once the run left the active set (archived) or when unknown → `404 run_not_found`, even though `GET /runs/{id}` may still answer `200` with the archived record. |
 | `GET` | `/api/v1/blocks` | Yes | — | The closed Block Registry vocabulary (8 MVP types), `type_id`-ascending. |
 | `GET` | `/api/v1/blocks/{type_id}` | Yes | — | One block type contract. Unknown → `404`. |
 | `GET` | `/api/v1/instructions/discovery` | Yes | — | Compact agent-facing discovery (see below). Optional `?q=` case-sensitive substring filter on name/title. |
@@ -940,7 +942,7 @@ An **Instruction** is a declarative, versioned block-graph Definition (schema v1
 
 - **Admission**: at most one active run per instruction (`409 run_in_flight`) and at most 8 active runs globally (`409 run_limit_reached`). Admission failures are bounded `*APIError` codes: `403 permission_denied`, `404 not_found`, `400 bad_request` (definition/input violations — details sorted by input name), `409 conflict`.
 - **Snapshot**: a run executes the admission-time Definition snapshot; later edits never affect it. The snapshot is **not** an infrastructure snapshot either — a delegated target may change mid-run and the delegate's own semantics decide the outcome (a saved Command is resolved **live** at block invocation).
-- **Cancellation**: cooperative and immediate in state, bounded in effect. `cancel` marks the run `cancelled` at once, but a COMMAND block that already dispatched **cannot be recalled** — no completion guarantee is made for a delegated lifecycle action. The admission slot is released only when the run goroutine has actually exited (never while a delegated call still drains).
+- **Cancellation**: cooperative and immediate in state, bounded in effect. `cancel` marks the run `cancelled` at once, but a COMMAND block that already dispatched **cannot be recalled** — no completion guarantee is made for a delegated lifecycle action. Cancellation is addressable only while the run is in the active set: after archival (or for an unknown id) it answers `404 run_not_found`, even while `GET /runs/{id}` may still serve the archived record. The admission slot is released only when the run goroutine has actually exited (never while a delegated call still drains).
 - **Timeout**: `execution.timeout_seconds` marks the run `timeout` at the deadline; the slot likewise waits for the goroutine.
 - **History**: completed runs are kept **in memory only** (bounded: 50 runs / 24 h; active runs never evicted). There is no durable execution history and no new schema collection; after a restart the recent list is empty again.
 - **Bounds**: step output 16 KiB, cumulative variables 64 KiB, structured result 64 KiB — each violation fails the run with its bounded token. Run args: ≤ 4096-char strings, ≤ 16 KiB per value; the run request body is capped at 1 MiB (`413`).
@@ -952,7 +954,7 @@ An **Instruction** is a declarative, versioned block-graph Definition (schema v1
 
 **Audit.** Definition mutations emit exactly one success-only, identifier-only event each: `instruction.create` (`id`, `name`), `instruction.update` (changed field names + `revision`), `instruction.layout` (`id`), `instruction.delete` (`id`). Runs emit `instruction.run` (`run_id`, `instruction_id`, `revision`) at admission and `instruction.run.cancel` (`run_id`, `instruction_id`) on cancellation. Inputs, results, steps and secrets are **never** recorded; delegated lifecycle actions are audited by the existing Commands surface only (no duplicated events). Engine shutdown emits **no** audit event.
 
-**Downgrade limitation (schema v10).** The `instructions` collection is additive: a v9 file is not rewritten until the first instruction mutation. A repository already carrying definitions, however, is **not downgrade-safe**: a pre-v10 binary silently ignores the unknown `instructions` key and drops the collection on its next save. Back up `goal_repo.json` before running an older build on a v10 repository.
+**Downgrade limitation (schema v10).** The `instructions` collection is additive: a v9 file loads as v10 with an empty `instructions` collection and the load itself does not rewrite it — but ANY subsequent repository save writes `"schema_version": 10` (the unified writer is unconditional), so a v9 file materializes as v10 at the first save of any kind, not only at the first instruction mutation. A repository already carrying definitions, however, is **not downgrade-safe**: a pre-v10 binary silently ignores the unknown `instructions` key and drops the collection on its next save. Back up `goal_repo.json` before running an older build on a v10 repository.
 
 ## Pipelines
 

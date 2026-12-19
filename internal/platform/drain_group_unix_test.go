@@ -3,6 +3,7 @@
 package platform
 
 import (
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -137,5 +138,47 @@ func TestDrainGroup_NoProcessStarted(t *testing.T) {
 	}
 	if scanCalls != 0 || killCalls != 0 {
 		t.Fatalf("scan/kill invoked (%d/%d) with no process started; want 0/0", scanCalls, killCalls)
+	}
+}
+
+// TestDrainGroup_FinalScanErrorIsNeverSuccess is the ARB-10 seam-level
+// regression: when the FINAL scan after the bounded loop is exhausted errors,
+// the error must never be discarded - an unreadable group is UNCONFIRMED and
+// must not be reported as "confirmed empty". On the pre-fix bytes the final
+// scan dropped the error (sessions, _ := scan(pid)), so the injected failure
+// yielded a nil return: a false cleanup confirmation (the Q1 guarantee).
+
+// The injection is deterministic: the first scan outlasts the drain deadline,
+// so the inner rescan loop never runs - every outer iteration performs
+// exactly one scan and the final scan after groupDrainMax iterations is call
+// number groupDrainMax+1. The call-count assertion proves the injection landed
+// on the FINAL-scan site, never an in-loop site (those already surface errors).
+func TestDrainGroup_FinalScanErrorIsNeverSuccess(t *testing.T) {
+	injected := errors.New("injected final-scan failure (e.g. EMFILE under fd pressure)")
+	calls := 0
+	c := newSeamControl(4242, 4242,
+		func(int) (map[int]int, error) {
+			calls++
+			if calls == 1 {
+				// Outlast the drain deadline inside the first scan so the inner
+				// rescan loop is deterministically skipped.
+				time.Sleep(groupDrainDeadline + 200*time.Millisecond)
+			}
+			if calls > groupDrainMax {
+				return nil, injected
+			}
+			return map[int]int{4243: 4242}, nil // unkillable survivor in the owned session
+		},
+		func(int) error { return nil }, // the kill is a no-op: the survivor lives
+	)
+	err := c.DrainGroup()
+	if err == nil {
+		t.Fatal("ARB-10 defect: the final scan errored but DrainGroup returned nil - a false confirmation of an unconfirmed group cleanup")
+	}
+	if !errors.Is(err, injected) {
+		t.Fatalf("DrainGroup returned %v, which does not propagate the injected final-scan error", err)
+	}
+	if calls != groupDrainMax+1 {
+		t.Fatalf("scan calls = %d, want %d - the injection must land on the final scan", calls, groupDrainMax+1)
 	}
 }

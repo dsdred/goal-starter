@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1155,4 +1156,67 @@ func TestEngine_TargetMissingIsBoundedAndNeverSuccess(t *testing.T) {
 	if len(r.Result) != 0 {
 		t.Fatalf("a failed run must carry no structured result: %v", r.Result)
 	}
+}
+
+// --- MMRR-06 Cycle F2 / ARB-07: the execution gate never counts Layout ---
+
+// largeBoundedLayoutForEngine mirrors the domain fixture builder: `entries`
+// maximum-length comments satisfy every standalone Layout bound while pushing
+// the FULL serialized entry past the 256 KiB Definition limit.
+func largeBoundedLayoutForEngine(entries int) *domain.InstructionLayout {
+	blocks := make(map[string]domain.InstructionBlockLayout, entries)
+	comment := strings.Repeat("я", domain.InstructionLayoutCommentMaxRunes)
+	for i := 0; i < entries; i++ {
+		blocks["pad"+strconv.Itoa(i)] = domain.InstructionBlockLayout{X: float64(i), Y: 1, Comment: comment}
+	}
+	return &domain.InstructionLayout{Blocks: blocks, Viewport: domain.InstructionViewport{X: 1, Y: 0, Zoom: 1}}
+}
+
+// TestEngine_StartRunLargeBoundedLayoutDoesNotBlockExecution is the ARB-07
+// execution-path leg: StartRun validates the CLONED stored entry, so on the
+// pre-fix bytes the size check marshalled Layout too and a Definition with an
+// admissible but large decoration was "saved but not executable"
+// (definition_too_large at admission). The decoration must never block the run.
+func TestEngine_StartRunLargeBoundedLayoutDoesNotBlockExecution(t *testing.T) {
+	h := newHarness(t, 0)
+	def := buildInstruction("i-1", "layout_big",
+		[]domain.InstructionBlock{
+			block("in1", domain.BlockTypeInput, nil),
+			block("out1", domain.BlockTypeOutput, map[string]any{"fields": []any{
+				map[string]any{"name": "model_id", "source": "{{inputs.model_id}}"},
+			}}),
+		},
+		[]domain.InstructionEdge{edge("in1", "out1")},
+	)
+	def.Inputs = []domain.InstructionInput{{Name: "model_id", Type: domain.InstructionInputTypeString, Required: true}}
+	def.Outputs = []domain.InstructionOutputField{{Name: "model_id", Type: domain.InstructionInputTypeString}}
+	def.Layout = largeBoundedLayoutForEngine(100)
+	if err := domain.ValidateInstructionLayout(def.Layout); err != nil {
+		t.Fatalf("fixture defect: the decoration is not admissible on its own: %v", err)
+	}
+	h.store.put(def)
+
+	hd := h.start(t, "i-1", map[string]any{"model_id": "m-1"}, runSubject())
+	waitForDone(t, h.engine, hd, 10*time.Second)
+
+	r := h.mustState(t, hd.RunID, RunStateSucceeded)
+	if r.Result["model_id"] != "m-1" {
+		t.Fatalf("result = %v", r.Result)
+	}
+}
+
+// TestEngine_StartRunDefinitionOverLimitStillRejected is the ARB-07
+// preservation leg: an OVERSIZED DEFINITION stays rejected at the execution
+// gate (bounded 400 definition_too_large) exactly as before the fix - the
+// semantic projection removes Layout from the measurement, never the limit
+// itself. GREEN on both runs.
+func TestEngine_StartRunDefinitionOverLimitStillRejected(t *testing.T) {
+	h := newHarness(t, 0)
+	def := buildInstruction("i-1", "huge_def",
+		[]domain.InstructionBlock{block("in1", domain.BlockTypeInput, nil)}, nil)
+	def.Blocks[0].Config = json.RawMessage("{\"blob\":\"" + strings.Repeat("x", domain.InstructionMaxDefinitionBytes) + "\"}")
+	h.store.put(def)
+
+	_, err := h.engine.StartRun(context.Background(), runSubject(), "i-1", nil)
+	assertAPIError(t, err, apierrors.CodeBadRequest, "definition_too_large")
 }

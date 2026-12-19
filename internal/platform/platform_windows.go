@@ -137,9 +137,11 @@ var closeJobHandleFn = func(h windows.Handle) error { return windows.CloseHandle
 // closeJobLocked closes the Job handle at most once and consumes it
 // (w.job = 0) BEFORE the close, so no later path can close the same handle
 // value again even if the OS recycled it between closes (MMRR-006). Callers
-// must hold w.mu. CloseHandle returns no error value; the consume-then-close
-// ordering plus the job != 0 guard is the complete handling — a second call
-// observes job == 0 and does nothing.
+// must hold w.mu. windows.CloseHandle DOES return an error value; the
+// consume-then-close ordering plus the job != 0 guard is the complete
+// single-close handling, and the close result is deliberately not propagated
+// here (preserving the first close error is a deferred decision — ARB-11):
+// a second call observes job == 0 and does nothing.
 func (w *windowsControl) closeJobLocked() {
 	if w.job != 0 {
 		h := w.job

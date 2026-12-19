@@ -181,7 +181,12 @@ func (u *unixControl) DrainGroup() error {
 			}
 		}
 	}
-	sessions, _ := scan(pid)
+	sessions, err := scan(pid)
+	if err != nil {
+		// ARB-10 / MMRR-004-Q1: the final scan's error is never discarded —
+		// an unreadable group is UNCONFIRMED, never "confirmed empty".
+		return fmt.Errorf("drain group %d final scan: %w", pid, err)
+	}
 	if len(sessions) == 0 {
 		return nil
 	}

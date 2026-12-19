@@ -196,6 +196,24 @@
             // the draft and the editor open and warns instead. Cleared by any
             // committed Layout write; false on a fresh open.
             layoutUnconfirmed: false,
+            // ARB-01 (MMRR-06 Cycle F, Owner 2026-12-19): the server-confirmed
+            // Layout snapshot — the keyset the server ACTUALLY holds,
+            // independent of the draft graph. A discard («Выйти без сохранения»)
+            // retains the confirmed entries of elements deleted in the draft and
+            // never persists new draft elements; a committed Layout write
+            // refreshes it from the accepted payload, so metadata removed by a
+            // CONFIRMED deletion is never resurrected (FIX-23/24, BB.13).
+            confirmedLayout: null,
+            // The set of elements the server knows: the stored Definition at
+            // open, refreshed by the committed Definition PUT body. The discard
+            // persistence is scoped to this set.
+            knownBlocks: {},
+            knownEdges: {},
+            // ARB-09 (MMRR-06 Cycle F): the RAW JSON-field draft text per
+            // "blockId|fieldName" — an unparseable user input is part of the
+            // draft, survives re-render and blocks both save variants until
+            // fixed; the discard stays available.
+            jsonDraft: {},
             // Bumped by EVERY change, including a change made while a save is in
             // flight, so the unsaved state can only be cleared when the draft is
             // still the draft that was sent (Owner MMRR-04 §2).
@@ -794,6 +812,11 @@
         st.edges = st.edges.filter(function (e) { return e.from !== id && e.to !== id; });
         delete st.layoutBlocks[id];
         delete st.comments[id];
+        // ARB-09 (MMRR-06 Cycle F): the raw JSON-field drafts of the removed
+        // block die with it.
+        Object.keys(st.jsonDraft).forEach(function (k) {
+            if (k.indexOf(id + '|') === 0) delete st.jsonDraft[k];
+        });
         if (st.sel && st.sel.kind === 'block' && st.sel.id === id) st.sel = null;
         markDirty();
         renderAll();
@@ -1079,8 +1102,15 @@
 
     function layoutPayload(includeUserMeta) {
         const src = layoutMetaSource(includeUserMeta);
+        const discard = includeUserMeta === false;
         const blocks = {};
+        const draftBlocks = {};
         st.blocks.forEach(function (b) {
+            draftBlocks[b.id] = true;
+            // ARB-01 (MMRR-06 Cycle F, Owner 2026-12-19): a NEW draft element
+            // is never persisted by a discard — it is not part of the stored
+            // Definition, so there is no saved state to revert it to.
+            if (discard && !st.knownBlocks[b.id]) return;
             const p = st.layoutBlocks[b.id] || { x: 0, y: 0 };
             const entry = { x: p.x, y: p.y };
             const c = src.comments[b.id];
@@ -1088,10 +1118,34 @@
             blocks[b.id] = entry;
         });
         const edges = {};
+        const draftEdges = {};
         st.edges.forEach(function (e) {
-            const color = src.colors[edgeKey(e)];
-            if (color) edges[edgeKey(e)] = { color: color };
+            const k = edgeKey(e);
+            draftEdges[k] = true;
+            if (discard && !st.knownEdges[k]) return;
+            const color = src.colors[k];
+            if (color) edges[k] = { color: color };
         });
+        // ARB-01 (MMRR-06 Cycle F, Owner 2026-12-19): the discard must not
+        // destroy the server-confirmed Layout of elements deleted in the
+        // draft. The confirmed entries (position, comment, color) of the
+        // elements the server still knows are retained INDEPENDENTLY of the
+        // draft graph, while new draft IDs stay excluded. The save path
+        // (includeUserMeta !== false) is unchanged: a confirmed deletion still
+        // removes its metadata for good (FIX-23/24, BB.13) and the confirmed
+        // snapshot follows the accepted payload, so nothing is resurrected.
+        if (discard && st.confirmedLayout) {
+            const confBlocks = st.confirmedLayout.blocks || {};
+            Object.keys(confBlocks).forEach(function (id) {
+                if (draftBlocks[id] || !st.knownBlocks[id]) return;
+                blocks[id] = deepCopy(confBlocks[id]);
+            });
+            const confEdges = st.confirmedLayout.edges || {};
+            Object.keys(confEdges).forEach(function (k) {
+                if (draftEdges[k] || !st.knownEdges[k]) return;
+                edges[k] = deepCopy(confEdges[k]);
+            });
+        }
         const out = { blocks: blocks, viewport: viewportForSave() };
         if (Object.keys(edges).length > 0) out.edges = edges;
         return out;
@@ -1156,11 +1210,19 @@
     // the server state instead of assuming it.
     async function saveLayout(includeUserMeta) {
         if (!st || !st.id) return { state: 'committed', err: null, accepted: null };
+        // ARB-03 (MMRR-06 Cycle F, Owner 2026-12-19): a continuation that
+        // outlived its editor session never writes into a new or closed one —
+        // the session is captured here and checked after every await.
+        const session = st;
         // Captured AT SEND TIME — the metadata the accepted payload carries. The
         // editor stays editable while a save is in flight, so refreshing the
         // confirmed snapshot from the live draft afterwards would record an
         // UNACCEPTED value as accepted (MMRR-003).
         const src = layoutMetaSource(includeUserMeta);
+        // ARB-01 (MMRR-06 Cycle F): the payload is built ONCE at send time and
+        // captured — the request body and the post-commit confirmed snapshot
+        // are the SAME bytes, never a newer mutable draft.
+        const payload = layoutPayload(includeUserMeta);
         const accepted = {
             comments: metaCopy(src.comments),
             colors: metaCopy(src.colors),
@@ -1168,7 +1230,10 @@
             // CYCLE-A-RECON-01/02: the geometry+viewport actually sent, so the
             // commit and the indeterminate confirmation can be resolved against
             // the real payload instead of a newer mutable draft.
-            geom: layoutGeomSent()
+            geom: layoutGeomSent(),
+            // ARB-01: the exact Layout payload sent — the landed-confirmation
+            // branch refreshes the server-confirmed snapshot from it.
+            payload: deepCopy(payload)
         };
         // CYCLE-A-RECON-01: the auto-layout draft generation and the pending-
         // baseline presence at SEND time — the two facts the commit rule needs.
@@ -1181,12 +1246,24 @@
         try {
             await api('/instructions/' + st.id + '/layout', {
                 method: 'PUT',
-                body: JSON.stringify({ layout: layoutPayload(includeUserMeta) })
+                body: JSON.stringify({ layout: payload })
             });
+            // ARB-03: the editor was closed or replaced while the request was
+            // in flight — abandon the continuation without writing anywhere.
+            if (session !== st) {
+                return { state: 'abandoned', err: null, accepted: accepted, send: sendFacts };
+            }
             if (accepted.carriedUserMeta) {
                 st.storedComments = accepted.comments;
                 st.storedEdgeColors = accepted.colors;
             }
+            // ARB-01 (MMRR-06 Cycle F): the server now holds EXACTLY the
+            // accepted payload — the confirmed snapshot follows the accepted
+            // bytes, independent of the live draft.
+            st.confirmedLayout = {
+                blocks: deepCopy(payload.blocks),
+                edges: deepCopy(payload.edges || {})
+            };
             // AUTO-LAYOUT-DISCARD-01 (Owner 2026-12-17, contract 3.6/3.7) +
             // CYCLE-A-RECON-01: resolve the pending auto-layout baseline against
             // the state the server just confirmed. ONLY a committed write
@@ -1199,6 +1276,9 @@
         } catch (err) {
             // A failed layout save never discards the user's arrangement: the
             // editor stays open with the unsaved state intact and says so.
+            if (session !== st) {
+                return { state: 'abandoned', err: err || null, accepted: accepted, send: sendFacts };
+            }
             return {
                 state: (err && typeof err.status === 'number') ? 'rejected' : 'unknown',
                 err: err || null,
@@ -1282,6 +1362,10 @@
 
     async function saveSemantic() {
         if (!st || st.saving) return false;
+        // ARB-03 (MMRR-06 Cycle F, Owner 2026-12-19): the session captured for
+        // EVERY continuation of this save — a completion that outlives the
+        // editor never changes a new or closed session's state.
+        const session = st;
         // Owner UX-03 / UX-03.1 (2026-12-14): the local check runs BEFORE any
         // request — an invalid value never reaches the server, the editor stays
         // open with the entered data, and the offending block is selected, its
@@ -1292,8 +1376,29 @@
             revealInvalidField(badFields[0]);
             return false;
         }
+        // ARB-09 (MMRR-06 Cycle F, Owner 2026-12-19): invalid JSON is part of
+        // the draft — BOTH save variants are blocked until it is fixed, with
+        // the same inline report and the field focused; the discard stays
+        // available (it never runs this guard).
+        const badJson = invalidJsonFields();
+        if (badJson.length > 0) {
+            revealInvalidField(badJson[0]);
+            return false;
+        }
         const seqAtSave = st.editSeq;
         const revBefore = st.revision;
+        // ARB-02 (MMRR-06 Cycle F, Owner 2026-12-19): BOTH request bodies are
+        // serialized at the save moment, BEFORE the first await — the two PUTs
+        // of ONE Save always carry ONE consistent snapshot of the draft. An
+        // edit made while a request is in flight is therefore neither committed
+        // by this save nor lost: it stays an unsaved draft and is honestly
+        // reported by the with_edits message. The SERIALIZED STRING is the
+        // snapshot: definitionPayload() aliases the live config objects
+        // (`out.config = b.config`), so building the object early is not
+        // enough — the JSON text must be frozen here (GREEN-run-1 proved the
+        // aliasing hole: the late edit still reached the server).
+        const defPayload = definitionPayload();
+        const defBody = JSON.stringify(defPayload);
         st.saving = true;
         updateTopBar();
         try {
@@ -1301,16 +1406,36 @@
             // not leave stored coordinates describing a graph that is gone.
             // The order is UNCHANGED (Owner MMRR-04 decision 1).
             const lay = await saveLayout();
+            // ARB-03: an abandoned continuation (the editor was closed or
+            // replaced while the write was in flight) stops here — nothing is
+            // read, written or reported.
+            if (session !== st) return false;
             if (lay.state !== 'committed') {
                 // The arrangement was not confirmed. Establish what the server
                 // actually holds before reporting: a write whose response was
                 // lost may still have landed, and its confirmed snapshot must
                 // follow the accepted payload.
                 const server = await readServerState();
+                if (session !== st) return false;
                 const landed = serverCarriesMeta(server, lay.accepted);
                 if (landed === true) {
                     st.storedComments = lay.accepted.comments;
                     st.storedEdgeColors = lay.accepted.colors;
+                    // ARB-01 (MMRR-06 Cycle F): the server provably carries the
+                    // accepted payload — the confirmed snapshot follows it.
+                    st.confirmedLayout = {
+                        blocks: deepCopy(lay.accepted.payload.blocks),
+                        edges: deepCopy(lay.accepted.payload.edges || {})
+                    };
+                    // ARB-04 (MMRR-06 Cycle F, Owner 2026-12-19): this branch
+                    // was SILENT — a rejected write whose metadata matched
+                    // reported nothing at all. Every non-committed outcome is
+                    // now reported: a rejection says so with its reason; an
+                    // unreadable answer is the unconfirmed outcome. The editor
+                    // stays open with the draft either way.
+                    toast(lay.state === 'rejected'
+                        ? tr('editor.err.layout_save') + errReason(lay.err)
+                        : tr('editor.save.unconfirmed'), 'error');
                 } else if (landed === false) {
                     toast(tr('editor.err.layout_save') + errReason(lay.err), 'error');
                 } else {
@@ -1364,9 +1489,22 @@
             st.layoutUnconfirmed = false;
             const res = await api('/instructions/' + st.id, {
                 method: 'PUT',
-                body: JSON.stringify(definitionPayload())
+                // ARB-02: the body was serialized BEFORE the first await — the
+                // same draft snapshot the Layout PUT carried.
+                body: defBody
             });
+            if (session !== st) return false;
             if (res && typeof res.revision === 'number') st.revision = res.revision;
+            // ARB-01 (MMRR-06 Cycle F): the committed Definition IS the
+            // server's — the known-element sets follow the accepted body, so a
+            // later discard scopes its retention to what the server really
+            // holds. The snapshot ARRAY (ids/edges) is read here; its config
+            // objects are aliased to the live draft, but the id/edge fields
+            // are never mutated in place.
+            st.knownBlocks = {};
+            defPayload.blocks.forEach(function (b) { st.knownBlocks[b.id] = true; });
+            st.knownEdges = {};
+            defPayload.edges.forEach(function (e) { st.knownEdges[edgeKey(e)] = true; });
             const clean = finishSave(seqAtSave);
             toast(clean ? tr('editor.saved') : tr('editor.saved.with_edits'), 'success');
             return true;
@@ -1376,15 +1514,29 @@
             // not. Reported explicitly — which channels were saved and which
             // were not — never as a bare failure, and a non-2xx is never treated
             // as proof that nothing reached the server.
+            if (session !== st) return false;
             const server = await readServerState();
+            if (session !== st) return false;
             const semanticAbsent = !!(server && server.revision !== null && server.revision === revBefore);
-            toast(tr('editor.save.partial') +
-                (semanticAbsent ? '' : ' ' + tr('editor.save.unconfirmed')) +
-                errReason(err), 'error');
+            // ARB-05 (MMRR-06 Cycle F, Owner 2026-12-19): the messages never
+            // contradict each other. The categorical partial statement («Не
+            // сохранены: блоки…») is used ONLY when the Definition is provably
+            // ABSENT (the revision did not move). An unknown — or actually
+            // landed — outcome is reported as unconfirmed, never as a
+            // categorical denial composed with uncertainty.
+            if (semanticAbsent) {
+                toast(tr('editor.save.partial') + errReason(err), 'error');
+            } else {
+                toast(tr('editor.save.unconfirmed') + errReason(err), 'error');
+            }
             return false;
         } finally {
-            st.saving = false;
-            updateTopBar();
+            // ARB-03: the flag belongs to the session that set it — a
+            // continuation that outlived the editor never touches another state.
+            if (session === st) {
+                st.saving = false;
+                updateTopBar();
+            }
         }
     }
 
@@ -1393,6 +1545,11 @@
     // A failed semantic save keeps the editor open with the changes intact.
     async function requestClose(force) {
         if (!st) return;
+        // ARB-03 (MMRR-06 Cycle F, Owner 2026-12-19): closing during an ACTIVE
+        // save is safely limited — the in-flight save finishes and reports; a
+        // second close attempt never races it with a concurrent discard write.
+        if (st.saving) { toast(tr('editor.err.save_in_progress'), 'error'); return; }
+        const session = st;
         let action = 'keep';
         if (!force && st.dirty) {
             const decision = new Promise(function (resolve) { pendingDiscard = resolve; });
@@ -1400,10 +1557,19 @@
             action = await decision;
             pendingDiscard = null;
             if (action === 'keep' || !action) return;
+            // ARB-03: the session may have changed while the dialog was open.
+            if (session !== st) return;
+            if (st.saving) { toast(tr('editor.err.save_in_progress'), 'error'); return; }
         }
         if (action === 'save') {
             const ok = await saveSemantic();
+            if (session !== st) return;
             if (!ok) return;
+            // ARB-02/03 (Owner F1 contract): a save that finished with LATE
+            // EDITS keeps the editor OPEN — the late edits are neither lost
+            // (the draft survives) nor unexpectedly committed. The with_edits
+            // message saveSemantic already showed names them as not saved.
+            if (st.dirty) return;
         }
         // FIX-23/24 (Owner 2026-12-10): «Выйти без сохранения» reverts the
         // user metadata to the stored state — the draft comment/color B over a
@@ -1435,9 +1601,28 @@
             st.zoom = st.autoLayoutBaseline.viewport.zoom;
             st.pan = { x: st.autoLayoutBaseline.viewport.x, y: st.autoLayoutBaseline.viewport.y };
         }
-        const lay = await saveLayout(action !== 'discard');
-        if (lay.state !== 'committed' && action !== 'discard') {
-            toast(tr('editor.err.layout_save') + errReason(lay.err), 'error');
+        // ARB-06 (MMRR-06 Cycle F, Owner 2026-12-19): the close-path Layout
+        // write is MANDATORY on EVERY action — «Выйти без сохранения» included.
+        // A rejected or unconfirmed outcome is reported with a message that
+        // distinguishes the two, and the editor STAYS OPEN: the close never
+        // proceeds on a failed mandatory write. st.saving bounds any concurrent
+        // close attempt for the duration (ARB-03).
+        st.saving = true;
+        updateTopBar();
+        let lay;
+        try {
+            lay = await saveLayout(action !== 'discard');
+        } finally {
+            if (session === st) { st.saving = false; updateTopBar(); }
+        }
+        if (session !== st) return;
+        if (lay.state !== 'committed') {
+            if (lay.state === 'rejected') {
+                toast(tr('editor.err.layout_save') + errReason(lay.err), 'error');
+            } else {
+                toast(tr('editor.save.unconfirmed'), 'error');
+            }
+            return;
         }
         closeEditor();
     }
@@ -1546,6 +1731,20 @@
         Object.keys(st.comments).forEach(function (id) { st.storedComments[id] = st.comments[id]; });
         st.storedEdgeColors = {};
         Object.keys(st.edgeColors).forEach(function (k) { st.storedEdgeColors[k] = st.edgeColors[k]; });
+        // ARB-01 (MMRR-06 Cycle F): the server-confirmed Layout snapshot and
+        // the set of elements the server knows, both taken from the LOADED
+        // definition at open. A discard persists nothing outside this set and
+        // retains this set's confirmed entries for elements deleted in the
+        // draft; a committed Layout write refreshes the snapshot from the
+        // accepted payload, and a committed Definition PUT refreshes the sets.
+        st.confirmedLayout = {
+            blocks: deepCopy((def.layout && def.layout.blocks) || {}),
+            edges: deepCopy((def.layout && def.layout.edges) || {})
+        };
+        st.knownBlocks = {};
+        st.blocks.forEach(function (b) { st.knownBlocks[b.id] = true; });
+        st.knownEdges = {};
+        st.edges.forEach(function (e) { st.knownEdges[edgeKey(e)] = true; });
         st.loaded = true;
 
         host.style.display = 'flex';
@@ -2672,6 +2871,9 @@
         // error element is created below and the input handler closes over it.
         let patternInput = null;
         let patternErr = null;
+        // ARB-09 (MMRR-06 Cycle F): the inline error element of a `json` field
+        // — created in the json branch, appended to the row below.
+        let jsonErr = null;
         if (Array.isArray(f.allowed_values) && f.allowed_values.length > 0) {
             const sel = el('select');
             f.allowed_values.forEach(function (v) {
@@ -2686,20 +2888,46 @@
             const ta = el('textarea');
             ta.rows = 4;
             ta.spellcheck = false;
-            ta.value = jsonText(value);
-            ta.oninput = function () {
+            // ARB-09 (MMRR-06 Cycle F, Owner 2026-12-19): the RAW text is part
+            // of the draft — an unparseable input survives a re-render instead
+            // of silently reverting the field to the stored value. It is
+            // reported inline (the shared UX-03.1 contract: the message beside
+            // the field is the only report), it blocks both save variants until
+            // fixed, and the model NEVER receives an invalid value.
+            const draftKey = block.id + '|' + f.name;
+            ta.value = st.jsonDraft[draftKey] !== undefined ? st.jsonDraft[draftKey] : jsonText(value);
+            jsonErr = el('div', 'error-msg ins-ed-field-error');
+            jsonErr.style.display = 'none';
+            const syncJson = function () {
                 const parsed = parseJsonText(ta.value);
                 if (parsed.error) {
                     ta.classList.add('is-invalid');
                     ta.setAttribute('aria-invalid', 'true');
-                } else {
-                    ta.classList.remove('is-invalid');
-                    ta.removeAttribute('aria-invalid');
-                    setConfigValue(block, f.name, parsed.value);
-                    markDirty();
+                    jsonErr.textContent = parsed.error;
+                    jsonErr.style.display = '';
+                    return false;
                 }
+                ta.classList.remove('is-invalid');
+                ta.removeAttribute('aria-invalid');
+                jsonErr.textContent = '';
+                jsonErr.style.display = 'none';
+                setConfigValue(block, f.name, parsed.value);
+                return true;
+            };
+            ta.oninput = function () {
+                st.jsonDraft[draftKey] = ta.value;
+                syncJson();
+                // ARB-09: the draft now contains the typed text — valid or not,
+                // it is part of the unsaved state.
+                markDirty();
             };
             control = ta;
+            // The initial state is synced ONLY for a restored draft — an
+            // untouched field keeps its stored value unflagged: the server
+            // stays the only validator of what a stored value accepts (a bare
+            // template reference is a legal literal string in the registry
+            // contract for `json`).
+            if (st.jsonDraft[draftKey] !== undefined) syncJson();
         } else if (f.type === 'number') {
             const inp = el('input');
             inp.type = 'number';
@@ -2765,6 +2993,11 @@
             row.appendChild(patternErr);
             syncPatternField(patternInput, f, patternErr);
         }
+        // ARB-09 (MMRR-06 Cycle F): the json field's inline error rides the SAME
+        // shared element contract as the pattern field's.
+        if (jsonErr) {
+            row.appendChild(jsonErr);
+        }
         return row;
     }
 
@@ -2818,11 +3051,37 @@
         return bad;
     }
 
+    // ARB-09 (MMRR-06 Cycle F, Owner 2026-12-19): every RAW JSON-field draft the
+    // user typed THIS session that does not parse. An untouched field keeps its
+    // stored value unflagged — the server stays the only validator of what a
+    // stored value accepts (the registry contract for `json` allows a bare
+    // template reference as a literal string) — so the guard blocks the draft
+    // the user is actually editing, never the stored state.
+    function invalidJsonFields() {
+        const bad = [];
+        if (!st) return bad;
+        st.blocks.forEach(function (b) {
+            const bt = registryFor(b.type);
+            if (!bt || !Array.isArray(bt.config_fields)) return;
+            bt.config_fields.forEach(function (f) {
+                if (f.type !== 'json') return;
+                const key = b.id + '|' + f.name;
+                const draft = st.jsonDraft[key];
+                if (draft === undefined) return;
+                const parsed = parseJsonText(draft);
+                if (parsed.error) bad.push({ blockId: b.id, field: f.name, key: key });
+            });
+        });
+        return bad;
+    }
+
     // Owner UX-03.1: a blocked save points the user straight at the offending
     // field — the block is selected, the properties panel is opened when it was
     // collapsed, and the field takes focus. There is NO error toast: the inline
     // message beside the field is the single report, and a second one would say
     // the same thing twice.
+    // ARB-09 (MMRR-06 Cycle F): the offending field is a pattern INPUT or a
+    // json TEXTAREA — the shared reveal covers both.
     function revealInvalidField(bad) {
         st.sel = { kind: 'block', id: bad.blockId };
         const aside = document.querySelector('.ins-ed-props');
@@ -2833,7 +3092,7 @@
             applyPanelToggle('props', toggle, false);
         }
         renderAll();
-        const field = document.querySelector('.ins-ed-props-body input[aria-invalid="true"]');
+        const field = document.querySelector('.ins-ed-props-body input[aria-invalid="true"], .ins-ed-props-body textarea[aria-invalid="true"]');
         if (field) field.focus();
     }
 

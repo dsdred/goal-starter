@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dsdred/goal/internal/domain"
+	"github.com/dsdred/goal/internal/webui/audit"
 	apierrors "github.com/dsdred/goal/internal/webui/errors"
 )
 
@@ -213,6 +214,14 @@ func (e *Engine) StartRun(ctx context.Context, subject *Subject, instructionID s
 
 	now := e.now()
 	runCtx, cancel := context.WithCancel(context.Background())
+	// The run context is admission-independent (a run outlives its request),
+	// but the admission request's audit attribution is captured ONCE and
+	// carried into it: delegated lifecycle actions keep producing their
+	// existing audit events attributed to the run's initiator (ADR 029 D-5;
+	// ARB-16). The attribution is an immutable value the transport already
+	// resolved — it never widens a permission or an execution right.
+	actor, ip := audit.ActorIP(ctx)
+	runCtx = audit.WithActorIP(runCtx, actor, ip)
 
 	e.mu.Lock()
 	if _, busy := e.byInstr[snap.ID]; busy {

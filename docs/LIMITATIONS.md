@@ -27,7 +27,7 @@ If a process starts successfully but persistence fails, the process continues ru
 
 ### Process-group cleanup confirmation is platform-limited
 
-Stopping a managed instance confirms the cleanup of its whole process group on Windows (Job Object with `KILL_ON_JOB_CLOSE`) and on Linux (a bounded, membership-verified drain anchored on the spawn-time session identity). On platforms without a confirmed ownership mechanism (macOS) the confirmation is a documented no-op (`ErrOwnershipUnsupported`) — an empty group can never be CONFIRMED there and an unconfirmed outcome is never presented as success; a Linux stop with an unconfirmed cleanup returns the `ErrGroupCleanupUnconfirmed` sentinel instead of a false success.
+Stopping a managed instance confirms the cleanup of its whole process group on Windows (Job Object with `KILL_ON_JOB_CLOSE`) and on Linux (a bounded, membership-verified drain anchored on the spawn-time session identity). On platforms without a confirmed ownership mechanism (macOS) the confirmation is a documented refusal: the drain returns `ErrOwnershipUnsupported` and the stop surfaces it as the `ErrGroupCleanupUnconfirmed` sentinel — an empty group can never be CONFIRMED there and an unconfirmed outcome is never presented as success; a Linux stop with an unconfirmed cleanup returns the `ErrGroupCleanupUnconfirmed` sentinel instead of a false success.
 
 ## Logging
 

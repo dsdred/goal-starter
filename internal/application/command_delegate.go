@@ -38,6 +38,7 @@ func (d *commandDelegate) Dispatch(ctx context.Context, req instructions.Command
 		return instructions.CommandDispatchOutcome{}, apierrors.NewAPIError(apierrors.CodeInternalServer, "command service not wired")
 	}
 	out := d.svc.Dispatch(ctx, DispatchRequest{Command: req.Token, TargetID: req.TargetID})
+	d.emitDelegatedLifecycleAudit(ctx, out)
 	return mapDispatchOutcome(req.Token, req.TargetID, out), nil
 }
 
@@ -59,8 +60,28 @@ func (d *commandDelegate) ExecuteSavedCommand(ctx context.Context, commandID str
 			Accepted:  false,
 			ErrReason: "command_missing",
 		}, nil
+		// No dispatch happened for a missing Command, so no lifecycle event
+		// is recorded (the Commands surface answers a missing command with a
+		// bounded 404 and no audit either).
 	}
+	d.emitDelegatedLifecycleAudit(ctx, out)
 	return mapDispatchOutcome(out.Command, out.TargetID, out), nil
+}
+
+// emitDelegatedLifecycleAudit records the delegated pipeline lifecycle event
+// on the instruction path (ARB-16 / ADR 029 D-5): the SAME event, the SAME
+// bounded detail and the SAME attribution the Commands surface records for
+// the identical outcome — ONE publisher per path (the HTTP adapter keeps its
+// request-bound emission; this is the instruction path's). It goes through
+// the CommandService's EXISTING audit sink (the same bridge and fail-open
+// convention): a nil or failing sink never affects the delegation. Model
+// tokens and every no-audit outcome record nothing (delegatedPipelineAudit).
+func (d *commandDelegate) emitDelegatedLifecycleAudit(ctx context.Context, out DispatchOutcome) {
+	event, detail, ok := delegatedPipelineAudit(out)
+	if !ok {
+		return
+	}
+	d.svc.emitAudit(ctx, event, detail)
 }
 
 // mapDispatchOutcome flattens a DispatchOutcome into the bounded engine

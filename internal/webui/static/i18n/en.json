@@ -663,6 +663,7 @@
   "editor.connect_from": "Connect from block {name}, port: {port}",
   "editor.err.save_failed": "Failed to save the instruction",
   "editor.err.layout_save": "Failed to save the block arrangement",
+  "editor.err.save_in_progress": "Saving in progress — wait for it to finish",
   "editor.err.too_many_blocks": "Limit reached: 64 blocks per instruction",
   "editor.err.too_many_edges": "Limit reached: 128 connections",
   "editor.err.port_required": "Choose a source port for the connection",

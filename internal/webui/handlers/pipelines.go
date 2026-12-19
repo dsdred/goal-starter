@@ -10,7 +10,6 @@ import (
 
 	"github.com/dsdred/goal/internal/application"
 	"github.com/dsdred/goal/internal/domain"
-	"github.com/dsdred/goal/internal/process"
 	"github.com/dsdred/goal/internal/storage"
 	"github.com/dsdred/goal/internal/webui/audit"
 	apierrors "github.com/dsdred/goal/internal/webui/errors"
@@ -19,8 +18,6 @@ import (
 
 const (
 	timeFormatRFC3339 = time.RFC3339
-
-	auditPipelineIDKey = "pipeline_id"
 )
 
 // pipelineResponse is the API shape of a pipeline (list + detail).
@@ -323,8 +320,8 @@ func (h *PipelineHandler) Start(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var agg *application.PipelineStartError
 		if errors.As(err, &agg) {
-			apiErr := groupFailureClass(agg.Phase, err)
-			logPipelineFailure(h, r, audit.EventPipelineStart, startAuditDetail(res), apiErr)
+			apiErr := application.GroupFailureClass(agg.Phase, err)
+			logPipelineFailure(h, r, audit.EventPipelineStart, application.StartAuditDetail(res), apiErr)
 			writeJSON(w, statusForAPICode(apiErr.Code), pipelineStartBody{
 				PipelineStartResult: *res,
 				Code:                string(apiErr.Code),
@@ -335,7 +332,7 @@ func (h *PipelineHandler) Start(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
-	logAudit(h.audit, h.sess, r, audit.EventPipelineStart, startAuditDetail(res))
+	logAudit(h.audit, h.sess, r, audit.EventPipelineStart, application.StartAuditDetail(res))
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -350,8 +347,8 @@ func (h *PipelineHandler) Stop(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var agg *application.PipelineStopError
 		if errors.As(err, &agg) {
-			apiErr := groupFailureClass(agg.Phase, err)
-			logPipelineFailure(h, r, audit.EventPipelineStop, stopAuditDetail(res), apiErr)
+			apiErr := application.GroupFailureClass(agg.Phase, err)
+			logPipelineFailure(h, r, audit.EventPipelineStop, application.StopAuditDetail(res), apiErr)
 			writeJSON(w, statusForAPICode(apiErr.Code), pipelineStopBody{
 				PipelineStopResult: *res,
 				Results:            stopFailureRows(res.Results, agg.Failures),
@@ -363,7 +360,7 @@ func (h *PipelineHandler) Stop(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
-	logAudit(h.audit, h.sess, r, audit.EventPipelineStop, stopAuditDetail(res))
+	logAudit(h.audit, h.sess, r, audit.EventPipelineStop, application.StopAuditDetail(res))
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -378,8 +375,8 @@ func (h *PipelineHandler) Restart(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var agg *application.PipelineStopError
 		if errors.As(err, &agg) {
-			apiErr := groupFailureClass(agg.Phase, err)
-			logPipelineFailure(h, r, audit.EventPipelineRestart, restartAuditDetail(id, res), apiErr)
+			apiErr := application.GroupFailureClass(agg.Phase, err)
+			logPipelineFailure(h, r, audit.EventPipelineRestart, application.RestartAuditDetail(id, res), apiErr)
 			writeJSON(w, statusForAPICode(apiErr.Code), pipelineRestartBody{
 				PipelineRestartResult: *res,
 				StopResults:           stopFailureRows(res.StopResults, agg.Failures),
@@ -391,71 +388,15 @@ func (h *PipelineHandler) Restart(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
-	logAudit(h.audit, h.sess, r, audit.EventPipelineRestart, restartAuditDetail(id, res))
+	logAudit(h.audit, h.sess, r, audit.EventPipelineRestart, application.RestartAuditDetail(id, res))
 	writeJSON(w, http.StatusOK, res)
 }
 
-// ─── Audit detail builders (ADR 010 D6: pipeline_id + bounded counters only) ───
-
-func startAuditDetail(res *application.PipelineStartResult) map[string]string {
-	detail := map[string]string{auditPipelineIDKey: res.PipelineID}
-	for _, e := range res.Results {
-		switch e.Status {
-		case application.OutcomeStarted:
-			detail["started"] = inc(detail["started"])
-		case application.OutcomeAlreadyRunning:
-			detail["already_running"] = inc(detail["already_running"])
-		case application.OutcomeOrphanSkipped:
-			detail["orphan_skipped"] = inc(detail["orphan_skipped"])
-		case application.OutcomeFailed:
-			detail["failed"] = inc(detail["failed"])
-		}
-	}
-	return detail
-}
-
-func stopAuditDetail(res *application.PipelineStopResult) map[string]string {
-	detail := map[string]string{auditPipelineIDKey: res.PipelineID}
-	for _, e := range res.Results {
-		switch e.Status {
-		case application.OutcomeStopped:
-			detail["stopped"] = inc(detail["stopped"])
-		case application.OutcomeFailed:
-			detail["failed"] = inc(detail["failed"])
-		}
-	}
-	return detail
-}
-
-// restartAuditDetail carries the combined set of both phases (ADR 010 D6). The
-// phase-specific counters (started / already_running / orphan_skipped /
-// stopped) keep their distinct keys; the shared `failed` counter is the SUM of
-// the start-phase and stop-phase failures (the two phases cannot overwrite
-// each other's count).
-func restartAuditDetail(id string, res *application.PipelineRestartResult) map[string]string {
-	detail := map[string]string{auditPipelineIDKey: id}
-	for _, e := range res.StartResults {
-		switch e.Status {
-		case application.OutcomeStarted:
-			detail["started"] = inc(detail["started"])
-		case application.OutcomeAlreadyRunning:
-			detail["already_running"] = inc(detail["already_running"])
-		case application.OutcomeOrphanSkipped:
-			detail["orphan_skipped"] = inc(detail["orphan_skipped"])
-		case application.OutcomeFailed:
-			detail["failed"] = inc(detail["failed"])
-		}
-	}
-	for _, e := range res.StopResults {
-		switch e.Status {
-		case application.OutcomeStopped:
-			detail["stopped"] = inc(detail["stopped"])
-		case application.OutcomeFailed:
-			detail["failed"] = inc(detail["failed"])
-		}
-	}
-	return detail
-}
+// The pipeline audit detail builders and the group-failure classifier moved to
+// the application layer (pipeline_audit.go): they are the SINGLE SOURCE of the
+// pipeline.* audit detail format, shared by this request-bound adapter and the
+// instruction delegate's emission (ARB-16: delegated lifecycle actions keep
+// producing their existing audit events, ADR 029 D-5).
 
 // logPipelineFailure audits and writes an incomplete group lifecycle request
 // (BF-02a). The application returned the per-entry body and failure metadata
@@ -466,35 +407,6 @@ func restartAuditDetail(id string, res *application.PipelineRestartResult) map[s
 func logPipelineFailure(h *PipelineHandler, r *http.Request, event string, detail map[string]string, apiErr *apierrors.APIError) {
 	detail["error"] = apiErr.Message
 	logAudit(h.audit, h.sess, r, event, detail)
-}
-
-// groupFailureClass classifies an incomplete group lifecycle request into the
-// flat error contract. Precedence matches the single-target lifecycle mapping:
-// the server-side class outranks the retry-later shutdown class, which
-// outranks a caller-visible conflict.
-func groupFailureClass(phase string, err error) *apierrors.APIError {
-	switch {
-	case errors.Is(err, process.ErrPersistenceFailure),
-		errors.Is(err, process.ErrTerminationUnconfirmed),
-		errors.Is(err, process.ErrRollbackFailed):
-		return apierrors.NewAPIError(apierrors.CodeInternalServer, incompleteGroupToken(phase))
-	case errors.Is(err, process.ErrLaunchAbortedByShutdown),
-		process.HasRejectionReason(err, process.RejShuttingDown):
-		return apierrors.NewAPIError(apierrors.CodeServiceUnavailable, tokenShuttingDown)
-	default:
-		return apierrors.NewAPIError(apierrors.CodeConflict, incompleteGroupToken(phase))
-	}
-}
-
-func incompleteGroupToken(phase string) string {
-	switch phase {
-	case application.PhaseStop:
-		return "pipeline_stop_incomplete"
-	case application.PhaseRestart:
-		return "pipeline_restart_incomplete"
-	default:
-		return "pipeline_start_failed"
-	}
 }
 
 // ─── Wire bodies of an incomplete group lifecycle request ───
@@ -551,11 +463,6 @@ func stopFailureRows(entries []application.PipelineEntryStop, failures []applica
 		rows = append(rows, pipelineStopEntryRow{PipelineEntryStop: e, Failures: byIndex[e.Index]})
 	}
 	return rows
-}
-
-func inc(v string) string {
-	n, _ := strconv.Atoi(v)
-	return strconv.Itoa(n + 1)
 }
 
 // writeServiceError maps PipelineService errors to the flat

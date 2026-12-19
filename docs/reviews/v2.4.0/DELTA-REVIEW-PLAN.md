@@ -27,11 +27,15 @@ review in the MMRR form — NOT a single-reviewer delta pass:
    is stored OUTSIDE the shared review checkout; no model sees another model's result
    before all three are complete (MMRR regulation §3 MMRR-02 / §6).
 4. **Scope of changes relative to `eeba12c`.** The measured delta
-   `eeba12c..84610fc` = 36 files, +3809 / −243, composed of 19 production/fixture files
-   (+1441/−91: `internal/process`, `internal/platform`, `internal/webui/static` incl. the
-   i18n dictionaries, `testdata/fake-runtime`), 10 test files (+2147/−137: the five new Go
-   regression files, the byte-pin contract test, the ten adapted browser suites) and 7
-   documentation paths. Each reviewer additionally re-verifies that the delta contains
+   `eeba12c..84610fc` = 36 files, +3809 / −243, composed of 13 production/fixture files
+   (+911/−90: `internal/process`, `internal/platform`, `internal/webui/static` incl. the
+   i18n dictionaries, `testdata/fake-runtime`), 16 test files (+2677/−138: the five new Go
+   regression files, the byte-pin contract test, the server/embedded-asset test and the
+   ten adapted browser suites) and 7 documentation paths. (Corrected 2026-12-20, Cycle F4
+   / ARB-29: the original line counted 19 production + 10 test — six Go test files were
+   classified as production and the enumeration «5+1+10» did not match its own total; the
+   per-class numstat above is the git recount of `eeba12c..84610fc` by path class. The
+   36-file total and +3809/−243 were always correct and are unchanged.) Each reviewer additionally re-verifies that the delta contains
    EXACTLY the authorized corrective work — every production hunk maps to a Cycle A–D
    decision (the mapping table lives in `RC-MANIFEST.md` §3 and the `BACKLOG.md` cycle
    records); any unmapped hunk is a finding.

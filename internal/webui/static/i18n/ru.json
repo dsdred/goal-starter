@@ -663,6 +663,7 @@
   "editor.connect_from": "Соединение от блока {name}, порт: {port}",
   "editor.err.save_failed": "Не удалось сохранить инструкцию",
   "editor.err.layout_save": "Не удалось сохранить расположение блоков",
+  "editor.err.save_in_progress": "Идёт сохранение — дождитесь завершения",
   "editor.err.too_many_blocks": "Достигнут предел: 64 блока на инструкцию",
   "editor.err.too_many_edges": "Достигнут предел: 128 соединений",
   "editor.err.port_required": "Выберите порт источника соединения",

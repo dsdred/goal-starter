@@ -897,7 +897,10 @@ GPUs, then stop the service if it is busy") is stored once and run in one click.
 
 Execution is performed by the single ADR 029 engine inside the GoAl process. There is no separate
 runner, and an instruction never executes an arbitrary command line: lifecycle side effects happen
-**only** through the saved commands you have already created (see [Saved Commands](#saved-commands)).
+**only** through the Commands surface — either through a saved command you have already created
+(see [Saved Commands](#saved-commands)) or through the instruction's own command blocks, which
+dispatch one allowed action directly: the closed vocabulary of service / pipeline × start, stop,
+restart (an `instance.*` command is never dispatchable from an instruction).
 
 Open the **Instructions** page in the main sidebar, right after **Commands**. On wide screens it is
 a table; on narrow screens it reflows into compact cards automatically.
@@ -1078,8 +1081,10 @@ service or pipeline **cannot be recalled** — GoAl promises no rollback and per
 
 ### Run results
 
-Open a result from the run itself, or click **Runs** on a row to see that instruction's active and
-recent runs. A result shows the instruction's title and machine name, the **revision**, the **run
+Open a result from the run itself, or click **Runs** on a row to open the run history window — it
+lists the active and recent runs of ALL instructions: the row button is a shortcut to the shared
+window, not a filter for that instruction, so identify the runs by their instruction's title and
+machine name. A result shows the instruction's title and machine name, the **revision**, the **run
 ID**, the actual terminal state, the start and finish times, the duration when both are known, the
 structured result, the bounded error when the run failed, and the **per-block** outcomes.
 

@@ -281,7 +281,7 @@ func TestLifecyclePrecedenceAgreesAcrossMappers(t *testing.T) {
 				t.Fatalf("single-target status = %d, want %d", got, tc.wantStatus)
 			}
 			for _, phase := range []string{application.PhaseStop, application.PhaseRestart} {
-				group := groupFailureClass(phase, tc.err)
+				group := application.GroupFailureClass(phase, tc.err)
 				if got := statusForAPICode(group.Code); got != tc.wantStatus {
 					t.Fatalf("group status (%s) = %d, want %d — the two mappers diverged",
 						phase, got, tc.wantStatus)
@@ -655,7 +655,7 @@ func TestGroupFailureClassPrecedence(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			apiErr := groupFailureClass(tc.phase, tc.err)
+			apiErr := application.GroupFailureClass(tc.phase, tc.err)
 			gotStatus := statusForAPICode(apiErr.Code)
 			if gotStatus != tc.wantStatus || string(apiErr.Code) != tc.wantCode || apiErr.Message != tc.wantToken {
 				t.Fatalf("group class = %d %s/%s, want %d %s/%s",

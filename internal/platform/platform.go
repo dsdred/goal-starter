@@ -37,8 +37,10 @@ type ProcessControl interface {
 	//     captured at spawn; a member whose session differs (a recycled group
 	//     identifier) is NEVER signalled and the outcome is an error. The loop
 	//     is bounded in time and iterations — never infinite.
-	//   - Windows: nil without further syscalls — JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-	//     terminated the whole tree when the Job handle closed.
+	//   - Windows: DrainGroup closes the (single, consume-then-close) Job handle
+	//     through the same choke point as Close; JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	//     terminates the whole tree by THAT close — the confirmation rests on the
+	//     kernel's kill-on-close guarantee, not on a handle closed earlier.
 	//   - macOS: ErrOwnershipUnsupported — there is no confirmed ownership
 	//     mechanism, so an empty group can never be CONFIRMED; an unconfirmed
 	//     outcome is never presented as success.

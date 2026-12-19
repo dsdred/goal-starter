@@ -406,8 +406,8 @@ func TestPipelineAPI_RestartAuditCombinedFailedCounter(t *testing.T) {
 	}
 
 	d := restarts[0].Detail
-	if d[auditPipelineIDKey] != pipeID {
-		t.Fatalf("restart audit pipeline_id = %q, want %q: %v", d[auditPipelineIDKey], pipeID, d)
+	if d["pipeline_id"] != pipeID {
+		t.Fatalf("restart audit pipeline_id = %q, want %q: %v", d["pipeline_id"], pipeID, d)
 	}
 	// The combined `failed` counter: B start failure (resolve-failed).
 	if d["failed"] != "1" {

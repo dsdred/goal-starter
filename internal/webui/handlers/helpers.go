@@ -85,8 +85,8 @@ const (
 // error/code wire contract (BF-03a). Classification is by sentinel identity
 // only — errors.Is / errors.As / process.HasRejectionReason — never by message
 // substring. An unrecognized error keeps the endpoint's previous bounded 500.
-// Group pipeline requests are classified separately by groupFailureClass, which
-// derives the status per phase and never reports a per-instance 404.
+// Group pipeline requests are classified separately by application.GroupFailureClass,
+// which derives the status per phase and never reports a per-instance 404.
 func writeLifecycleError(w http.ResponseWriter, err error) {
 	apiErr := lifecycleAPIError(err)
 	if apiErr == nil {

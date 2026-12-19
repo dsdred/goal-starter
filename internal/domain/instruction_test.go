@@ -504,3 +504,77 @@ func itoa(i int) string {
 	}
 	return string(b)
 }
+
+// --- MMRR-06 Cycle F2 / ARB-07: the Definition size limit never counts Layout ---
+
+// largeBoundedLayout builds an admissible visual decoration: every entry sits
+// within the standalone Layout bounds (count, coordinates, the per-block
+// comment rune limit), while `entries` maximum-length comments push the FULL
+// serialized entry (Definition + Layout) past the 256 KiB Definition limit.
+func largeBoundedLayout(entries int) *InstructionLayout {
+	blocks := make(map[string]InstructionBlockLayout, entries)
+	comment := strings.Repeat("я", InstructionLayoutCommentMaxRunes)
+	for i := 0; i < entries; i++ {
+		blocks["pad"+itoa(i)] = InstructionBlockLayout{X: float64(i), Y: 1, Comment: comment}
+	}
+	return &InstructionLayout{Blocks: blocks, Viewport: InstructionViewport{X: 1, Y: 0, Zoom: 1}}
+}
+
+// TestValidateInstruction_LargeBoundedLayoutDoesNotBlock is the ARB-07
+// contract (ADR 029 D-4 + clarification A.4: validation and the engine never
+// read Layout): the 256 KiB limit bounds the serialized DEFINITION. An
+// admissible decoration must never make an executable Definition
+// unadmissible. RED on the pre-fix bytes: validateInstructionSize marshalled
+// the whole entry including Layout -> definition_too_large.
+func TestValidateInstruction_LargeBoundedLayoutDoesNotBlock(t *testing.T) {
+	e := validInstruction()
+	e.Layout = largeBoundedLayout(100)
+	if err := ValidateInstructionLayout(e.Layout); err != nil {
+		t.Fatalf("the decoration must be admissible on its own (standalone bounds): %v", err)
+	}
+	// Fixture sanity: the FULL serialization really exceeds the limit while the
+	// semantic projection (Layout removed) does not - the defect trigger is real.
+	full, err := json.Marshal(e)
+	if err != nil {
+		t.Fatalf("marshal full entry: %v", err)
+	}
+	projEntry := *e
+	projEntry.Layout = nil
+	proj, err := json.Marshal(&projEntry)
+	if err != nil {
+		t.Fatalf("marshal projection: %v", err)
+	}
+	if len(full) <= InstructionMaxDefinitionBytes {
+		t.Fatalf("fixture defect: full serialization %d bytes does not exceed the %d-byte limit", len(full), InstructionMaxDefinitionBytes)
+	}
+	if len(proj) > InstructionMaxDefinitionBytes {
+		t.Fatalf("fixture defect: definition projection %d bytes exceeds the %d-byte limit", len(proj), InstructionMaxDefinitionBytes)
+	}
+	if err := ValidateInstruction(e); err != nil {
+		t.Fatalf("ARB-07 defect: an admissible layout made the Definition unadmissible: %v", err)
+	}
+}
+
+// TestValidateInstruction_StandaloneLayoutLimitsStillEnforced is the ARB-07
+// preservation leg: the size-projection fix must NOT weaken the standalone
+// Layout bounds (still enforced at every layout write) and must NOT make
+// Layout block Definition validation either (D-4: over-bound layouts are
+// rejected by their own check, never by the semantic one).
+func TestValidateInstruction_StandaloneLayoutLimitsStillEnforced(t *testing.T) {
+	tooManyBlocks := largeBoundedLayout(InstructionLayoutMaxBlocks + 1)
+	assertReason(t, ValidateInstructionLayout(tooManyBlocks), "layout_too_many_blocks")
+	longComment := &InstructionLayout{
+		Blocks: map[string]InstructionBlockLayout{"in1": {X: 1, Y: 1, Comment: strings.Repeat("я", InstructionLayoutCommentMaxRunes+1)}},
+	}
+	assertReason(t, ValidateInstructionLayout(longComment), "layout_comment_too_long")
+
+	e := validInstruction()
+	e.Layout = tooManyBlocks
+	if err := ValidateInstruction(e); err != nil {
+		t.Fatalf("definition validation must not read layout (D-4): %v", err)
+	}
+	e.Layout = longComment
+	if err := ValidateInstruction(e); err != nil {
+		t.Fatalf("definition validation must not read layout (D-4): %v", err)
+	}
+}
