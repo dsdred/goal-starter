@@ -1,6 +1,6 @@
 # Limitations
 
-This document lists the verified limitations of GoAl 2.0. Each item is either a deliberate design decision or a known gap.
+This document lists the verified limitations of GoAl 2.4. Each item is either a deliberate design decision or a known gap.
 
 ## Process lifecycle
 
@@ -24,6 +24,10 @@ stdout/stderr from a previously running process are not restored after restart. 
 ### Degraded persistence
 
 If a process starts successfully but persistence fails, the process continues running and `LastError` is set on the snapshot. The instance is not rolled back.
+
+### Process-group cleanup confirmation is platform-limited
+
+Stopping a managed instance confirms the cleanup of its whole process group on Windows (Job Object with `KILL_ON_JOB_CLOSE`) and on Linux (a bounded, membership-verified drain anchored on the spawn-time session identity). On platforms without a confirmed ownership mechanism (macOS) the confirmation is a documented no-op (`ErrOwnershipUnsupported`) — an empty group can never be CONFIRMED there and an unconfirmed outcome is never presented as success; a Linux stop with an unconfirmed cleanup returns the `ErrGroupCleanupUnconfirmed` sentinel instead of a false success.
 
 ## Logging
 
@@ -67,7 +71,7 @@ Config file changes are never applied automatically. The explicit endpoint `POST
 
 ### Schema migration
 
-Config schema: `1 -> 2` (apply defaults for ListenAddress, WebPort, DataDir). Storage schema: `≤5/6 -> 7 -> 8` (profiles become models, old physical models folded into args, pipelines added). Both run automatically at startup; current storage schema is v8.
+Config schema: `1 -> 2` (apply defaults for ListenAddress, WebPort, DataDir). Storage schema: legacy migrations `≤5 -> 7` (profiles become models, old physical models folded into args) and `6 -> 7` (pipelines added) run automatically at startup. v7 through v10 share the same shape and every step is purely additive — `pipelines`, then `commands`, then `instructions`; a collection absent from an older file simply loads as an empty list. Current storage schema is **v10**.
 
 ## Security
 
@@ -102,7 +106,7 @@ The supported Windows API model has no directory flush; rename durability relies
 
 ### No schema versioning framework
 
-Schema version is tracked (`version` field) with automatic migrations for config (v1→v2) and storage (≤5/6→7→8, current v8). No general-purpose migration framework exists; future schema changes require code-level migration functions.
+Schema version is tracked (`version` / `schema_version` field) with automatic migrations for config (v1→v2) and storage (legacy ≤5/6→7; v7–v10 additive; current v10). No general-purpose migration framework exists; future schema changes require code-level migration functions.
 
 ## Packaging
 

@@ -26,9 +26,14 @@ GoAl is a lightweight, single-binary, cross-platform control center for local AI
 ## Key features
 
 - **Runtime CRUD** — configure Ollama, llama.cpp, vLLM, or custom inference servers
-- **Model CRUD** — configured launch definitions (runtime + args + environment)
+- **Model CRUD** — configured launch definitions (runtime + args + environment); the user-facing name in the UI is **Services**
 - **Instance lifecycle** — start, stop, restart; multi-instance supervisor
 - **Pipelines** — ordered groups of models with group lifecycle and per-entry Args override; the same Model may appear multiple times
+- **Saved Commands** (ADR 028) — persisted named control actions (service / pipeline × start, stop, restart) with one-click execute
+- **Instructions** (ADR 029) — declarative versioned block graphs executed by an in-process engine, with a REST API and run history
+- **Visual instruction editor** — full-screen graph editor: block catalog, connections, auto-layout, non-semantic layout metadata
+- **Resource monitoring** (ADR 026) — CPU / RAM / multi-vendor GPU cards with extended NVIDIA telemetry, GPU-to-process association, and process-tree attribution
+- **Bilingual UI** — Russian / English, light and dark themes
 - **Launch command preview** — resolve and inspect the full command before starting
 - **Multi-instance supervisor** — run several processes concurrently with configurable concurrency limits
 - **Live logs** — SSE streaming with instance filtering and pagination
