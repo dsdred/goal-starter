@@ -5247,6 +5247,7 @@ async function refreshInstructionResult(runId) {
         res = await api('/runs/' + runId);
     } catch (err) {
         instructionResultInFlight = false;
+        if (instructionResultRunId !== runId) return; // superseded: a settled stale request never stops or rewrites the current run view (MMRR-010)
         if (err.status === 404) {
             // An expired/unknown run ID is terminal for this view: stop and
             // show the bounded message, never a fabricated state.

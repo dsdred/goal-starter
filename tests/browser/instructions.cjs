@@ -2095,6 +2095,160 @@ async function main() {
       await closeEverything();
     }
 
+    // ═══ H. Stale-response isolation (MMRR-010, Cycle D) ═══
+    // A settled request of a SUPERSEDED run must never touch the current
+    // result view: it must not stop its polling and must not write its own
+    // error or success into the modal. Every route below is a client-side
+    // Playwright intercept, so the suite server never sees these ids and no
+    // server-side census is touched. The held routes replace the network
+    // throttling that manual acceptance cannot reproduce deterministically.
+    {
+      const SENTINEL = 'MMRR010-STALE-404-SENTINEL';
+      const STALE_NAME = 'H3-STALE-NAME';
+      const runningRecord = (id) => JSON.stringify({
+        run_id: id, instruction_id: 'ins-h-fixture', instruction_name: 'H fixture ' + id,
+        revision: 1, state: 'running', started_at: new Date().toISOString(),
+        finished_at: '0001-01-01T00:00:00Z', steps: [], result: null, error: '',
+      });
+      const resultView = () => page.evaluate(() => {
+        const body = document.getElementById('instruction-result-body');
+        const idEl = body.querySelector('.ins-run-id');
+        return {
+          flex: document.getElementById('instruction-result-modal').style.display === 'flex',
+          text: body.textContent,
+          runId: idEl ? idEl.textContent.trim() : null,
+          actions: Array.from(document.querySelectorAll('#instruction-result-actions button')).map((b) => b.textContent.trim()),
+        };
+      });
+      const closeResultQuiet = async () => {
+        await page.evaluate(() => window.closeInstructionResult());
+        await page.waitForTimeout(250);
+      };
+
+      await page.evaluate(() => window.navigate('instructions'));
+      await page.waitForTimeout(400);
+
+      // H.1 — the discriminator: a late 404 of the superseded run.
+      const STALE = 'runSTALE-H1';
+      const CURRENT = 'runCURRENT-H1';
+      let releaseStale = null;
+      const staleGate = new Promise((r) => { releaseStale = r; });
+      let staleSeen = false;
+      let stale404s = 0;
+      let currentHits = 0;
+      await page.route('**/api/v1/runs/' + STALE, async (route) => {
+        staleSeen = true;
+        await staleGate;
+        stale404s++;
+        await route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: SENTINEL }) });
+      });
+      await page.route('**/api/v1/runs/' + CURRENT, async (route) => {
+        currentHits++;
+        await route.fulfill({ status: 200, contentType: 'application/json', body: runningRecord(CURRENT) });
+      });
+      // The reachable sequence: open A (slow GET); Escape closes the modal
+      // while the A request stays in flight; open B — B's own initial refresh
+      // is dropped by the in-flight guard and B's polling starts; then A's
+      // late 404 lands.
+      await page.evaluate((id) => window.openInstructionResult(id), STALE);
+      const staleInFlight = await waitFor(() => (staleSeen ? true : null), 5000, 100);
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(300);
+      await page.evaluate((id) => window.openInstructionResult(id), CURRENT);
+      await page.waitForTimeout(300);
+      releaseStale();
+      const h1Painted = await waitFor(async () => {
+        const st = await resultView();
+        return st.flex && st.runId === CURRENT ? st : null;
+      }, 9000, 250);
+      await page.waitForTimeout(2000); // one more polling tick: the current polling must still be alive
+      const h1State = await resultView();
+      const h1Ok = !!h1Painted && staleInFlight === true && currentHits >= 2 && !h1State.text.includes(SENTINEL);
+      suite.log('H.1 A late 404 of a superseded run neither stops the current run’s polling nor overwrites its content [MMRR-010]',
+        h1Ok, JSON.stringify({
+          painted: !!h1Painted, staleInFlight: staleInFlight === true, currentHits, stale404s,
+          staleErrorVisible: h1State.text.includes(SENTINEL), runId: h1State.runId,
+        }));
+      await closeResultQuiet();
+      await page.unroute('**/api/v1/runs/' + STALE);
+      await page.unroute('**/api/v1/runs/' + CURRENT);
+
+      // H.2 — the control pin (passes pre- AND post-fix): a LONE 404 keeps the
+      // ratified bounded terminal behaviour: the bounded message, a single
+      // Close action and polling stopped — the guard must never suppress it.
+      const SOLO = 'runSOLO404-H2';
+      let soloSeen = false;
+      let soloHits = 0;
+      await page.route('**/api/v1/runs/' + SOLO, async (route) => {
+        soloSeen = true;
+        soloHits++;
+        await route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: SENTINEL }) });
+      });
+      await page.evaluate((id) => window.openInstructionResult(id), SOLO);
+      const soloInFlight = await waitFor(() => (soloSeen ? true : null), 5000, 100);
+      const soloPainted = await waitFor(async () => {
+        const st = await resultView();
+        return st.flex && st.text.includes(SENTINEL) && st.actions.length === 1 ? st : null;
+      }, 8000, 200);
+      await page.waitForTimeout(3500); // ≥2 polling periods: the polling must stay stopped
+      const soloAfter = await resultView();
+      const h2Ok = soloInFlight === true && !!soloPainted && soloHits === 1 && soloAfter.text.includes(SENTINEL);
+      suite.log('H.2 A lone 404 keeps the ratified bounded terminal behaviour: sentinel message, single Close action, polling stopped [MMRR-010 control]',
+        h2Ok, JSON.stringify({ soloInFlight: soloInFlight === true, painted: !!soloPainted, soloHits, actions: soloAfter.actions }));
+      await closeResultQuiet();
+      await page.unroute('**/api/v1/runs/' + SOLO);
+
+      // H.3 — the stale-success pin: a superseded run’s late SUCCESS must never
+      // render over the current result (the existing success-path guard,
+      // currently unpinned). Direct replace without Escape — the second variant
+      // of the same supersession.
+      const STALE2 = 'runSTALE-H3';
+      const CURRENT2 = 'runCURRENT-H3';
+      let releaseStale2 = null;
+      const staleGate2 = new Promise((r) => { releaseStale2 = r; });
+      let stale2Seen = false;
+      let stale2Hits = 0;
+      let current2Hits = 0;
+      await page.route('**/api/v1/runs/' + STALE2, async (route) => {
+        stale2Seen = true;
+        await staleGate2;
+        stale2Hits++;
+        await route.fulfill({
+          status: 200, contentType: 'application/json',
+          body: JSON.stringify({
+            run_id: STALE2, instruction_id: 'ins-h-fixture', instruction_name: STALE_NAME,
+            revision: 1, state: 'succeeded', started_at: new Date().toISOString(),
+            finished_at: new Date().toISOString(), steps: [], result: { ok: true }, error: '',
+          }),
+        });
+      });
+      await page.route('**/api/v1/runs/' + CURRENT2, async (route) => {
+        current2Hits++;
+        await route.fulfill({ status: 200, contentType: 'application/json', body: runningRecord(CURRENT2) });
+      });
+      await page.evaluate((id) => window.openInstructionResult(id), STALE2);
+      const stale2InFlight = await waitFor(() => (stale2Seen ? true : null), 5000, 100);
+      await page.evaluate((id) => window.openInstructionResult(id), CURRENT2);
+      await page.waitForTimeout(300);
+      releaseStale2();
+      const h3Painted = await waitFor(async () => {
+        const st = await resultView();
+        return st.flex && st.runId === CURRENT2 ? st : null;
+      }, 9000, 250);
+      await page.waitForTimeout(2000); // one more polling tick
+      const h3State = await resultView();
+      const h3Ok = !!h3Painted && stale2InFlight === true && current2Hits >= 2 &&
+        !h3State.text.includes(STALE_NAME) && stale2Hits === 1;
+      suite.log('H.3 A superseded run’s late SUCCESS never renders over the current result [MMRR-010 pin]',
+        h3Ok, JSON.stringify({
+          painted: !!h3Painted, stale2InFlight: stale2InFlight === true, current2Hits, stale2Hits,
+          staleNameVisible: h3State.text.includes(STALE_NAME), runId: h3State.runId,
+        }));
+      await closeResultQuiet();
+      await page.unroute('**/api/v1/runs/' + STALE2);
+      await page.unroute('**/api/v1/runs/' + CURRENT2);
+    }
+
     // ═══ G. Regression ═══
     const missing = await page.evaluate(() => Object.keys(window.i18nMissing || {}));
     suite.log('G.1 Session i18nMissing set is empty (EN + RU)', missing.length === 0, `missing=${JSON.stringify(missing)}`);
