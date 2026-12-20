@@ -914,8 +914,7 @@ a table; on narrow screens it reflows into compact cards automatically.
 > positions on the canvas are visual metadata: they never affect instruction execution and never
 > increment its revision. Graph changes are stored only through **Save**; leaving with unsaved
 > changes asks what to do. A comment or color draft follows the same guard: it marks the editor
-> unsaved, **Save** persists it, «Stay» keeps the draft in the editor, and «Leave without saving» reverts the
-> draft to the stored value — block coordinates and the view position are still saved on close, with a single exception: an arrangement produced by an **unsaved Auto-layout** click is reverted by «Leave without saving» to the state before that click — manual moves made before the click are part of that state and survive, moves made after it are discarded with the draft, and a confirmed **Save** makes the new arrangement the new starting point. Escape closes one effect per press: an open information hint first, then the selection, then the
+> unsaved, **Save** persists it, «Stay» keeps the draft in the editor, and «Leave without saving» reverts every channel — block coordinates, comments and connection colors alike — to the LAST VALUE THE SERVER CONFIRMED. Manual block moves and an **unsaved Auto-layout** arrangement follow ONE contract: «Leave without saving» reverts them to the confirmed state, and a confirmed **Save** makes them the new starting point. A block the server never confirmed coordinates for keeps the position it had when the editor opened. The view (zoom and pan) is the exception that proves the rule: it is ALWAYS saved on close — also when «Leave without saving» reverts everything else — so a camera-only change never marks the editor unsaved and never raises this question. Escape closes one effect per press: an open information hint first, then the selection, then the
 > editor. The «Blocks» and «Properties» panels, like the main menu, collapse
 > independently (the state is stored in the browser). Once the canvas carries
 > blocks, the canvas control bar offers an **Auto-layout** action (I-5B) as its
@@ -926,7 +925,7 @@ a table; on narrow screens it reflows into compact cards automatically.
 > at even spacing and without overlapping anything; the arrangement is
 > deterministic, so repeating the action reproduces exactly the same result. It
 > is a layout-only change: it never affects execution and never increments the
-> revision, and it is kept through **Save**; an arrangement that was never saved is reverted by «Leave without saving», which restores the coordinates and the view exactly as they were before the click (the action is disabled while the canvas is empty). A field whose registry type
+> revision, and it is kept through **Save**; an arrangement that was never saved is reverted by «Leave without saving» to the last CONFIRMED coordinates — the one unified rule shared with manual moves — while the centered view stays saved on close like every camera change (the action is disabled while the canvas is empty). A field whose registry type
 > declares a name pattern — the variable name of «Set variable» — is checked
 > locally before the save is sent: an invalid or empty value is flagged with a
 > red border and a short localized message under the field, the entered data is

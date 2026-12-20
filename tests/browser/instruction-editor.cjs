@@ -3428,6 +3428,33 @@ async function main() {
       await sleep(400);
     };
     await aaOpen();
+    // Cycle H fixture hardening (Owner 2026-12-20, decision 3): discard now
+    // reverts manual moves, so the shared visual_demo no longer carries a
+    // deterministic inherited layout into this section (the U/X legs leave
+    // different confirmed geometry under the two contracts — the AA.1/AA.2
+    // variable1||output hits:25 failure was exactly this). AA therefore seeds
+    // a deterministic base grid for the audit; the routing assertions keep
+    // their FULL strength (hits===0, dev<=1, direction contract).
+    // SEED-ONLY, NO RESTORE — a proven property makes this safe for the legs
+    // after AA: the hooks never mark dirty, so the AA cleanup is a CLEAN close
+    // on EVERY production, and a clean close goes through the ARB-06 mandatory
+    // write with the SAVE branch — which sends the DRAFT. The cleanup therefore
+    // writes seed+AA.3 hook geometry (query1 760,380 / condition1 300,140 /
+    // input 520,300 — the same values both baseline runs left for the BB
+    // section) IDENTICALLY under the G and H contracts: zero downstream
+    // perturbation in RED and GREEN alike. A RESTORE-before-cleanup variant was
+    // tried and rejected: it changed the draft the clean close writes under G
+    // (BB.4 then dragged an off-screen query1 → FATAL abort).
+    // SEED GEOMETRY — probe-verified (scratch-aa-probe, whose S1 candidate
+    // reproduces the in-suite R-canonical failure byte-for-byte: config
+    // [120,140] → input||query1 hits:22): the R canonical grid with input at
+    // (60,60) is too cramped for that configuration (query1 at (120,140) sits
+    // 2 px under input, over variable1); moving ONLY input to (60,600) makes
+    // ALL of AA.1 + the eight AA.2 configurations + AA.3 route clear. The audit
+    // is screen-space geometry under a uniform transform, so its results are
+    // camera- and inheritance-independent.
+    await setPositions({ input: [60, 600], query1: [360, 60], condition1: [660, 60], variable1: [60, 198], output: [360, 198] });
+    await sleep(150);
     // AA.1 the Owner shape: the source sits below-left of the target so the
     // incoming edge to the condition block must detour, not cross its body.
     await page.evaluate(() => { window.__insEditorSetPos('query1', 300, 380); window.__insEditorSetPos('condition1', 620, 140); });
@@ -3463,7 +3490,12 @@ async function main() {
     const aa3ok = aa3.every((e) => e.hits === 0 && e.dev <= 1);
     suite.log('AA.3 FIX-20 a backward connection with an intermediate obstacle on the route stays clear and attached',
       aa3ok, JSON.stringify(aa3));
-    // Leave the demo clean for the following legs.
+    // Leave the demo clean for the following legs. The cleanup is a CLEAN
+    // close (the hooks never marked dirty): the ARB-06 mandatory write takes
+    // the SAVE branch and sends the seed+AA.3 draft geometry IDENTICALLY under
+    // both contracts — the legs after AA see the same query1(760,380) state
+    // both baseline runs had (no restore needed, no restore allowed: restoring
+    // would change the G-side draft write and drag BB.4 off-screen).
     await page.locator('.ins-ed-cancel').click();
     await waitFor(async () => page.evaluate(() => {
       const m = document.getElementById('ins-editor-discard-modal').style.display === 'flex';
@@ -3923,11 +3955,13 @@ async function main() {
     suite.log('BB.8 FIX-23 the comment survives save, reopen and F5 (layout metadata, revision untouched)',
       bb8ok, JSON.stringify({ bb8a, bb8b, bb8c }));
 
-    // BB.9 the dirty guard over the comment (Owner contract 2026-12-10):
+    // BB.9 the dirty guard over the comment (Owner contract 2026-12-10,
+    // coordinates clause superseded by Cycle H Owner decision 3, 2026-12-20):
     // «Остаться» keeps the unsaved draft in the field and writes nothing;
     // «Выйти без сохранения» REVERTS the user metadata — a draft comment B over
-    // a stored A must reopen as A — while the coordinate/viewport save-on-close
-    // contract stays untouched (the moved block keeps its new position);
+    // a stored A must reopen as A — AND (Cycle H D3) reverts the manual block
+    // move to the LAST CONFIRMED coordinates (the old contract persisted the
+    // moved position; the viewport still auto-saves on close per D6);
     // «Сохранить и выйти» persists the draft. The stored DEFINITION is
     // untouched by every guard outcome.
     const bb9Store = async () => page.evaluate(async () => {
@@ -3963,8 +3997,9 @@ async function main() {
       value: (document.getElementById('ins-ed-comment-query1') || {}).value || null,
     }));
     const bb9keepStore = await bb9Store();
-    // «Выйти без сохранения»: the comment draft is reverted to A, the moved
-    // position survives (coordinate contract), the definition is untouched.
+    // «Выйти без сохранения»: the comment draft is reverted to A AND the moved
+    // position is reverted to the last confirmed coordinates (Cycle H D3),
+    // the definition is untouched.
     await page.locator('.ins-ed-cancel').click();
     await sleep(300);
     await page.locator('#ins-editor-discard-modal [data-act="discard"]').click();
@@ -4013,11 +4048,12 @@ async function main() {
     const bb9ok = bb9keep.open && bb9keep.value === 'черновик B — не сохраняем' &&
       bb9keepStore.comment === bb9A.comment && bb9keepStore.x === bb9A.x &&
       bb9disc.closed && bb9discStore.comment === bb9A.comment &&
-      bb9discStore.x !== bb9A.x && bb9disc.blocks === 5 && bb9disc.revision === bb9A.revision &&
+      bb9discStore.x === bb9A.x && bb9discStore.y === bb9A.y &&
+      bb9disc.blocks === 5 && bb9disc.revision === bb9A.revision &&
       bb9reopen.value === bb9A.comment && bb9reopen.iconTip === bb9A.comment &&
       bb9saveClosed && bb9save.value === 'черновик B2 — сохраняем' &&
       bb9saveStore.comment === 'черновик B2 — сохраняем';
-    suite.log('BB.9 FIX-23 the dirty guard over the comment: «Остаться» keeps the draft, «Выйти без сохранения» reverts it to the stored comment (coordinates still persist), «Сохранить и выйти» persists it',
+    suite.log('BB.9 FIX-23 the dirty guard over the comment: «Остаться» keeps the draft, «Выйти без сохранения» reverts it to the stored comment AND the manual move reverts to the confirmed coordinates (Cycle H D3), «Сохранить и выйти» persists it',
       bb9ok, JSON.stringify({ bb9A, bb9keep, bb9keepStore, bb9disc, bb9discStore, bb9reopen, bb9save, bb9saveStore }));
 
     // ── BB. FIX-24: connection color customization ───────────────────────────
@@ -5171,28 +5207,61 @@ async function main() {
     suite.log('HH.4 I-5B the arrangement persists through save + reopen with the semantic revision untouched (layout-only contract)',
       hh4ok, JSON.stringify({ revBefore: hhRevBefore4, revAfter: hhStored4.revision, hhStoredKeys, hhSame4 }));
 
-    // HH.5 AUTO-LAYOUT-DISCARD-01 Test A (Owner 2026-12-17) — supersedes the
-    // VACUOUS original (its graph was already layered, so the click could not
-    // move any block and «reverted» proved nothing). Now: the initial
-    // coordinates are genuinely UNORDERED (scrambled through the acceptance
-    // seam, which does not mark dirty), the auto-layout click ACTUALLY moves
-    // every block (a non-zero per-block delta is asserted), and «Выйти без
-    // сохранения» reverts the whole arrangement — verified through the SERVER
-    // state (GET), never only the reopened DOM. The click itself marks the
-    // state dirty (autoLayout → markDirty), so the close hits the discard
-    // dialog without a comment fill. The editor is left OPEN on the reverted
-    // (scrambled) arrangement for HH.6, exactly as the original leg did.
+    // HH.5 AUTO-LAYOUT-DISCARD-01 Test A (Owner 2026-12-17; reworked for
+    // Cycle H Owner decisions 3/6, 2026-12-20) — supersedes the VACUOUS
+    // original (its graph was already layered, so the click could not move
+    // any block and «reverted» proved nothing). The pre-click arrangement is
+    // genuinely UNORDERED (scrambled through the acceptance seam, which does
+    // not mark dirty) AND SAVED, so it IS the last CONFIRMED state — under
+    // the unified contract the discard revert target is the CONFIRMED
+    // coordinates, never an unconfirmed draft. The auto-layout click ACTUALLY
+    // moves every block (a non-zero per-block delta is asserted) and marks
+    // the state dirty (autoLayout → markDirty, preserved), so the close hits
+    // the discard dialog. «Выйти без сохранения» reverts the arrangement to
+    // the confirmed scramble — verified through the SERVER state (GET), never
+    // only the reopened DOM — while the camera AUTO-SAVES (decision 6: the
+    // server viewport must equal the POST-click camera, read from the live
+    // world transform which maps 1:1 onto the stored viewport
+    // translate(pan.x,pan.y) scale(zoom), not the pre-click one — which the
+    // acceptance seam sets to a known view distinct from the grid fit-view
+    // camera, so the clause is never vacuous). The editor is left OPEN on the
+    // reverted (scrambled) arrangement for HH.6, exactly as the original leg.
     const hhScram5 = { hin: { x: 620, y: 300 }, hcond: { x: 140, y: 120 }, hset: { x: 460, y: 480 }, hout: { x: 860, y: 160 } };
     for (const id5 of Object.keys(hhScram5)) {
       await page.evaluate((a) => window.__insEditorSetPos(a.id, a.x, a.y), { id: id5, x: hhScram5[id5].x, y: hhScram5[id5].y });
     }
     await sleep(300);
+    // Make the scramble the CONFIRMED state: a layout-only save (the semantic
+    // revision stays untouched, the HH.4 contract).
+    const hhSavedScram5 = await saveSemanticAndWait();
+    // Bounded SERVER-side confirmation: the scramble-only save runs from a
+    // CLEAN state (the seam does not mark dirty), so the helper's dirty-clear
+    // wait returns before the PUT round-trip may have completed — poll the
+    // independent GET until the server actually holds the scramble.
+    await waitFor(async () => {
+      const full = await getInstruction(hhSeed.id);
+      const b = (full.layout || {}).blocks || {};
+      return hhIds.every((id) => b[id] &&
+        Math.abs(b[id].x - hhScram5[id].x) < 0.01 && Math.abs(b[id].y - hhScram5[id].y) < 0.01) ? true : null;
+    }, 8000);
     const hhPos5a = await hhReadPos();
-    const hhVp5 = ((await getInstruction(hhSeed.id)).layout || {}).viewport || null;
+    // A deterministic PRE-CLICK camera distinct from the grid fit-view camera
+    // (the seam does not mark dirty): decision 6 requires the close-path write
+    // to persist the POST-click camera, so the leg must show the persisted
+    // viewport is the post-click one and NOT this pre-click one.
+    const hhCamTest5 = { zoom: 1, x: 40, y: 55 };
+    await page.evaluate((v) => window.__insEditorSetView(v.zoom, v.x, v.y), hhCamTest5);
+    await sleep(150);
+    const hhReadCam5 = () => page.evaluate(() => {
+      const m = new DOMMatrixReadOnly(getComputedStyle(document.querySelector('.ins-ed-world')).transform);
+      return { zoom: m.a, x: m.e, y: m.f };
+    });
+    const hhCam0 = await hhReadCam5();
     await hhClickLayout();
     await sleep(400);
     const hhPos5b = await hhReadPos();
     const hhDirty5 = await page.evaluate(() => document.querySelector('.ins-ed-state').classList.contains('is-dirty'));
+    const hhCam1 = await hhReadCam5();
     await closeEditorQuiet();
     // The discard layout PUT is sent before closeEditor() hides the host, so a
     // hidden host proves the write the next GET must observe has completed.
@@ -5200,6 +5269,7 @@ async function main() {
     const hhSrv5 = await getInstruction(hhSeed.id);
     const hhSrvPos5 = {};
     hhIds.forEach((id) => { const b = (hhSrv5.layout.blocks || {})[id] || {}; hhSrvPos5[id] = { x: b.x, y: b.y }; });
+    const hhSrvVp5 = (hhSrv5.layout || {}).viewport || null;
     await openRowEditor('hh_autolayout');
     await sleep(400);
     const hhPos5c = await hhReadPos();
@@ -5207,15 +5277,26 @@ async function main() {
     const hhScrambled5 = hh5eq(hhPos5a, hhScram5);
     const hhMoved5 = hhIds.every((id) => hhPos5b[id] &&
       (Math.abs(hhPos5b[id].x - hhPos5a[id].x) >= 0.01 || Math.abs(hhPos5b[id].y - hhPos5a[id].y) >= 0.01));
+    // Decision 3: the discard reverts to the CONFIRMED (saved scramble)
+    // arrangement; the unconfirmed click grid is never written.
     const hhSrvReverted5 = hh5eq(hhSrvPos5, hhScram5);
     const hhSrvNotLayout5 = !hh5eq(hhSrvPos5, hhPos5b);
-    const hhVpReverted5 = hhVp5 !== null &&
-      JSON.stringify((hhSrv5.layout || {}).viewport || null) === JSON.stringify(hhVp5);
+    // Decision 6: the camera AUTO-SAVES — the server viewport is the POST-click
+    // camera (stored rounded to 2 decimals), not the pre-click test camera.
+    // The self-guard fails the leg loudly if the fit-view camera ever coincided
+    // with the test camera (the discrimination would be vacuous).
+    const hh5camEq = (vp, cam) => !!vp &&
+      Math.abs(vp.zoom - cam.zoom) < 0.011 && Math.abs(vp.x - cam.x) < 0.011 && Math.abs(vp.y - cam.y) < 0.011;
+    const hhVpCamPersisted5 = hh5camEq(hhSrvVp5, hhCam1);
+    // The self-guard compares the POST-click fit camera with the test camera
+    // (the PRE-click camera IS the test camera by construction — comparing it
+    // too would make the guard vacuously false, the RED2 defect).
+    const hhCamDiffTest5 = !hh5camEq(hhCam1, hhCamTest5);
     const hhReopen5 = hh5eq(hhPos5c, hhScram5);
-    const hh5ok = hhScrambled5 && hhMoved5 && hhDirty5 === true && hhSrvReverted5 &&
-      hhSrvNotLayout5 && hhVpReverted5 && hhReopen5;
-    suite.log('HH.5 AUTO-LAYOUT-DISCARD-01(A) an unsaved auto-layout over a genuinely UNORDERED arrangement is reverted by «Выйти без сохранения»: the click moves every block (non-zero delta), the SERVER keeps the pre-click coordinates and viewport (independent GET) and the reopened editor shows the pre-click state',
-      hh5ok, JSON.stringify({ hhScrambled5, hhMoved5, hhDirty5, hhPos5a, hhPos5b, hhSrvPos5, hhSrvReverted5, hhSrvNotLayout5, hhVp5, hhVpReverted5, hhPos5c, hhReopen5 }));
+    const hh5ok = hhSavedScram5 && hhScrambled5 && hhMoved5 && hhDirty5 === true && hhSrvReverted5 &&
+      hhSrvNotLayout5 && hhVpCamPersisted5 && hhCamDiffTest5 && hhReopen5;
+    suite.log('HH.5 AUTO-LAYOUT-DISCARD-01(A) an unsaved auto-layout over a genuinely UNORDERED CONFIRMED arrangement is reverted by «Выйти без сохранения»: the click moves every block (non-zero delta), the SERVER keeps the last CONFIRMED (saved scramble) coordinates — the click grid is never written (Cycle H D3) — the camera AUTO-SAVES as the post-click viewport, not the pre-click one (D6), and the reopened editor shows the confirmed state',
+      hh5ok, JSON.stringify({ hhSavedScram5, hhScrambled5, hhMoved5, hhDirty5, hhPos5a, hhPos5b, hhSrvPos5, hhSrvReverted5, hhSrvNotLayout5, hhCamTest5, hhCam0, hhCam1, hhSrvVp5, hhVpCamPersisted5, hhCamDiffTest5, hhPos5c, hhReopen5 }));
 
     // HH.6 A disconnected component gets a bounded, non-overlapping place:
     // a new isolated block joins the layered graph without covering it.
@@ -6351,22 +6432,25 @@ async function main() {
       x: (kkAfterDiscard.layout.blocks.input || {}).x,
       y: (kkAfterDiscard.layout.blocks.input || {}).y,
     };
-    // The coordinate/viewport save-on-close contract is UNCHANGED by Cycle A: a
-    // discard still persists the LIVE geometry (402/96), never a snapshot. Only
-    // the two metadata channels follow the last accepted payload.
-    const kkGeomLivePersisted = kkGeomAfterDiscard.x === 402 && kkGeomAfterDiscard.y === 96;
+    // Cycle H (Owner decision 3/8, 2026-12-20) SUPERSEDES the old coordinate
+    // carve-out: a discard now persists the LAST CONFIRMED geometry — the saved
+    // (137/211) — and NEVER writes the live draft (402/96). The viewport still
+    // auto-saves on close (decision 6). Only the two metadata channels follow
+    // the last accepted payload, as before.
+    const kkGeomConfirmedReverted = kkGeomAfterDiscard.x === 137 && kkGeomAfterDiscard.y === 211;
+    const kkGeomLivePersisted = !(kkGeomAfterDiscard.x === 402 && kkGeomAfterDiscard.y === 96);
     const kkGeomSavedCommitted = kkGeomSaved.x === 137 && kkGeomSaved.y === 211;
     const kkViewportPersisted = kkGeomSaved.vp !== null &&
       JSON.stringify(kkAfterDiscard.layout.viewport || null) === JSON.stringify(kkGeomSaved.vp);
     const kk1ok = kkSelB1 && kkSelC1 && kkBConfirmed && kkServerComment === kkB1 &&
       kkAfterDiscard.revision === kkRevAfterB &&
       kkStateBeforeDiscard.dirty.indexOf('is-dirty') >= 0 &&
-      kkGeomSavedCommitted && kkGeomLivePersisted && kkViewportPersisted;
-    suite.log('KK.1 MMRR-003 a saved comment survives a later discarded draft in the SAME session (A→save B→confirm B→draft C→discard ⇒ the server holds B, not A; the coordinate/viewport save-on-close contract still persists the LIVE geometry; a metadata-only change never bumps the revision)',
+      kkGeomSavedCommitted && kkGeomConfirmedReverted && kkGeomLivePersisted && kkViewportPersisted;
+    suite.log('KK.1 MMRR-003 a saved comment survives a later discarded draft in the SAME session (A→save B→confirm B→draft C→discard ⇒ the server holds B, not A; the geometry reverts to the LAST CONFIRMED coordinates (137/211) and the live draft (402/96) is NEVER written — Cycle H D3/D8; the viewport still auto-saves — D6; a metadata-only change never bumps the revision)',
       kk1ok,
       JSON.stringify({ kkA0, kkSelB1, kkSelC1, kkBConfirmed, kkServerComment, revBefore: kkRevAfterB,
         revAfter: kkAfterDiscard.revision, kkGeomSaved, kkGeomAfterDiscard,
-        kkGeomSavedCommitted, kkGeomLivePersisted, kkViewportPersisted }));
+        kkGeomSavedCommitted, kkGeomConfirmedReverted, kkGeomLivePersisted, kkViewportPersisted }));
 
     // ── KK.2 MMRR-003 the same contract for a connection color.
     await kkOpen();
@@ -6615,17 +6699,23 @@ async function main() {
     await page.evaluate(() => window.navigate('instructions'));
     await waitFor(async () => (await page.locator('#instructions-body tr').count()) > 0);
 
-    // ── LL. AUTO-LAYOUT-DISCARD-01 (Owner 2026-12-17, tests B–J): the discard
-    //       contract for an UNSAVED auto-layout. «Выйти без сохранения» reverts
-    //       the arrangement to the state captured BEFORE the first click (3.2/
-    //       3.3); repeated clicks never overwrite the snapshot (3.4); manual
-    //       moves before the click survive (3.1), moves after it are part of the
-    //       discarded draft (3.5); a CONFIRMED Layout save re-baselines to the
-    //       coordinates it actually sent (3.6) and a rejected/indeterminate
-    //       outcome is never treated as confirmation (3.7). Test A is the
-    //       rewritten HH.5. Every geometry assertion reads SERVER STATE through
-    //       an independent GET — never DOM appearance alone (§5). BB.9 and KK.1
-    //       (the no-auto-layout save-on-close contract) are untouched.
+    // ── LL. AUTO-LAYOUT-DISCARD-01 (Owner 2026-12-17, tests B–J; revert-target
+    //       clauses reworked for Cycle H Owner decisions 3/4/6, 2026-12-20):
+    //       the discard contract for an UNSAVED auto-layout. Under the unified
+    //       contract «Выйти без сохранения» reverts the arrangement to the last
+    //       CONFIRMED coordinates (confirmedLayout, open-position fallback) —
+    //       the old pre-first-click BASELINE target (3.2/3.3), the survival of
+    //       pre-click manual moves (3.1) and the live-draft persistence of
+    //       3.5 are SUPERSEDED: manual moves before AND after the click are
+    //       reverted like every other draft change (decision 4), and the camera
+    //       AUTO-SAVES on close (decision 6). Repeated clicks never change the
+    //       revert target (3.4's preservation, re-expressed); a CONFIRMED
+    //       Layout save promotes what it sent (3.6) and a rejected/indeterminate
+    //       outcome is never treated as confirmation (3.7 — RECON-02, MM.5's
+    //       refusal preserved). Test A is the rewritten HH.5. Every geometry
+    //       assertion reads SERVER STATE through an independent GET — never DOM
+    //       appearance alone (§5). BB.9 and KK.1 carry the comment-contract
+    //       assertions with the Cycle H coordinate clauses.
     const llSeedRes = await api('POST', '/api/v1/instructions', {
       name: 'al_discard_seed',
       title: 'LL auto-layout discard',
@@ -6801,10 +6891,13 @@ async function main() {
     suite.log('LL.1 AUTO-LAYOUT-DISCARD-01(B) auto-layout + «Сохранить» + reopen: the new arrangement is saved on the server (GET) and shown by the reopened editor, the layout-only save never bumps the revision',
       ll1ok, JSON.stringify({ llB1restored, llMoved1, llSaved1, llServer1, llRev1, llRevBefore1, llRevAfter: llGeom1.revision, llPos1, llReopenPos1, llReopen1 }));
 
-    // ── LL.2 Test C: REPEATED auto-layout → discard: the snapshot captured
-    //       before the FIRST click is what the server gets back (3.4). A second
-    //       click that overwrote the baseline would leave the server holding the
-    //       arranged grid instead of S1.
+    // ── LL.2 Test C: REPEATED auto-layout → discard: the revert target is the
+    //       LAST CONFIRMED state (Cycle H D3) — the llB arrangement seeded
+    //       through REST at the leg start. The pre-first-click scramble S1 is an
+    //       UNCONFIRMED draft and must never be written; the arranged grid never
+    //       either. If either click moved the revert target, the server would
+    //       hold S1 (the old G-era baseline) or the grid.
+    await llPutLayout(llB, { zoom: 1, x: 0, y: 0 });
     await llOpen();
     await llScramble(llS1);
     const llPos2a = await llReadPos();
@@ -6819,47 +6912,58 @@ async function main() {
     const llSame2 = llEq(llPos2c, llPos2b);
     await llDiscard();
     const llGeom2 = await llGeom();
-    const llSrv2 = llEq(llGeom2.blocks, llS1);
+    const llSrv2 = llEq(llGeom2.blocks, llB);
+    const llNotS12 = !llEq(llGeom2.blocks, llS1);
     const llNotGrid2 = !llEq(llGeom2.blocks, llPos2b);
     await llOpen();
     const llReopenPos2 = await llReadPos();
-    const llReopen2 = llEq(llReopenPos2, llS1);
+    const llReopen2 = llEq(llReopenPos2, llB);
     await llCloseClean();
-    const ll2ok = llScram2 && llMoved2 && llSame2 && llSrv2 && llNotGrid2 && llReopen2;
-    suite.log('LL.2 AUTO-LAYOUT-DISCARD-01(C) a repeated auto-layout does not overwrite the original snapshot: after two clicks «Выйти без сохранения» restores the pre-first-click scramble (GET), never the arranged grid',
-      ll2ok, JSON.stringify({ llScram2, llMoved2, llSame2, llSrv2, llNotGrid2, llPos2a, llPos2b, llPos2c, llGeom2, llReopen2 }));
+    const ll2ok = llScram2 && llMoved2 && llSame2 && llSrv2 && llNotS12 && llNotGrid2 && llReopen2;
+    suite.log('LL.2 AUTO-LAYOUT-DISCARD-01(C) a repeated auto-layout never changes the revert target: after two clicks «Выйти без сохранения» restores the last CONFIRMED arrangement (GET + reopen), never the unconfirmed pre-first-click scramble S1 and never the arranged grid (Cycle H D3)',
+      ll2ok, JSON.stringify({ llScram2, llMoved2, llSame2, llSrv2, llNotS12, llNotGrid2, llPos2a, llPos2b, llPos2c, llGeom2, llReopen2 }));
 
     // ── LL.3 Test D: a manual move (REAL pointer drag) BEFORE the auto-layout
-    //       is part of the captured baseline: it survives the discard of the
-    //       auto-layout (3.1/3.5), while the other blocks revert to S1.
+    //       is REVERTED by the auto-layout's discard like every other unconfirmed
+    //       draft change (Cycle H decision 4 — the old contract where the move
+    //       SURVIVED as part of the captured baseline is SUPERSEDED). The server
+    //       holds the last confirmed state for ALL blocks (captured at leg start
+    //       through the independent GET); neither the dragged position nor the
+    //       arranged grid is written.
     await llOpen();
     await page.evaluate(() => window.__insEditorSetView(1, 0, 0));
     await sleep(250);
+    const llBase3 = await llGeom();
     const llDragged3 = await llDragBlock('aset', 60, 40);
     const llPos3 = await llReadPos();
     // Direct per-block comparison: llNe over PARTIAL maps would be vacuous (a
     // missing id counts as "different" for every leg).
-    const llDragMoved3 = !!llPos3.aset &&
-      (Math.abs(llPos3.aset.x - llS1.aset.x) >= 0.01 || Math.abs(llPos3.aset.y - llS1.aset.y) >= 0.01);
+    const llDragMoved3 = !!llPos3.aset && !!llBase3.blocks.aset &&
+      (Math.abs(llPos3.aset.x - llBase3.blocks.aset.x) >= 0.01 ||
+       Math.abs(llPos3.aset.y - llBase3.blocks.aset.y) >= 0.01);
     await llLayout();
     await sleep(400);
     const llPos3b = await llReadPos();
     const llMoved3 = llNe(llPos3b, llPos3);
     await llDiscard();
     const llGeom3 = await llGeom();
-    const llDragSurvived3 = llEq(llGeom3.blocks, llPos3);
+    const llDragReverted3 = llEq(llGeom3.blocks, llBase3.blocks);
     const llNotGrid3 = !llEq(llGeom3.blocks, llPos3b);
     await llOpen();
     const llReopenPos3 = await llReadPos();
-    const llReopen3 = llEq(llReopenPos3, llPos3);
+    const llReopen3 = llEq(llReopenPos3, llBase3.blocks);
     await llCloseClean();
-    const ll3ok = llDragged3 && llDragMoved3 && llMoved3 && llDragSurvived3 && llNotGrid3 && llReopen3;
-    suite.log('LL.3 AUTO-LAYOUT-DISCARD-01(D) a manual move BEFORE the auto-layout survives its discard: the server (GET) holds the dragged position for the moved block and the pre-click scramble for the rest, never the arranged grid',
-      ll3ok, JSON.stringify({ llDragged3, llDragMoved3, llMoved3, llDragSurvived3, llNotGrid3, llPos3, llPos3b, llGeom3, llReopen3 }));
+    const ll3ok = llDragged3 && llDragMoved3 && llMoved3 && llDragReverted3 && llNotGrid3 && llReopen3;
+    suite.log('LL.3 AUTO-LAYOUT-DISCARD-01(D) a manual move BEFORE the auto-layout is reverted by its discard (Cycle H D4): the server (GET) holds the last confirmed state for EVERY block — the dragged position is gone and the arranged grid is never written — and the reopened editor shows the confirmed state',
+      ll3ok, JSON.stringify({ llDragged3, llDragMoved3, llMoved3, llDragReverted3, llNotGrid3, llBase3, llPos3, llPos3b, llGeom3, llReopen3 }));
 
     // ── LL.4 Test E: a manual move (REAL pointer drag) AFTER the auto-layout
     //       is part of the DISCARDED draft: the discard reverts it together
-    //       with the arrangement back to the pre-click state (3.5).
+    //       with the arrangement back to the last CONFIRMED state — in this
+    //       leg the leg-start server state IS the confirmed state, so the
+    //       original assertions stand unchanged (Cycle H D4 explicitly reverts
+    //       post-click moves too; the llBase4 leg-start capture is exactly the
+    //       revert target under both contracts).
     await llOpen();
     await page.evaluate(() => window.__insEditorSetView(1, 0, 0));
     await sleep(250);
@@ -6907,15 +7011,18 @@ async function main() {
     suite.log('LL.5 AUTO-LAYOUT-DISCARD-01(F) saved arrangement B → new arrangement C → discard: the server (GET) and the reopened editor hold B again, never C',
       ll5ok, JSON.stringify({ llB5, llC5, llBRestored5, llNotC5, llPos5a, llPos5b, llGeom5, llReopen5 }));
 
-    // ── LL.6 Test G: the viewport and the zoom follow the same contract, and
-    //       the whole scenario lives in ONE session: the distinctive stored
-    //       viewport survives the discard of the auto-layout (whose fitView
-    //       follow-up really changes it), a zoom change made AFTER the click
-    //       (the reset-zoom icon) is part of the DISCARDED draft (3.5), and
-    //       the reopened editor shows the restored viewport again. (A zoom
-    //       change in a session with NO pending auto-layout is an ordinary
-    //       draft view change and persists on close per 3.1 — testing it here
-    //       after the discard had re-baselined would assert the wrong contract.)
+    // ── LL.6 Test G: the viewport and the zoom under the Cycle H camera
+    //       contract (decisions 6/7), the whole scenario in ONE session: the
+    //       distinctive stored viewport is really changed by the auto-layout
+    //       fitView follow-up; the post-click zoom reset (the reset-zoom icon)
+    //       is a CAMERA-ONLY change — it no longer marks the state dirty
+    //       (decision 7) and the camera AUTO-SAVES on close (decision 6): the
+    //       server viewport is the post-reset camera (read from the live world
+    //       transform, which maps 1:1 onto the stored viewport), NOT the stored
+    //       0.8 one. The geometry reverts to the confirmed llB (decision 3 —
+    //       the unconfirmed S1 scramble is never written). The reopened editor
+    //       shows the persisted camera. (The old contract — the viewport
+    //       reverted to the stored one — is SUPERSEDED.)
     await llPutLayout(llB, llVp08);
     await llOpen();
     const llZoom6a = await page.evaluate(() => (document.querySelector('.ins-ed-zoom-val') || {}).textContent || '');
@@ -6929,20 +7036,32 @@ async function main() {
     await sleep(250);
     const llZoom6r = await page.evaluate(() => (document.querySelector('.ins-ed-zoom-val') || {}).textContent || '');
     const llResetDraft6 = llZoom6r === '100%';
+    // The camera at close time (decision 6: this is what persists).
+    const llCam6 = await page.evaluate(() => {
+      const m = new DOMMatrixReadOnly(getComputedStyle(document.querySelector('.ins-ed-world')).transform);
+      return { zoom: m.a, x: m.e, y: m.f };
+    });
     await llDiscard();
     const llGeom6 = await llGeom();
-    const llVpRestored6 = JSON.stringify(llGeom6.viewport || null) === JSON.stringify(llVp08);
+    const ll6camEq = !!llGeom6.viewport &&
+      Math.abs(llGeom6.viewport.zoom - llCam6.zoom) < 0.011 &&
+      Math.abs(llGeom6.viewport.x - llCam6.x) < 0.011 &&
+      Math.abs(llGeom6.viewport.y - llCam6.y) < 0.011;
+    const llBlocksReverted6 = llEq(llGeom6.blocks, llB);
     await llOpen();
     const llZoom6c = await page.evaluate(() => (document.querySelector('.ins-ed-zoom-val') || {}).textContent || '');
-    const llVpShown6 = llZoom6c === '80%';
+    const llVpShown6 = llZoom6c === Math.round(llCam6.zoom * 100) + '%';
     await llCloseClean();
-    const ll6ok = llViewMoved6 && llResetDraft6 && llVpRestored6 && llVpShown6;
-    suite.log('LL.6 AUTO-LAYOUT-DISCARD-01(G) the viewport and the zoom in one session: the fitView follow-up really changed the distinctive stored viewport, a post-click zoom reset is discarded with the draft, and the discard (GET) plus the reopened editor restore the stored viewport',
-      ll6ok, JSON.stringify({ llZoom6a, llZoom6b, llViewMoved6, llZoom6r, llResetDraft6, llVpRestored6, llGeom6, llZoom6c, llVpShown6 }));
+    const ll6ok = llViewMoved6 && llResetDraft6 && ll6camEq && llBlocksReverted6 && llVpShown6;
+    suite.log('LL.6 AUTO-LAYOUT-DISCARD-01(G) the viewport and the zoom in one session under the Cycle H camera contract: the fitView follow-up really changed the distinctive stored viewport, the post-click zoom reset is camera-only (no dirty), the discard (GET) persists the post-reset camera and reverts the geometry to the confirmed llB — never the stored 0.8 viewport, never the unconfirmed scramble — and the reopened editor shows the persisted camera',
+      ll6ok, JSON.stringify({ llZoom6a, llZoom6b, llViewMoved6, llZoom6r, llResetDraft6, llCam6, ll6camEq, llBlocksReverted6, llGeom6, llZoom6c, llVpShown6 }));
 
     // ── LL.7 Test H: cancelling the exit dialog («Остаться») keeps the draft:
-    //       the editor stays open, the arrangement is still the unsaved one and
-    //       the baseline is still pending — a later discard still reverts it.
+    //       the editor stays open and the arrangement is still the unsaved one
+    //       — a later discard still reverts it, now to the LAST CONFIRMED state
+    //       (the REST-seeded llB): the unconfirmed scramble S1 is never written
+    //       (Cycle H D3 supersedes the old pending-baseline S1 target).
+    await llPutLayout(llB, { zoom: 1, x: 0, y: 0 });
     await llOpen();
     await llScramble(llS1);
     await llLayout();
@@ -6960,13 +7079,13 @@ async function main() {
     const llKept7 = llSt7.open && llSt7.dirty.indexOf('is-dirty') >= 0 && llEq(llPos7b, llPos7);
     await llDiscard();
     const llGeom7 = await llGeom();
-    const llSrv7 = llEq(llGeom7.blocks, llS1);
+    const llSrv7 = llEq(llGeom7.blocks, llB);
     await llOpen();
     const llReopenPos7 = await llReadPos();
-    const llReopen7 = llEq(llReopenPos7, llS1);
+    const llReopen7 = llEq(llReopenPos7, llB);
     await llCloseClean();
     const ll7ok = llKept7 && llSrv7 && llReopen7;
-    suite.log('LL.7 AUTO-LAYOUT-DISCARD-01(H) cancelling the exit dialog («Остаться») keeps the unsaved arrangement in the editor and leaves the revert pending: the later discard still restores the pre-click scramble (GET + reopen)',
+    suite.log('LL.7 AUTO-LAYOUT-DISCARD-01(H) cancelling the exit dialog («Остаться») keeps the unsaved arrangement in the editor: the later discard still reverts the server to the last CONFIRMED state (GET + reopen) — never the unconfirmed scramble (Cycle H D3)',
       ll7ok, JSON.stringify({ llSt7, llKept7, llPos7, llSrv7, llGeom7, llReopen7 }));
 
     // ── LL.8 Test I: a CONFIRMED Layout PUT followed by a REJECTED Definition
@@ -7013,9 +7132,12 @@ async function main() {
 
     // ── LL.9 Test J: changes made WHILE a save is in flight. The Layout PUT is
     //       held open, a manual move + comment are made during the save: the
-    //       sent coordinates are what the server confirms (3.6), the in-flight
-    //       edit keeps the state dirty, and the later discard persists the live
-    //       draft (the baseline was re-baselined to null by the commit).
+    //       sent coordinates are what the server confirms AND promotes to the
+    //       CONFIRMED state (3.6), the in-flight edit keeps the state dirty,
+    //       and the later discard reverts to the committed CONFIRMED geometry —
+    //       the in-flight draft is NOT persisted (Cycle H D3 supersedes the old
+    //       live-draft contract; the commit had re-baselined the old mechanism
+    //       to null, but the revert target is now confirmedLayout either way).
     try {
       await kkFreshPage();
       await llPutLayout(llB, { zoom: 1, x: 0, y: 0 });
@@ -7053,19 +7175,22 @@ async function main() {
       const llLateMoved9 = llNe(llPos9b, llPos9);
       await llDiscard();
       const llGeom9b = await llGeom();
-      const llLiveDraftPersisted9 = llEq(llGeom9b.blocks, llPos9b);
+      // Cycle H D3: the discard reverts to the committed CONFIRMED geometry
+      // (llPos9 — what the in-flight save actually sent); the late in-flight
+      // draft move (llPos9b) is NEVER written.
+      const llDraftReverted9 = llEq(llGeom9b.blocks, llPos9);
       // Raw GET, not the x/y-only llGeom projection: the comment draft was
       // typed AFTER the payload was serialized, so it must never reach the
       // server — on the committed save or on the discard.
       const llRaw9 = await llStored();
       const llCommentGone9 = !(((llRaw9.layout || {}).blocks || {}).ain || {}).comment;
       const ll9ok = llMoved9 && llSentCommitted9 && llLateDirty9 && llLateMoved9 &&
-        llLiveDraftPersisted9 && llCommentGone9;
-      suite.log('LL.9 AUTO-LAYOUT-DISCARD-01(J) changes during an in-flight Save: the sent coordinates are confirmed (GET), the in-flight move + comment keep the state dirty, and the later discard persists the live draft geometry while the comment draft is reverted',
-        ll9ok, JSON.stringify({ llMoved9, llSentCommitted9, llLateDirty9, llLateMoved9, llLiveDraftPersisted9, llCommentGone9, llPos9, llPos9b, llGeom9, llGeom9b, dirty: llSt9.dirty }));
+        llDraftReverted9 && llCommentGone9;
+      suite.log('LL.9 AUTO-LAYOUT-DISCARD-01(J) changes during an in-flight Save: the sent coordinates are confirmed (GET), the in-flight move + comment keep the state dirty, and the later discard reverts to the committed confirmed geometry — the in-flight draft is never written (Cycle H D3) — while the comment draft is reverted',
+        ll9ok, JSON.stringify({ llMoved9, llSentCommitted9, llLateDirty9, llLateMoved9, llDraftReverted9, llCommentGone9, llPos9, llPos9b, llGeom9, llGeom9b, dirty: llSt9.dirty }));
     } catch (llErr9) {
       await kkUnrouteAll();
-      suite.log('LL.9 AUTO-LAYOUT-DISCARD-01(J) changes during an in-flight Save: the sent coordinates are confirmed and the in-flight draft persists on the later discard',
+      suite.log('LL.9 AUTO-LAYOUT-DISCARD-01(J) changes during an in-flight Save: the sent coordinates are confirmed and the in-flight draft reverts to them on the later discard (Cycle H D3)',
         false, 'LEG THREW: ' + String(llErr9 && llErr9.message).slice(0, 200));
     } finally {
       await kkUnrouteAll();
@@ -7099,9 +7224,12 @@ async function main() {
     //       was at the click. A layout PUT sends the LIVE geometry at CLICK time;
     //       an auto-layout clicked WHILE the layout PUT is in flight changes the
     //       live state but NOT the already-serialized payload. «Выйти без
-    //       сохранения» (llDiscard) restores the pending baseline and writes it;
-    //       with NO pending baseline it writes the LIVE state (the 3.1 manual-move
-    //       contract). The auto-layout grid below is {84,396,720,1044} on x.
+    //       сохранения» (llDiscard) writes the LAST CONFIRMED state (Cycle H
+    //       D3, 2026-12-20: confirmedLayout — a committed save promotes what it
+    //       actually sent; the old pending-baseline and live-draft revert targets
+    //       are SUPERSEDED, while the RECON-01/02 commit-side protections and the
+    //       MM.5 refusal are PRESERVED). The auto-layout grid below is
+    //       {84,396,720,1044} on x.
 
     // MM.1 Test K (RECON-01 case A — NO baseline pending at the send): the scramble
     //       S1 is first SAVED (server=S1, no auto-layout yet ⇒ baseline null). The
@@ -7292,8 +7420,11 @@ async function main() {
     // MM.4 Test N (RECON-02 definitely-not-written): an indeterminate Layout PUT
     //       whose write did NOT land (garbled response, route NOT forwarded). The
     //       verification GET succeeds and shows the OLD llB, proving the write
-    //       definitely did not occur, so the pending baseline (S1) stays the
-    //       correct discard target: the discard reverts to S1, never to the draft.
+    //       definitely did not occur — and llB is also the LAST CONFIRMED state,
+    //       so the discard reverts to it (Cycle H D3 SUPERSEDES the old
+    //       pending-baseline S1 revert target): never the unconfirmed scramble,
+    //       never the arranged grid. The RECON-02 not-written guarantee is
+    //       preserved; MM.5's unverifiable-refusal leg is unchanged.
     try {
       await kkFreshPage();
       await llPutLayout(llB, { zoom: 1, x: 0, y: 0 });
@@ -7332,15 +7463,15 @@ async function main() {
       const llSrv4m = await llGeom();
       const llNotLanded4m = !llEq(llSrv4m.blocks, llPos4m);
       const llStillB4m = llEq(llSrv4m.blocks, llB);
-      // The pending baseline (S1) is the correct discard target.
+      // The revert target is the last CONFIRMED state (llB) — Cycle H D3.
       await llDiscard();
       const llGeom4m = await llGeom();
-      const llReverted4m = llEq(llGeom4m.blocks, llS1);
+      const llRevertedToConfirmed4m = llEq(llGeom4m.blocks, llB);
       const llNotDraft4m = !llEq(llGeom4m.blocks, llPos4m);
       await llCloseClean();
-      const ll4m_ok = llMoved4m && llNotLanded4m && llStillB4m && llSt4m.open && llReverted4m && llNotDraft4m;
-      suite.log('MM.4 CYCLE-A-RECON-02(not-written) an indeterminate Layout PUT whose write definitely did NOT occur (the verification GET shows the old llB): the pending baseline stays the correct discard target and the discard (GET) reverts to the pre-draft S1, never the draft',
-        ll4m_ok, JSON.stringify({ llMoved4m, llNotLanded4m, llStillB4m, open: llSt4m.open, llReverted4m, llNotDraft4m, llPos4m, llSrv4m, llGeom4m }));
+      const ll4m_ok = llMoved4m && llNotLanded4m && llStillB4m && llSt4m.open && llRevertedToConfirmed4m && llNotDraft4m;
+      suite.log('MM.4 CYCLE-A-RECON-02(not-written) an indeterminate Layout PUT whose write definitely did NOT occur (the verification GET shows the old llB): the discard (GET) reverts to the last CONFIRMED state — llB, which the confirmed never-left state also is — never the unconfirmed scramble S1 and never the arranged grid (Cycle H D3; the not-written guarantee itself is preserved)',
+        ll4m_ok, JSON.stringify({ llMoved4m, llNotLanded4m, llStillB4m, open: llSt4m.open, llRevertedToConfirmed4m, llNotDraft4m, llPos4m, llSrv4m, llGeom4m }));
     } catch (llErr4m) {
       await kkUnrouteAll();
       suite.log('MM.4 CYCLE-A-RECON-02(not-written) an indeterminate Layout PUT that definitely did not land keeps the correct discard target',
@@ -7495,6 +7626,21 @@ async function main() {
     //       NN.9 ARB-09  invalid JSON is part of the draft: it marks the editor
     //                     dirty, BLOCKS both save variants with zero requests and
     //                     an inline report; «Выйти без сохранения» stays available.
+    //
+    //       NN.10…NN.12 are the MMRR-06 RE-CONFIRMATION ARBITRATION legs (Owner
+    //       Cycle G, 2026-12-20; R01-F1/R01-F2/R01-F3 — frozen-test RED on the
+    //       baseline b1ede0d, GREEN on the fixed bytes with IDENTICAL test bytes):
+    //       NN.10 R01-F1 a REJECTED Layout PUT is never the confirmed state —
+    //                     the later discard keeps the stored metadata of the
+    //                     draft-deleted element (position + comment + the dead
+    //                     connection's color).
+    //       NN.11 R01-F2 a COMMITTED Definition with a LOST answer reconciles
+    //                     the confirmed membership from the server — the later
+    //                     discard (no retried Save) keeps the landed new
+    //                     element's committed comment + position.
+    //       NN.12 R01-F3 a late edit made DURING the final close-path Layout PUT
+    //                     keeps the editor open with the draft and the with_edits
+    //                     report — the close never destroys it.
 
     const nnSeedRes = await api('POST', '/api/v1/instructions', {
       name: 'nn_seed',
@@ -8058,6 +8204,521 @@ async function main() {
         false, 'LEG THREW: ' + String(nnErr9 && nnErr9.message).slice(0, 200));
     } finally {
       await kkUnrouteAll();
+    }
+
+    // NN.10 R01-F1 (MMRR-06 re-confirmation arbitration, Owner Cycle G / G1):
+    //       a REJECTED Layout PUT is NEVER a source of confirmed state — after
+    //       the rejection, «Выйти без сохранения» must NOT destroy the stored
+    //       metadata of the draft-deleted element. RED on the baseline bytes:
+    //       the matching-metadata read-back promoted the rejected payload into
+    //       confirmedLayout and the discard then stripped the element for good.
+    try {
+      await kkFreshPage();
+      await nnPutLayout0();
+      await nnOpen();
+      const nnPre10 = await nnStored();
+      const nnRev10 = nnPre10.revision;
+      if (!(await kkSelectBlock('ain'))) throw new Error('NN.10: ain is not selectable');
+      // delete the commented block in the DRAFT (its position + the green
+      // connection die with it in the draft only — the server keeps both)
+      await page.locator('.ins-ed-block[data-block-id="ain"] .ins-ed-block-del').click();
+      await sleep(400);
+      // the Save's Layout PUT is REJECTED — the write never lands; the server
+      // still holds the ORIGINAL layout (the read-back will MATCH the metadata
+      // of the surviving draft elements — exactly the promotion trap)
+      const nnReject10 = async (route) => {
+        await route.fulfill({
+          status: 400, statusText: 'Bad Request', contentType: 'application/json',
+          body: JSON.stringify({ error: 'nn.10 rejection' })
+        });
+      };
+      await page.route('**/api/v1/instructions/*/layout', nnReject10);
+      await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
+      await page.locator('.ins-ed-save').click();
+      const nnToast10 = await nnWaitToast(/не удалось сохранить расположение|failed to save the block arrangement/i, 6000);
+      const nnOpenAfterReject10 = (await nnState()).open;
+      await page.unroute('**/api/v1/instructions/*/layout', nnReject10);
+      // the discard — its mandatory close write must NOT strip the deleted element
+      await kkDiscard();
+      const nnSt10 = await nnStored();
+      const b10 = (nnSt10.layout && nnSt10.layout.blocks && nnSt10.layout.blocks.ain) || {};
+      const e10 = (nnSt10.layout && nnSt10.layout.edges && nnSt10.layout.edges['ain||acond']) || {};
+      const nnKept10 = b10.x === 100 && b10.y === 120 && b10.comment === nnComment1 && e10.color === 'green';
+      // the Definition is UNTOUCHED by a rejected Layout write and by the
+      // discard — compared against the state captured at the leg start: the
+      // NN legs share ONE nn_seed instruction and earlier confirmed legs
+      // (NN.3's real SAVE deletion) legitimately changed its block count,
+      // so the invariant is the captured pre-state, never an absolute count.
+      const nnDefIntact10 = JSON.stringify(nnSt10.blocks || []) === JSON.stringify(nnPre10.blocks || []);
+      const nnRevUnchanged10 = nnSt10.revision === nnRev10;
+      // the reopen must VISUALLY restore the metadata (independent evidence)
+      await nnOpen();
+      if (!(await kkSelectBlock('ain'))) throw new Error('NN.10: ain not selectable after reopen');
+      const nnReopenComment10 = await page.evaluate(() => {
+        const f = document.getElementById('ins-ed-comment-ain');
+        return f ? f.value : null;
+      });
+      const nnReopenPos10 = await page.evaluate(() => {
+        const n = document.querySelector('.ins-ed-block[data-block-id="ain"]');
+        return n ? { x: parseFloat(n.style.left), y: parseFloat(n.style.top) } : null;
+      });
+      await nnClose();
+      const nn10ok = !!nnToast10 && nnOpenAfterReject10 && nnKept10 && nnDefIntact10 && nnRevUnchanged10 &&
+        nnReopenComment10 === nnComment1 && !!nnReopenPos10 && nnReopenPos10.x === 100 && nnReopenPos10.y === 120;
+      suite.log('NN.10 R01-F1/G1 a REJECTED Layout PUT never becomes the confirmed state: after the rejection the «Выйти без сохранения» write keeps the stored position+comment of the draft-deleted block and the color of the connection that died with it (independent GET + reopen); the Definition and the revision are untouched',
+        nn10ok, JSON.stringify({ nnToast10: !!nnToast10, nnOpenAfterReject10, nnKept10, nnDefIntact10, nnRevUnchanged10, stored: b10, edge: e10, nnReopenComment10, nnReopenPos10 }));
+    } catch (nnErr10) {
+      await kkUnrouteAll();
+      suite.log('NN.10 R01-F1/G1 a rejected Layout PUT is never the discard baseline: the stored metadata of the draft-deleted element survives the discard',
+        false, 'LEG THREW: ' + String(nnErr10 && nnErr10.message).slice(0, 200));
+    } finally {
+      await kkUnrouteAll();
+    }
+
+    // NN.11 R01-F2 (MMRR-06 re-confirmation arbitration, Owner Cycle G / G2):
+    //       a COMMITTED Definition whose answer was LOST must not leave the
+    //       confirmed membership behind the server — the later discard (WITHOUT
+    //       a retried Save) must keep the landed new element's committed
+    //       comment+position. RED on the baseline bytes: the known set is not
+    //       advanced and the discard strips the landed element's metadata while
+    //       the Definition keeps the element itself.
+    try {
+      await kkFreshPage();
+      await nnPutLayout0();
+      await nnOpen();
+      const nnPre11 = await nnStored();
+      const nnRev11 = nnPre11.revision;
+      const nnIdsPre11 = (nnPre11.blocks || []).map(function (b) { return b.id; }).sort();
+      // a NEW draft block with a comment — the element the lost answer must not orphan
+      await page.locator('.ins-ed-cat-item[data-type-id="goalm.logic.set_variable"]').click();
+      await sleep(250);
+      await page.locator('.ins-ed-type-add').click();
+      await sleep(400);
+      const nnNewId11 = 'setvariable1';
+      const nnAdded11 = await page.evaluate((id) =>
+        !!document.querySelector('.ins-ed-block[data-block-id="' + id + '"]'), nnNewId11);
+      const nnComment11 = 'NN.11 комментарий нового блока';
+      const nnSel11 = await kkComment(nnNewId11, nnComment11);
+      // FIXTURE (disclosed, runs 1–4): the added block's DEFAULT config fails
+      // the required-field check — set_variable `name` is required with a
+      // pattern and defaultConfig leaves it empty — so the UX-03 save guard
+      // blocks the Definition PUT client-side (inline message, no toast, no
+      // request) and the lost-response-after-commit scenario is never built.
+      // A valid, unreferenced config (nothing binds {{vars.nn11_var}}) makes
+      // the save reach the server exactly like a real commit would.
+      await page.locator('.ins-ed-props-body input[pattern]').fill('nn11_var');
+      await sleep(150);
+      await page.locator('.ins-ed-props-body textarea:not(.ins-ed-comment)').fill('7');
+      await sleep(250);
+      const nnPos11 = await page.evaluate((id) => {
+        const n = document.querySelector('.ins-ed-block[data-block-id="' + id + '"]');
+        return n ? { x: parseFloat(n.style.left), y: parseFloat(n.style.top) } : null;
+      }, nnNewId11);
+      // Save: the Layout PUT commits; the Definition PUT is ACCEPTED by the
+      // server (replayed from the test process — auth is off) but the page
+      // receives an unreadable answer: the lost-response-after-commit of R01-F2.
+      let nnReplay11 = null;
+      const nnRoute11 = async (route) => {
+        const req = route.request();
+        if (req.method() === 'PUT' && !req.url().endsWith('/layout')) {
+          try {
+            const rr = await fetch(req.url(), {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: req.postData()
+            });
+            nnReplay11 = rr.status;
+          } catch (e) {
+            nnReplay11 = 'ERR:' + String(e && e.message).slice(0, 80);
+          }
+          await route.fulfill({ status: 200, contentType: 'application/json', body: '' });
+          return;
+        }
+        await route.continue();
+      };
+      await page.route('**/api/v1/instructions/*', nnRoute11);
+      await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
+      await page.locator('.ins-ed-save').click();
+      const nnToast11 = await nnWaitToast(/не удалось подтвердить|could not confirm/i, 8000);
+      await page.unroute('**/api/v1/instructions/*', nnRoute11);
+      const nnOpen11 = (await nnState()).open;
+      // the premise: the Definition write DID land server-side (revision moved)
+      const nnStPre11 = await nnStored();
+      const nnLanded11 = (nnStPre11.blocks || []).some((b) => b.id === nnNewId11) && nnStPre11.revision > nnRev11;
+      // the discard WITHOUT any retried Save — the destructive close write
+      await kkDiscard();
+      const nnSt11 = await nnStored();
+      const b11 = (nnSt11.layout && nnSt11.layout.blocks && nnSt11.layout.blocks[nnNewId11]) || {};
+      const nnMetaKept11 = b11.comment === nnComment11 && typeof b11.x === 'number' && typeof b11.y === 'number' &&
+        (!nnPos11 || (b11.x === nnPos11.x && b11.y === nnPos11.y));
+      // the Definition gained EXACTLY the landed element on top of the
+      // leg-start state (the NN legs share ONE nn_seed instruction — the
+      // invariant is the captured pre-state, never an absolute count).
+      const nnIdsNow11 = (nnSt11.blocks || []).map(function (b) { return b.id; }).sort();
+      const nnGraphIntact11 = nnIdsNow11.length === nnIdsPre11.length + 1 &&
+        nnIdsNow11.indexOf(nnNewId11) >= 0 &&
+        nnIdsPre11.every(function (id) { return nnIdsNow11.indexOf(id) >= 0; });
+      const nnAinIntact11 = ((nnSt11.layout.blocks || {}).ain || {}).comment === nnComment1;
+      // the reopen: the landed element shows its committed comment. The reopen
+      // step is NON-FATAL: when the selection fails the leg still logs the
+      // decisive storage state — the RED signature must carry the GET
+      // server-state confirmation (commission §9) — and the ok flag stays
+      // false through nnSelReopen11 / nnReopenComment11.
+      await nnOpen();
+      const nnNode11 = await page.evaluate((id) =>
+        !!document.querySelector('.ins-ed-block[data-block-id="' + id + '"]'), nnNewId11);
+      // the comment icon renders ONLY for a non-empty comment (FIX-22/23) and
+      // carries the comment as its tooltip: the probe-independent UI evidence
+      // that the landed element's committed comment survived the discard.
+      const nnIconTip11 = await page.evaluate((id) => {
+        const n = document.querySelector('.ins-ed-block[data-block-id="' + id + '"] .ins-ed-block-info');
+        return n ? n.getAttribute('data-tooltip') : null;
+      }, nnNewId11);
+      // the select+field read stays a logged diagnostic, never an ok-gate:
+      // the probe geometry is incidental, the icon is the UI confirmation.
+      const nnSelReopen11 = await kkSelectBlock(nnNewId11);
+      const nnReopenComment11 = nnSelReopen11 ? await page.evaluate((id) => {
+        const f = document.getElementById('ins-ed-comment-' + id);
+        return f ? f.value : null;
+      }, nnNewId11) : null;
+      await nnClose();
+      const nn11ok = nnAdded11 && nnSel11 && !!nnToast11 && nnOpen11 && nnLanded11 &&
+        nnMetaKept11 && nnGraphIntact11 && nnAinIntact11 && nnNode11 &&
+        nnIconTip11 === nnComment11;
+      suite.log('NN.11 R01-F2/G2 a COMMITTED Definition with a LOST answer reconciles the confirmed membership from the server: the later discard (no retried Save) keeps the landed new block\'s committed comment+position and the stored metadata of the kept elements; the Definition is intact',
+        nn11ok, JSON.stringify({ nnAdded11, nnSel11, nnToast11: !!nnToast11, nnOpen11, nnLanded11, nnReplay11, nnMetaKept11, stored: b11, nnPos11, nnGraphIntact11, nnAinIntact11, nnNode11, nnIconTip11, nnSelReopen11, nnReopenComment11 }));
+    } catch (nnErr11) {
+      await kkUnrouteAll();
+      suite.log('NN.11 R01-F2/G2 a lost Definition answer never orphans a committed element: the discard keeps the landed element\'s metadata',
+        false, 'LEG THREW: ' + String(nnErr11 && nnErr11.message).slice(0, 200));
+    } finally {
+      await kkUnrouteAll();
+    }
+
+    // NN.12 R01-F3 (MMRR-06 re-confirmation arbitration, Owner Cycle G / G3):
+    //       a late edit made DURING the final close-path Layout PUT must not be
+    //       destroyed by the automatic close. RED on the baseline bytes: the
+    //       editor closes and the late text is silently lost. GREEN: the editor
+    //       STAYS OPEN, the late text and the dirty state survive, and the
+    //       established with_edits report fires. The server state (the draft
+    //       comment committed by the close write, the late text NOT committed)
+    //       is identical in both runs — the discriminator is the UI outcome.
+    try {
+      await kkFreshPage();
+      await nnPutLayout0();
+      await nnOpen();
+      if (!(await kkComment('ain', 'NN.12 черновик'))) throw new Error('NN.12: the ain comment field is not fillable');
+      await sleep(300);
+      // the FIRST layout PUT (saveSemantic) proceeds normally; the SECOND one
+      // (the mandatory close-path write of «Сохранить и выйти») is DELAYED —
+      // the late-edit window R01-F3 lives in
+      let nnPuts12 = 0;
+      const nnRoute12 = async (route) => {
+        nnPuts12++;
+        if (nnPuts12 === 2) await new Promise((r) => setTimeout(r, 1600));
+        await route.continue();
+      };
+      await page.route('**/api/v1/instructions/*/layout', nnRoute12);
+      await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
+      await page.locator('.ins-ed-cancel').click();
+      const nnModal12 = await waitFor(async () => page.evaluate(() => {
+        const m = document.getElementById('ins-editor-discard-modal');
+        return !!(m && m.style.display === 'flex');
+      }), 6000);
+      if (nnModal12) await page.locator('#ins-editor-discard-modal [data-act="save"]').click();
+      await sleep(700);
+      // the late edit, typed AFTER the close-path request was serialized
+      await page.locator('#ins-ed-comment-ain').fill('NN.12 поздняя правка');
+      await sleep(1700);
+      const nnToast12 = await nnWaitToast(/Инструкция сохранена\. Изменения|Instruction saved\. Changes/i, 2500);
+      const nnSt12 = await nnState();
+      const nnField12 = await page.evaluate(() => {
+        const f = document.getElementById('ins-ed-comment-ain');
+        return f ? f.value : null;
+      });
+      const nnPutsAtClose12 = nnPuts12;
+      await page.unroute('**/api/v1/instructions/*/layout', nnRoute12);
+      // the server state is the SAME in both runs (premise pin): the draft
+      // comment committed by the close write, the late text never sent
+      const nnStStored12 = await nnStored();
+      const nnServerComment12 = ((nnStStored12.layout.blocks || {}).ain || {}).comment;
+      const nnServerLateAbsent12 = nnServerComment12 !== 'NN.12 поздняя правка';
+      const nnStaysOpen12 = nnSt12.open;
+      const nnLateKept12 = nnField12 === 'NN.12 поздняя правка';
+      const nnStillDirty12 = nnSt12.dirty.indexOf('is-dirty') >= 0;
+      const nn12ok = !!nnToast12 && nnStaysOpen12 && nnLateKept12 && nnStillDirty12 &&
+        nnServerComment12 === 'NN.12 черновик' && nnServerLateAbsent12 && nnPutsAtClose12 === 2;
+      // cleanup: GREEN leaves the editor OPEN with the late draft — discard it;
+      // RED already closed (nnClose is a no-op on a closed editor)
+      await nnClose();
+      suite.log('NN.12 R01-F3/G3 a late edit during the final close-path Layout PUT keeps the editor open: the draft survives in the field, the state stays dirty, the with_edits report fires and the server holds exactly the committed draft (the late text is never silently lost by the close)',
+        nn12ok, JSON.stringify({ nnToast12: !!nnToast12, nnStaysOpen12, nnLateKept12, nnStillDirty12, nnField12, nnServerComment12, nnServerLateAbsent12, nnPutsAtClose12 }));
+    } catch (nnErr12) {
+      await kkUnrouteAll();
+      suite.log('NN.12 R01-F3/G3 a late edit during the final close write is never destroyed by the automatic close',
+        false, 'LEG THREW: ' + String(nnErr12 && nnErr12.message).slice(0, 200));
+    } finally {
+      await kkUnrouteAll();
+    }
+
+    // ── SECTION OH: CYCLE H — the unified discard/camera contract (Owner
+    //       2026-12-20, decisions 3/4/6/7/8). The NEW regression legs of the
+    //       Cycle H design: manual move + discard (OH.1); manual move + save
+    //       (OH.2) and + save-and-exit (OH.3) — preservation legs, the save
+    //       path is unchanged; two manual moves + auto-layout + discard (OH.4);
+    //       save + a NEW move + discard (OH.5); camera-only close — no dirty,
+    //       no dialog, camera persisted (OH.6); camera change + discard —
+    //       coordinates revert AND camera persists (OH.7); draft comment +
+    //       color + move all revert on one discard (OH.8); a block WITHOUT
+    //       confirmed coordinates keeps its OPEN position (OH.9). Cycle A/F/G
+    //       preservation is NOT a new leg (Owner decision 9): the existing
+    //       NN.1–NN.12 / MM.1–MM.5 / KK.1–KK.7 / LL.5 / LL.8 legs are the
+    //       preservation evidence and stay green. Every geometry/metadata
+    //       assertion reads SERVER STATE through an independent GET — never DOM
+    //       appearance alone. Each leg is wrapped: a throw logs a false line
+    //       and the section continues.
+    const ohEdgeKey = 'ain||acond';
+    const ohReadCam = () => page.evaluate(() => {
+      const m = new DOMMatrixReadOnly(getComputedStyle(document.querySelector('.ins-ed-world')).transform);
+      return { zoom: m.a, x: m.e, y: m.f };
+    });
+    const ohCamEq = (vp, cam) => !!vp &&
+      Math.abs(vp.zoom - cam.zoom) < 0.011 && Math.abs(vp.x - cam.x) < 0.011 &&
+      Math.abs(vp.y - cam.y) < 0.011;
+    const ohStoredColor = async (key) => {
+      const d = await llStored();
+      const e = (d.layout && d.layout.edges && d.layout.edges[key]) || {};
+      return typeof e.color === 'string' ? e.color : '';
+    };
+    const ohStoredComment = async (blockId) => {
+      const d = await llStored();
+      const b = (d.layout && d.layout.blocks && d.layout.blocks[blockId]) || {};
+      return b.comment || '';
+    };
+    try {
+      // OH.1 a manual move + «Выйти без сохранения»: the confirmed position survives.
+      await kkFreshPage();
+      await llPutLayout(llB, { zoom: 1, x: 0, y: 0 });
+      await llOpen();
+      const ohDrag1 = await llDragBlock('aset', 60, 40);
+      const ohPos1 = await llReadPos();
+      const ohMoved1 = !!ohPos1.aset && Math.abs(ohPos1.aset.x - llB.aset.x) >= 0.01;
+      await llDiscard();
+      const ohGeom1 = await llGeom();
+      const ohReverted1 = llEq(ohGeom1.blocks, llB);
+      const ohNotMoved1 = !llEq(ohGeom1.blocks, ohPos1);
+      await llOpen();
+      const ohReopenPos1 = await llReadPos();
+      const ohReopen1 = llEq(ohReopenPos1, llB);
+      await llCloseClean();
+      const oh1ok = ohDrag1 && ohMoved1 && ohReverted1 && ohNotMoved1 && ohReopen1;
+      suite.log('OH.1 Cycle H D3 a manual block move + «Выйти без сохранения»: the server (GET) and the reopened editor hold the last CONFIRMED position — the moved draft is never written',
+        oh1ok, JSON.stringify({ ohDrag1, ohMoved1, ohPos1, ohGeom1, ohReverted1, ohNotMoved1, ohReopen1 }));
+    } catch (e) {
+      suite.log('OH.1 Cycle H D3 a manual block move + «Выйти без сохранения» reverts to the confirmed position', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
+    }
+    try {
+      // OH.2 a manual move + «Сохранить»: the moved position persists (the save path is UNCHANGED).
+      await llPutLayout(llB, { zoom: 1, x: 0, y: 0 });
+      await llOpen();
+      const ohDrag2 = await llDragBlock('aset', 60, 40);
+      const ohPos2 = await llReadPos();
+      const ohRevBefore2 = (await llGeom()).revision;
+      const ohSaved2 = await llSave();
+      const ohGeom2 = await llGeom();
+      const ohMovedPersisted2 = llEq(ohGeom2.blocks, ohPos2);
+      const ohRevSame2 = ohGeom2.revision === ohRevBefore2;
+      await llCloseClean();
+      const oh2ok = ohDrag2 && ohSaved2 && ohMovedPersisted2 && ohRevSame2;
+      suite.log('OH.2 Cycle H preservation (D1/D2) a manual block move + «Сохранить»: the moved position persists on the server (GET) and the layout-only save never bumps the revision',
+        oh2ok, JSON.stringify({ ohDrag2, ohPos2, ohSaved2, ohGeom2, ohMovedPersisted2, ohRevSame2 }));
+    } catch (e) {
+      suite.log('OH.2 Cycle H a manual block move + «Сохранить» persists the moved position', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
+    }
+    try {
+      // OH.3 a manual move + «Сохранить и выйти»: the moved position persists.
+      await llPutLayout(llB, { zoom: 1, x: 0, y: 0 });
+      await llOpen();
+      const ohDrag3 = await llDragBlock('aset', -80, 60);
+      const ohPos3 = await llReadPos();
+      await page.locator('.ins-ed-cancel').click();
+      await waitFor(async () => page.evaluate(() => document.getElementById('ins-editor-discard-modal').style.display === 'flex'), 5000);
+      await page.locator('#ins-editor-discard-modal [data-act="save"]').click();
+      await waitFor(async () => page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none'), 8000);
+      await sleep(400);
+      const ohGeom3 = await llGeom();
+      const ohMovedPersisted3 = llEq(ohGeom3.blocks, ohPos3);
+      const oh3ok = ohDrag3 && ohMovedPersisted3;
+      suite.log('OH.3 Cycle H preservation (D1/D2) a manual block move + «Сохранить и выйти»: the moved position persists on the server (GET)',
+        oh3ok, JSON.stringify({ ohDrag3, ohPos3, ohGeom3, ohMovedPersisted3 }));
+    } catch (e) {
+      suite.log('OH.3 Cycle H a manual block move + «Сохранить и выйти» persists the moved position', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
+    }
+    try {
+      // OH.4 move + auto-layout + a SECOND move + discard: EVERYTHING reverts.
+      await llPutLayout(llB, { zoom: 1, x: 0, y: 0 });
+      await llOpen();
+      const ohDrag4a = await llDragBlock('aset', 60, 40);
+      const ohPos4a = await llReadPos();
+      await llLayout();
+      await sleep(400);
+      const ohPos4b = await llReadPos();
+      const ohLayoutMoved4 = llNe(ohPos4b, ohPos4a);
+      const ohDrag4b = await llDragBlock('aout', 80, 40);
+      const ohPos4c = await llReadPos();
+      await llDiscard();
+      const ohGeom4 = await llGeom();
+      const ohAllReverted4 = llEq(ohGeom4.blocks, llB);
+      const ohNotGrid4 = !llEq(ohGeom4.blocks, ohPos4b);
+      const ohNotMoved4 = !llEq(ohGeom4.blocks, ohPos4c);
+      const oh4ok = ohDrag4a && ohDrag4b && ohLayoutMoved4 && ohAllReverted4 && ohNotGrid4 && ohNotMoved4;
+      suite.log('OH.4 Cycle H D4 a manual move + auto-layout + a second manual move + «Выйти без сохранения»: the server (GET) holds the last CONFIRMED arrangement for ALL blocks — both moves and the arrangement are gone',
+        oh4ok, JSON.stringify({ ohDrag4a, ohDrag4b, ohLayoutMoved4, ohPos4a, ohPos4b, ohPos4c, ohGeom4, ohAllReverted4, ohNotGrid4, ohNotMoved4 }));
+    } catch (e) {
+      suite.log('OH.4 Cycle H moves around an auto-layout all revert to the confirmed arrangement on discard', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
+    }
+    try {
+      // OH.5 save + a NEW move + discard: the new move reverts to the last
+      // CONFIRMED (the SAVED) position, not the earlier draft.
+      await llPutLayout(llB, { zoom: 1, x: 0, y: 0 });
+      await llOpen();
+      const ohDrag5a = await llDragBlock('aset', 60, 40);
+      const ohPos5a = await llReadPos();
+      const ohSaved5 = await llSave();
+      const ohDrag5b = await llDragBlock('aset', 120, 0);
+      const ohPos5b = await llReadPos();
+      await llDiscard();
+      const ohGeom5 = await llGeom();
+      const ohRevertToSaved5 = llEq(ohGeom5.blocks, ohPos5a);
+      const ohNotNew5 = !llEq(ohGeom5.blocks, ohPos5b);
+      const oh5ok = ohDrag5a && ohDrag5b && ohSaved5 && ohRevertToSaved5 && ohNotNew5;
+      suite.log('OH.5 Cycle H D3 a save followed by a NEW manual move + «Выйти без сохранения»: the new move reverts to the last CONFIRMED (the saved) position — not the earlier draft and not the new move',
+        oh5ok, JSON.stringify({ ohDrag5a, ohDrag5b, ohSaved5, ohPos5a, ohPos5b, ohGeom5, ohRevertToSaved5, ohNotNew5 }));
+    } catch (e) {
+      suite.log('OH.5 Cycle H save + a new move + discard reverts to the saved position', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
+    }
+    try {
+      // OH.6 a camera-ONLY change (decision 7): no dirty marker from the REAL
+      // zoom control, no dialog on close, and the camera persists (decision 6).
+      await llPutLayout(llB, llVp08);
+      await llOpen();
+      await page.locator('.ins-ed-zoom .ins-ed-zoom-btn').last().click();
+      await sleep(250);
+      const ohDirty6 = await page.evaluate(() => (document.querySelector('.ins-ed-state') || {}).className || '');
+      const ohNotDirty6 = ohDirty6.indexOf('is-dirty') < 0;
+      await page.evaluate(() => window.__insEditorSetView(0.66, 12, -8));
+      await sleep(200);
+      const ohCam6 = await ohReadCam();
+      await page.locator('.ins-ed-cancel').click();
+      // Wait for the close OUTCOME: on a clean state the host hides only after
+      // the ARB-06 mandatory write completes (the hidden-host-proves-write
+      // pattern); on a dirty state the guard modal appears instead.
+      await waitFor(async () => page.evaluate(() => {
+        const m = document.getElementById('ins-editor-discard-modal').style.display === 'flex';
+        const h = document.getElementById('ins-editor-host').style.display === 'none';
+        return m ? 'modal' : (h ? 'hidden' : null);
+      }), 8000);
+      const ohClose6 = await page.evaluate(() => ({
+        modal: document.getElementById('ins-editor-discard-modal').style.display === 'flex',
+        hidden: document.getElementById('ins-editor-host').style.display === 'none',
+      }));
+      if (ohClose6.modal) {
+        // Defensive cleanup if a dialog appeared (the old contract dirtied on
+        // camera changes): discard through it so the next leg starts clean.
+        await page.locator('#ins-editor-discard-modal [data-act="discard"]').click();
+        await waitFor(async () => page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none'), 8000);
+      }
+      const ohGeom6 = await llGeom();
+      const ohCamPersisted6 = ohCamEq(ohGeom6.viewport, ohCam6);
+      const ohBlocksUntouched6 = llEq(ohGeom6.blocks, llB);
+      const oh6ok = ohNotDirty6 && !ohClose6.modal && ohClose6.hidden && ohCamPersisted6 && ohBlocksUntouched6;
+      suite.log('OH.6 Cycle H D6/D7 a camera-ONLY change (real zoom control + a distinctive view): the state never goes dirty, «Отмена» closes WITHOUT the dialog, the server keeps the new camera (viewport, GET) and the blocks untouched',
+        oh6ok, JSON.stringify({ ohDirty6, ohNotDirty6, ohClose6, ohCam6, ohGeom6, ohCamPersisted6, ohBlocksUntouched6 }));
+    } catch (e) {
+      suite.log('OH.6 Cycle H a camera-only change raises no dialog and persists the camera', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
+    }
+    try {
+      // OH.7 a real move (dirty) + a camera change + discard: the coordinates
+      // revert to confirmed AND the camera persists (decisions 3+6 in one close).
+      await llPutLayout(llB, llVp08);
+      await llOpen();
+      const ohDrag7 = await llDragBlock('aset', 60, 40);
+      const ohPos7 = await llReadPos();
+      await page.evaluate(() => window.__insEditorSetView(0.66, 12, -8));
+      await sleep(200);
+      const ohCam7 = await ohReadCam();
+      await llDiscard();
+      const ohGeom7 = await llGeom();
+      const ohReverted7 = llEq(ohGeom7.blocks, llB);
+      const ohNotMoved7 = !llEq(ohGeom7.blocks, ohPos7);
+      const ohCamPersisted7 = ohCamEq(ohGeom7.viewport, ohCam7);
+      const oh7ok = ohDrag7 && ohReverted7 && ohNotMoved7 && ohCamPersisted7;
+      suite.log('OH.7 Cycle H D3+D6 a manual move + a camera change + «Выйти без сохранения»: the coordinates revert to the last CONFIRMED position AND the new camera persists (viewport, GET) — one close, both contracts',
+        oh7ok, JSON.stringify({ ohDrag7, ohPos7, ohCam7, ohGeom7, ohReverted7, ohNotMoved7, ohCamPersisted7 }));
+    } catch (e) {
+      suite.log('OH.7 Cycle H move + camera + discard: coordinates revert and camera persists', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
+    }
+    try {
+      // OH.8 a draft comment + a draft edge color + a draft move on ONE discard:
+      // all three channels revert to the confirmed state (FIX-23/24 metadata
+      // reverts are UNCHANGED by Cycle H; the coordinate clause is the new D3).
+      await llPutLayout(llB, { zoom: 1, x: 0, y: 0 });
+      await llOpen();
+      const ohSelC8 = await kkComment('ain', 'OH.8 комментарий — принято сервером');
+      const ohEdgeClicked8 = await bbClickEdge(ohEdgeKey);
+      await sleep(250);
+      await page.locator('.ins-ed-edge-color-swatch.c-green').click();
+      await sleep(250);
+      const ohSaved8 = await llSave();
+      const ohCommentStored8 = await ohStoredComment('ain');
+      const ohColorStored8 = await ohStoredColor(ohEdgeKey);
+      // The draft: a new comment, a new color, a new move.
+      const ohSelD8 = await kkComment('ain', 'OH.8 черновик — никогда не сохранялся');
+      const ohEdgeClickedD8 = await bbClickEdge(ohEdgeKey);
+      await sleep(250);
+      const ohCur8 = await page.evaluate(() => {
+        const el = document.querySelector('.ins-ed-edge-color-swatch.is-current');
+        return el ? (el.className.indexOf('c-green') >= 0 ? 'green' : 'other') : 'none';
+      });
+      await page.locator('.ins-ed-edge-color-swatch.c-red').click();
+      await sleep(250);
+      const ohDrag8 = await llDragBlock('aset', 60, 40);
+      const ohPos8 = await llReadPos();
+      await llDiscard();
+      const ohGeom8 = await llGeom();
+      const ohCommentReverted8 = (await ohStoredComment('ain')) === 'OH.8 комментарий — принято сервером';
+      const ohColorReverted8 = (await ohStoredColor(ohEdgeKey)) === 'green';
+      const ohMoveReverted8 = llEq(ohGeom8.blocks, llB) && !llEq(ohGeom8.blocks, ohPos8);
+      const oh8ok = ohSelC8 && ohEdgeClicked8 && ohSaved8 && ohCommentStored8 === 'OH.8 комментарий — принято сервером' &&
+        ohColorStored8 === 'green' && ohSelD8 && ohEdgeClickedD8 && ohCur8 === 'green' && ohDrag8 &&
+        ohCommentReverted8 && ohColorReverted8 && ohMoveReverted8;
+      suite.log('OH.8 Cycle H one discard reverts ALL channels to the confirmed state: a draft comment and a draft edge color revert to the stored ones (FIX-23/24 unchanged) AND the draft move reverts to the confirmed coordinates (D3) — none of the draft is written (GET)',
+        oh8ok, JSON.stringify({ ohSelC8, ohEdgeClicked8, ohSaved8, ohCommentStored8, ohColorStored8, ohSelD8, ohCur8, ohDrag8, ohPos8, ohGeom8, ohCommentReverted8, ohColorReverted8, ohMoveReverted8 }));
+    } catch (e) {
+      suite.log('OH.8 Cycle H draft comment + color + move all revert on one discard', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
+    }
+    try {
+      // OH.9 a block WITHOUT confirmed coordinates (the REST seed carries only
+      // ain/acond): at open it takes its OPEN-time position; a draft move of it
+      // + discard writes the OPEN position, never the draft coordinates (D8).
+      await llPutLayout({ ain: { x: 620, y: 300 }, acond: { x: 140, y: 120 } }, { zoom: 1, x: 0, y: 0 });
+      await llOpen();
+      const ohOpen9 = await llReadPos();
+      const ohDrag9 = await llDragBlock('aset', 60, 40);
+      const ohPos9 = await llReadPos();
+      const ohMoved9 = !!ohPos9.aset && !!ohOpen9.aset &&
+        (Math.abs(ohPos9.aset.x - ohOpen9.aset.x) >= 0.01 || Math.abs(ohPos9.aset.y - ohOpen9.aset.y) >= 0.01);
+      await llDiscard();
+      const ohGeom9 = await llGeom();
+      const ohOpenKept9 = llEq(ohGeom9.blocks, ohOpen9);
+      const ohNotMoved9 = !llEq(ohGeom9.blocks, ohPos9);
+      const ohSeeded9 = ohGeom9.blocks.ain && Math.abs(ohGeom9.blocks.ain.x - 620) < 0.01 &&
+        ohGeom9.blocks.acond && Math.abs(ohGeom9.blocks.acond.y - 120) < 0.01;
+      const oh9ok = ohDrag9 && ohMoved9 && ohOpenKept9 && ohNotMoved9 && ohSeeded9;
+      suite.log('OH.9 Cycle H D8 a block WITHOUT confirmed coordinates (the seed carries only ain/acond): its draft move + «Выйти без сохранения» writes its OPEN-time position — draft coordinates are never written; the seeded confirmed positions survive (GET)',
+        oh9ok, JSON.stringify({ ohDrag9, ohOpen9, ohPos9, ohMoved9, ohGeom9, ohOpenKept9, ohNotMoved9, ohSeeded9 }));
+    } catch (e) {
+      suite.log('OH.9 Cycle H a block without confirmed coordinates keeps its open position on discard', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
     }
 
     await api('DELETE', '/api/v1/instructions/' + nnId);

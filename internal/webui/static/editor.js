@@ -156,6 +156,12 @@
             execution: { timeout_seconds: 30, max_steps: 128 },
             agentVisible: false,
             layoutBlocks: {},
+            // Cycle H (Owner 2026-12-20, decision 8): the OPEN-time position of every
+            // block, captured at load. «Выйти без сохранения» reverts a block that has
+            // NO confirmed coordinate to its OPEN position and never writes a draft
+            // coordinate on the discard path. The save path and the confirmed-coordinate
+            // source (confirmedLayout, ARB-01) are unchanged.
+            openPositions: {},
             // I-5A FIX-23/24 (Owner-ratified 2026-12-10): the non-semantic
             // editor visual metadata — per-instance user comments and
             // per-connection color tokens. They travel ONLY through the layout
@@ -196,6 +202,15 @@
             // the draft and the editor open and warns instead. Cleared by any
             // committed Layout write; false on a fresh open.
             layoutUnconfirmed: false,
+            // Cycle G / G2 (MMRR-06 re-confirmation, R01-F2, Owner 2026-12-20):
+            // true ONLY while the last Definition write's outcome is INDETERMINATE
+            // and the server's actual graph could NOT be read back — the confirmed
+            // membership cannot be established, so a potentially destructive
+            // discard write is REFUSED until a committed write restores a
+            // trustworthy state (the layoutUnconfirmed refusal pattern, extended
+            // to the Definition channel). Cleared by any committed Definition
+            // write or a readable read-back; false on a fresh open.
+            definitionUnconfirmed: false,
             // ARB-01 (MMRR-06 Cycle F, Owner 2026-12-19): the server-confirmed
             // Layout snapshot — the keyset the server ACTUALLY holds,
             // independent of the draft graph. A discard («Выйти без сохранения»)
@@ -1080,10 +1095,14 @@
     // (FIX-23) and the per-connection color tokens (FIX-24). Nothing here is
     // part of the Definition; the engine never reads it.
     // includeUserMeta=false strips the non-semantic user metadata (FIX-23
-    // comments / FIX-24 colors) while keeping the coordinates and the viewport:
-    // «Выйти без сохранения» must revert the user metadata to the stored state
-    // (a draft comment B over a stored A must reopen as A) while the existing
-    // coordinate/viewport save-on-close contract stays untouched.
+    // comments / FIX-24 colors) while keeping the coordinates and the viewport.
+    // «Выйти без сохранения» reverts the user metadata to the stored state (a
+    // draft comment B over a stored A must reopen as A). The old coordinate/
+    // viewport save-on-close carve-out ("stays untouched") is SUPERSEDED by
+    // Cycle H (Owner 2026-12-20, decisions 3/6): on the discard path the
+    // COORDINATES now also revert to the last confirmed state (the discard
+    // branch of layoutPayload reads confirmedLayout), while the VIEWPORT is
+    // always the current camera (auto-saved on every close).
     // The metadata source a layout payload is built from (MMRR-05 Cycle A): the
     // live draft, or the last server-confirmed snapshot on the discard path
     // (FIX-23/24). Extracted so the SAVE path can capture exactly what it sent
@@ -1111,7 +1130,23 @@
             // is never persisted by a discard — it is not part of the stored
             // Definition, so there is no saved state to revert it to.
             if (discard && !st.knownBlocks[b.id]) return;
-            const p = st.layoutBlocks[b.id] || { x: 0, y: 0 };
+            // Cycle H (Owner 2026-12-20, decisions 3/4/8): on the DISCARD path the
+            // coordinate source is the LAST CONFIRMED position (confirmedLayout, ARB-01),
+            // never the draft — a manual move (before OR after an auto-layout) is reverted,
+            // and a block with no confirmed coordinate falls back to its OPEN position
+            // (openPositions), so a discard never writes a draft coordinate. The save path
+            // (includeUserMeta !== false) keeps the live draft position unchanged.
+            let p;
+            if (discard) {
+                const cb = (st.confirmedLayout && st.confirmedLayout.blocks) || {};
+                const conf = cb[b.id];
+                const op = st.openPositions || {};
+                p = (conf && typeof conf.x === 'number' && typeof conf.y === 'number')
+                    ? { x: conf.x, y: conf.y }
+                    : (op[b.id] || { x: 0, y: 0 });
+            } else {
+                p = st.layoutBlocks[b.id] || { x: 0, y: 0 };
+            }
             const entry = { x: p.x, y: p.y };
             const c = src.comments[b.id];
             if (c && c.trim()) entry.comment = c;
@@ -1151,12 +1186,22 @@
         return out;
     }
 
-    // CYCLE-A-RECON-01 (Owner 2026-12-17): the geometry+viewport a layout
-    // payload carries, captured at SEND time so the commit and the indeterminate
-    // confirmation resolve against the real payload. Only coordinates and the
-    // viewport — the user metadata channels have their own accepted snapshot.
-    function layoutGeomSent() {
-        return { blocks: deepCopy(st.layoutBlocks), viewport: viewportForSave() };
+    // CYCLE-A-RECON-01 (Owner 2026-12-17) + Cycle H (Owner 2026-12-20, decision 9 —
+    // preserve RECON): the geometry+viewport ACTUALLY SENT, captured from the built
+    // payload rather than the live draft, so the commit and the indeterminate
+    // confirmation resolve against the real bytes. Only coordinates and the viewport —
+    // the user metadata channels have their own accepted snapshot. On the SAVE path this
+    // is identical to the former draft capture (the payload geometry IS st.layoutBlocks,
+    // the same send-time snapshot); on the DISCARD path the payload carries the CONFIRMED
+    // geometry, so accepted.geom stays consistent with the bytes truly sent.
+    function geomFromPayload(payload) {
+        const blocks = {};
+        const pb = (payload && payload.blocks) || {};
+        Object.keys(pb).forEach(function (id) {
+            const e = pb[id];
+            if (e && typeof e.x === 'number' && typeof e.y === 'number') blocks[id] = { x: e.x, y: e.y };
+        });
+        return { blocks: blocks, viewport: (payload && payload.viewport) || viewportForSave() };
     }
 
     // CYCLE-A-RECON-01 (Owner 2026-12-17): resolve the auto-layout baseline when
@@ -1179,29 +1224,6 @@
         if (sentGen === genAtSend) return null;
         if (!baselineExistedAtSend) return st.autoLayoutBaseline;
         return sentGeom;
-    }
-
-    // CYCLE-A-RECON-02 (Owner 2026-12-17): does the server hold EXACTLY the
-    // geometry+viewport we sent — the actual coordinates and the viewport, not
-    // only the metadata channels? true = the write landed (or an identical one
-    // did), false = a DIFFERENT arrangement is on the server, null = the server
-    // state could not be read, so the outcome stays unverifiable.
-    function layoutCarriesGeom(server, sent) {
-        if (!server || !sent) return null;
-        const layout = server.layout;
-        if (!layout || typeof layout !== 'object') return null;
-        const sb = layout.blocks;
-        if (!sb || typeof sb !== 'object') return null;
-        const ids = Object.keys(sent.blocks);
-        for (let i = 0; i < ids.length; i++) {
-            const have = sb[ids[i]];
-            const want = sent.blocks[ids[i]];
-            if (!have || have.x !== want.x || have.y !== want.y) return false;
-        }
-        const sv = layout.viewport;
-        const wv = sent.viewport;
-        if (!sv || !wv || sv.zoom !== wv.zoom || sv.x !== wv.x || sv.y !== wv.y) return false;
-        return true;
     }
 
     // The outcome of a layout write. A received non-2xx is 'rejected' and a
@@ -1229,8 +1251,10 @@
             carriedUserMeta: includeUserMeta !== false,
             // CYCLE-A-RECON-01/02: the geometry+viewport actually sent, so the
             // commit and the indeterminate confirmation can be resolved against
-            // the real payload instead of a newer mutable draft.
-            geom: layoutGeomSent(),
+            // the real payload instead of a newer mutable draft. Cycle H: captured
+            // from the BUILT payload (geomFromPayload), so the discard path records
+            // the confirmed geometry it truly sent, not a divergent draft.
+            geom: geomFromPayload(payload),
             // ARB-01: the exact Layout payload sent — the landed-confirmation
             // branch refreshes the server-confirmed snapshot from it.
             payload: deepCopy(payload)
@@ -1301,6 +1325,11 @@
             if (!cur) return null;
             return {
                 layout: cur.layout || {},
+                // Cycle G / G2 (R01-F2): the ACTUAL stored graph composition —
+                // the authoritative membership the confirmed known sets are
+                // reconciled against after an indeterminate Definition outcome.
+                blocks: Array.isArray(cur.blocks) ? cur.blocks : null,
+                edges: Array.isArray(cur.edges) ? cur.edges : null,
                 revision: typeof cur.revision === 'number' ? cur.revision : null
             };
         } catch (err) {
@@ -1308,33 +1337,54 @@
         }
     }
 
-    // Does the server carry EXACTLY the metadata we sent? Only the two metadata
-    // channels are compared — never geometry or the viewport. Answers
-    // true / false / null (the confirmation itself failed).
-    function serverCarriesMeta(server, accepted) {
-        if (!server || !accepted || !accepted.carriedUserMeta) return null;
-        const blocks = server.layout.blocks || {};
-        const edges = server.layout.edges || {};
-        for (let i = 0; i < st.blocks.length; i++) {
-            const id = st.blocks[i].id;
-            const want = accepted.comments[id];
-            const have = (blocks[id] || {}).comment;
-            if (want && String(want).trim()) {
-                if (have !== want) return false;
-            } else if (have !== undefined && String(have).trim() !== '') {
-                return false;
-            }
+    // Cycle G / G1 (MMRR-06 re-confirmation, R01-F1, Owner 2026-12-20): does the
+    // server hold EXACTLY the accepted Layout payload — the COMPLETE stored
+    // keyset on both metadata channels, the geometry and the viewport? The
+    // comparison is against the complete keyset: a server entry for an element
+    // the draft no longer has makes the match FAIL — those are exactly the
+    // entries a promotion must never destroy (the survivors-only metadata match
+    // was the promotion trap). A revision move alone proves nothing (G2.2):
+    // the graph ids/keys are compared as data. Answers true / false / null (the
+    // confirmation itself failed).
+    function serverCarriesPayload(server, accepted) {
+        if (!server || !accepted || !accepted.payload) return null;
+        const layout = server.layout;
+        if (!layout || typeof layout !== 'object') return null;
+        const sb = layout.blocks;
+        if (!sb || typeof sb !== 'object') return null;
+        const want = accepted.payload;
+        const wb = want.blocks || {};
+        const we = want.edges || {};
+        // Every stored block entry must exist in the payload and match it.
+        const sIds = Object.keys(sb);
+        for (let i = 0; i < sIds.length; i++) {
+            const have = sb[sIds[i]];
+            const wantB = wb[sIds[i]];
+            if (!wantB || !have || have.x !== wantB.x || have.y !== wantB.y) return false;
+            const hc = have.comment === undefined || have.comment === null ? '' : String(have.comment).trim();
+            const wc = wantB.comment === undefined || wantB.comment === null ? '' : String(wantB.comment).trim();
+            if (hc !== wc) return false;
         }
-        for (let i = 0; i < st.edges.length; i++) {
-            const k = edgeKey(st.edges[i]);
-            const want = accepted.colors[k];
-            const have = (edges[k] || {}).color;
-            if (want) {
-                if (have !== want) return false;
-            } else if (have !== undefined) {
-                return false;
-            }
+        // The payload must not omit a stored entry (the complete-keyset rule).
+        const wIds = Object.keys(wb);
+        for (let i = 0; i < wIds.length; i++) {
+            if (!sb[wIds[i]]) return false;
         }
+        // The edge channel: the complete keyset on both sides, one color each.
+        const se = (layout.edges && typeof layout.edges === 'object') ? layout.edges : {};
+        const sKeys = Object.keys(se);
+        for (let i = 0; i < sKeys.length; i++) {
+            const have = (se[sKeys[i]] || {}).color || '';
+            const wantE = we[sKeys[i]];
+            if (!wantE || (wantE.color || '') !== have) return false;
+        }
+        const wKeys = Object.keys(we);
+        for (let i = 0; i < wKeys.length; i++) {
+            if (!se[wKeys[i]]) return false;
+        }
+        const sv = layout.viewport;
+        const wv = want.viewport;
+        if (!sv || !wv || sv.zoom !== wv.zoom || sv.x !== wv.x || sv.y !== wv.y) return false;
         return true;
     }
 
@@ -1411,14 +1461,41 @@
             // read, written or reported.
             if (session !== st) return false;
             if (lay.state !== 'committed') {
-                // The arrangement was not confirmed. Establish what the server
-                // actually holds before reporting: a write whose response was
-                // lost may still have landed, and its confirmed snapshot must
-                // follow the accepted payload.
+                // Cycle G / G1 (MMRR-06 re-confirmation, R01-F1, Owner
+                // 2026-12-20): a REJECTED Layout write is definitively NOT the
+                // source of any confirmed state — the accepted payload is NEVER
+                // promoted into confirmedLayout/storedComments/storedEdgeColors
+                // (the promotion trap: a later discard would then scope its
+                // retention to the rejected payload and strip the confirmed
+                // entries of the draft-deleted elements and the colors of the
+                // connections that died with them). The baselines stay untouched
+                // (CYCLE-A-RECON-02: the pending baseline remains the correct
+                // discard target) and the outcome IS established — the
+                // unverifiable flag is cleared. ARB-04: the rejection is reported
+                // with its reason on EVERY branch; the editor stays open with
+                // the draft.
+                if (lay.state === 'rejected') {
+                    st.layoutUnconfirmed = false;
+                    toast(tr('editor.err.layout_save') + errReason(lay.err), 'error');
+                    return false;
+                }
+                // An UNKNOWN outcome is resolved against the server's ACTUAL
+                // stored state with the COMPLETE-payload match (G1.2/G1.3):
+                // only a provable full match of the accepted payload promotes
+                // the confirmed snapshot — a match against the survivors only
+                // is never sufficient, and a revision move alone proves nothing
+                // (G2.2): the graph ids/keys are compared as data.
                 const server = await readServerState();
                 if (session !== st) return false;
-                const landed = serverCarriesMeta(server, lay.accepted);
+                const landed = serverCarriesPayload(server, lay.accepted);
                 if (landed === true) {
+                    // The server provably holds the accepted bytes (or an
+                    // identical one): the promotion is truthful (matrix A6) and
+                    // the baseline resolves against the send-time facts
+                    // (CYCLE-A-RECON-02 landed branch — the full match includes
+                    // the geometry, the same landing decision RECON-02 keyed
+                    // on). The outcome class stays INDETERMINATE to the client:
+                    // the unconfirmed report is unchanged (ARB-05).
                     st.storedComments = lay.accepted.comments;
                     st.storedEdgeColors = lay.accepted.colors;
                     // ARB-01 (MMRR-06 Cycle F): the server provably carries the
@@ -1427,61 +1504,31 @@
                         blocks: deepCopy(lay.accepted.payload.blocks),
                         edges: deepCopy(lay.accepted.payload.edges || {})
                     };
-                    // ARB-04 (MMRR-06 Cycle F, Owner 2026-12-19): this branch
-                    // was SILENT — a rejected write whose metadata matched
-                    // reported nothing at all. Every non-committed outcome is
-                    // now reported: a rejection says so with its reason; an
-                    // unreadable answer is the unconfirmed outcome. The editor
-                    // stays open with the draft either way.
-                    toast(lay.state === 'rejected'
-                        ? tr('editor.err.layout_save') + errReason(lay.err)
-                        : tr('editor.save.unconfirmed'), 'error');
+                    st.autoLayoutBaseline = reBaselineCommitted(
+                        st.autoLayoutGen, lay.send.genAtSend,
+                        lay.send.baselineExistedAtSend, lay.accepted.geom);
+                    st.layoutUnconfirmed = false;
+                    toast(tr('editor.save.unconfirmed'), 'error');
                 } else if (landed === false) {
+                    // A DIFFERENT arrangement is on the server: the write
+                    // definitely did not land (matrix A7) — no promotion, the
+                    // pending baseline stays the correct discard target
+                    // (RECON-02 not-written branch), the outcome is established
+                    // and the arrangement provably was NOT saved: the
+                    // categorical LAYOUT statement is true here (the ARB-05
+                    // categorical-denial rule governs the DEFINITION channel,
+                    // whose matrix is untouched).
+                    st.layoutUnconfirmed = false;
                     toast(tr('editor.err.layout_save') + errReason(lay.err), 'error');
                 } else {
+                    // The verification GET failed (matrix A8): the outcome
+                    // stays UNCONFIRMED — keep the draft, keep the editor open,
+                    // report it, never invent a confirmation, never roll back
+                    // destructively, never retry, and flag the state so the
+                    // later discard is REFUSED rather than blindly overwriting
+                    // the server (MM.5 / Owner clarification 2026-12-17).
+                    st.layoutUnconfirmed = true;
                     toast(tr('editor.save.unconfirmed'), 'error');
-                }
-                // CYCLE-A-RECON-02 (Owner 2026-12-17): an INDETERMINATE Layout
-                // write must not leave a pending auto-layout baseline that a
-                // later discard would destructively revert. Compare the ACTUAL
-                // coordinates and viewport on the server, not only the metadata:
-                //   - the server holds the sent geometry → the write landed, so
-                //     apply the commit-time baseline rule (the confirmed geometry
-                //     is the saved state; a pending baseline is never reverted);
-                //   - a DIFFERENT arrangement is on the server → the write
-                //     definitely did not land, so the pending baseline stays the
-                //     correct discard target;
-                //   - the verification GET failed → the outcome stays UNCONFIRMED:
-                //     keep the draft, keep the editor open, report it, and never
-                //     invent a confirmation, roll back destructively or retry.
-                // CYCLE-A-RECON-02 (Owner clarification 2026-12-17): the layout
-                // outcome is UNVERIFIABLE only when the verification GET itself
-                // failed (geomLanded === null) — the server may or may not already
-                // hold the geometry we sent. requestClose refuses the destructive
-                // «Выйти без сохранения» write in that state (it would overwrite
-                // potentially-landed geometry with the stale pending baseline), so
-                // the state is flagged here. Any established outcome (landed / not
-                // landed) or a rejection clears it.
-                st.layoutUnconfirmed = false;
-                if (lay.state === 'unknown') {
-                    const geomLanded = layoutCarriesGeom(server, lay.accepted.geom);
-                    if (geomLanded === true) {
-                        // The write landed: resolve the baseline against the
-                        // send-time facts saveLayout recorded (the live generation
-                        // may already have moved on if an auto-layout ran while
-                        // this request was in flight).
-                        st.autoLayoutBaseline = reBaselineCommitted(
-                            st.autoLayoutGen, lay.send.genAtSend,
-                            lay.send.baselineExistedAtSend, lay.accepted.geom);
-                    }
-                    // geomLanded === false → a different arrangement is on the
-                    // server (the write definitely did not land): the pending
-                    // baseline stays the correct discard target.
-                    // geomLanded === null → unverifiable: keep the draft, keep the
-                    // editor open, report unconfirmed, no destructive rollback,
-                    // no automatic retry, and flag the state so a later discard is
-                    // refused rather than blindly overwriting the server.
-                    st.layoutUnconfirmed = (geomLanded === null);
                 }
                 return false;
             }
@@ -1505,6 +1552,9 @@
             defPayload.blocks.forEach(function (b) { st.knownBlocks[b.id] = true; });
             st.knownEdges = {};
             defPayload.edges.forEach(function (e) { st.knownEdges[edgeKey(e)] = true; });
+            // Cycle G / G2.7 (R01-F2 recovery): a committed Definition write
+            // restores a trustworthy membership — the discard refusal clears.
+            st.definitionUnconfirmed = false;
             const clean = finishSave(seqAtSave);
             toast(clean ? tr('editor.saved') : tr('editor.saved.with_edits'), 'success');
             return true;
@@ -1517,6 +1567,31 @@
             if (session !== st) return false;
             const server = await readServerState();
             if (session !== st) return false;
+            // Cycle G / G2 (MMRR-06 re-confirmation, R01-F2, Owner 2026-12-20):
+            // after an INDETERMINATE Definition outcome the confirmed membership
+            // is reconciled against the server's ACTUAL stored graph — a revision
+            // move alone proves nothing about the composition (G2.2). When the
+            // graph is readable it is AUTHORITATIVE for the destructive write's
+            // scoping: a landed new element enters the known set, so the later
+            // discard (WITHOUT a retried Save) RETAINS its committed metadata;
+            // genuinely unsaved draft elements stay excluded (NN.2); confirmed
+            // deletions are never resurrected (NN.3); the client never invents a
+            // composition it did not read (matrix B1/B2). When the composition
+            // cannot be established, the flag refuses the potentially destructive
+            // discard until a committed write restores a trustworthy state (B3).
+            if (server && server.blocks && server.edges) {
+                st.knownBlocks = {};
+                server.blocks.forEach(function (b) {
+                    if (b && b.id) st.knownBlocks[b.id] = true;
+                });
+                st.knownEdges = {};
+                server.edges.forEach(function (e) {
+                    if (e && e.from && e.to) st.knownEdges[edgeKey(e)] = true;
+                });
+                st.definitionUnconfirmed = false;
+            } else {
+                st.definitionUnconfirmed = true;
+            }
             const semanticAbsent = !!(server && server.revision !== null && server.revision === revBefore);
             // ARB-05 (MMRR-06 Cycle F, Owner 2026-12-19): the messages never
             // contradict each other. The categorical partial statement («Не
@@ -1573,20 +1648,19 @@
         }
         // FIX-23/24 (Owner 2026-12-10): «Выйти без сохранения» reverts the
         // user metadata to the stored state — the draft comment/color B over a
-        // stored A must reopen as A — while the coordinate/viewport save-on-
-        // close contract stays untouched. «Остаться» never reaches here.
+        // stored A must reopen as A. «Остаться» never reaches here.
         // MMRR-05 Cycle A: "the stored state" is the LAST SERVER-CONFIRMED
         // snapshot, which a successful save in this same session has already
         // refreshed from the payload the server accepted (MMRR-003).
-        // AUTO-LAYOUT-DISCARD-01 (Owner 2026-12-17, contract 3.3/3.5): «Выйти без
-        // сохранения» also reverts an UNSAVED auto-layout. The pre-auto-layout
-        // geometry+viewport snapshot is restored into the live state, so the
-        // save-on-close layout write persists the arrangement that existed BEFORE
-        // the auto-layout click. Manual moves made before it are part of that
-        // baseline and survive (3.1); moves made after it are part of the
-        // discarded draft (3.5). With NO pending auto-layout the existing
-        // save-on-close behaviour is unchanged (3.1). A confirmed save re-baselines
-        // to null (3.6), so a server-confirmed Layout is never reverted (3.7).
+        // AUTO-LAYOUT-DISCARD-01 (Owner 2026-12-17, contract 3.3/3.5) — the
+        // pre-click baseline REVERT described here (including "manual moves made
+        // before it survive" 3.1 and the live-draft persistence 3.5) is
+        // SUPERSEDED by Cycle H (Owner 2026-12-20, decisions 3/4/6): the unified
+        // contract reverts ALL draft changes — manual moves before AND after the
+        // click included — to the last CONFIRMED state through the layout payload
+        // itself (see the Cycle H comment below), and the camera always
+        // auto-saves. A confirmed save still re-baselines to null (3.6), so a
+        // server-confirmed Layout is never reverted (3.7).
         // CYCLE-A-RECON-02 (Owner clarification 2026-12-17): when the last Layout
         // write's outcome is UNVERIFIABLE the server may already hold the geometry
         // we sent, so «Выйти без сохранения» must NOT blindly overwrite it with
@@ -1596,17 +1670,43 @@
             toast(tr('editor.save.unconfirmed'), 'error');
             return;
         }
-        if (action === 'discard' && st.autoLayoutBaseline) {
-            st.layoutBlocks = deepCopy(st.autoLayoutBaseline.blocks);
-            st.zoom = st.autoLayoutBaseline.viewport.zoom;
-            st.pan = { x: st.autoLayoutBaseline.viewport.x, y: st.autoLayoutBaseline.viewport.y };
+        // Cycle G / G2.6 (matrix B3/C7): the Definition composition is
+        // unverifiable — the potentially destructive discard is REFUSED with
+        // the same pattern as the Layout channel until a committed write
+        // restores a trustworthy state. The draft and the editor stay open.
+        if (action === 'discard' && st.definitionUnconfirmed) {
+            toast(tr('editor.save.unconfirmed'), 'error');
+            return;
         }
+        // Cycle H (Owner 2026-12-20, decisions 3/4/6): «Выйти без сохранения» now
+        // restores the LAST CONFIRMED coordinates of EVERY block through the layout
+        // payload itself (confirmedLayout is the geometry source; layoutPayload reads
+        // it on the discard path), so the former auto-layout baseline revert is
+        // SUBSUMED — a manual move, before OR after an auto-layout, reverts to the
+        // confirmed position, and the camera (zoom/pan) is AUTO-SAVED on close because
+        // the close-path write always sends the current viewport. The RECON-01 commit
+        // logic (autoLayoutGen / reBaselineCommitted) and the RECON-02 refusal above
+        // are UNCHANGED; the baseline is simply no longer the discard revert target —
+        // the server-confirmed snapshot is. The baseline machinery is intentionally
+        // left in place (no over-refactor, decision 9); its RECON-01 guarantee now
+        // holds through confirmedLayout, which after a committed save IS the sent geometry.
         // ARB-06 (MMRR-06 Cycle F, Owner 2026-12-19): the close-path Layout
         // write is MANDATORY on EVERY action — «Выйти без сохранения» included.
         // A rejected or unconfirmed outcome is reported with a message that
         // distinguishes the two, and the editor STAYS OPEN: the close never
         // proceeds on a failed mandatory write. st.saving bounds any concurrent
         // close attempt for the duration (ARB-03).
+        // Cycle G / G3 (MMRR-06 re-confirmation, R01-F3, Owner 2026-12-20): the
+        // edit generation captured BEFORE the final close-path write. An edit
+        // made while the request is in flight is neither committed by it nor
+        // lost: on a generation change the editor STAYS OPEN with the draft and
+        // the dirty state, and the established with_edits report fires — the
+        // automatic close never destroys the late input. The guard is
+        // action-agnostic (the save-exit and the discard share this path) and
+        // fires ONLY on a generation change DURING the write: a discard that
+        // started dirty is unaffected (G3.7). A non-committed outcome already
+        // refuses the close above, so the check applies to the committed one.
+        const seqAtClose = st.editSeq;
         st.saving = true;
         updateTopBar();
         let lay;
@@ -1622,6 +1722,10 @@
             } else {
                 toast(tr('editor.save.unconfirmed'), 'error');
             }
+            return;
+        }
+        if (st.editSeq !== seqAtClose) {
+            toast(tr('editor.saved.with_edits'), 'success');
             return;
         }
         closeEditor();
@@ -1705,6 +1809,10 @@
                 };
             }
         });
+        // Cycle H (Owner 2026-12-20, decision 8): capture the OPEN-time position of every
+        // block — the discard fallback for a block with no confirmed coordinate. Taken from
+        // the loaded layout (or its deterministic grid slot) BEFORE any draft edit.
+        st.openPositions = deepCopy(st.layoutBlocks);
         const vp = (def.layout && def.layout.viewport) || {};
         st.zoom = typeof vp.zoom === 'number' && vp.zoom > 0 ? clamp(vp.zoom, MIN_ZOOM, MAX_ZOOM) : 1;
         st.pan = { x: typeof vp.x === 'number' ? vp.x : 0, y: typeof vp.y === 'number' ? vp.y : 0 };
@@ -3126,7 +3234,9 @@
         st.pan.x = px - anchor.x * z;
         st.pan.y = py - anchor.y * z;
         applyViewTransform();
-        markDirty();
+        // Cycle H (Owner 2026-12-20, decision 7): zoom/pan is auto-saved VIEW state,
+        // not a schema change — it never marks the editor dirty, so a camera-only edit
+        // raises no unsaved-changes dialog (the close-path write persists the camera).
     }
 
     function zoomBy(factor) { zoomAt(st.zoom * factor); }
@@ -3135,7 +3245,7 @@
         st.zoom = 1;
         st.pan = { x: 0, y: 0 };
         applyViewTransform();
-        markDirty();
+        // Cycle H (decision 7): reset-view is camera state, auto-saved — never marks dirty.
     }
 
     function onWheel(e) {
@@ -3266,7 +3376,9 @@
             st.pan.x = d.panStartX + dx;
             st.pan.y = d.panStartY + dy;
             applyViewTransform();
-            markDirty();
+            // Cycle H (decision 7): background-drag panning is camera state, auto-saved
+            // on close — it never marks the editor dirty (the block-drag branch above is
+            // a schema change and still marks dirty).
         }
     }
 
@@ -3397,7 +3509,7 @@
         st.pan.x = (mid.x - r.left) - anchor.x * next;
         st.pan.y = (mid.y - r.top) - anchor.y * next;
         applyViewTransform();
-        markDirty();
+        // Cycle H (decision 7): pinch-zoom is camera state, auto-saved — never marks dirty.
     }
 
     function onTouchEnd(e) {
