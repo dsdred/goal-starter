@@ -8721,6 +8721,503 @@ async function main() {
       suite.log('OH.9 Cycle H a block without confirmed coordinates keeps its open position on discard', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
     }
 
+    // ── R1. MMRR-v2.4.0 FINAL RELEASE BLOCKER FIX — the two confirmed P1
+    //       scenarios of the final independent re-confirmation (REVIEW-01 /
+    //       Codex, Owner HOLD decision 2026-12-21). These legs were written
+    //       BEFORE any production change (Owner item 4: RED first) and run on
+    //       IDENTICAL frozen test bytes for RED and GREEN (Owner item 12).
+    //       Deterministic network simulation only — the suite's established
+    //       route-fulfil mechanisms (MM.5 land+garble, KK.5/KK.6 garble, NN.10
+    //       real 400); every assertion reads SERVER STATE through an
+    //       independent Node-side GET, never CSS/DOM alone.
+    //       R1.1 (P1 MMRR-v2.4.0-R1-F1, variant 1): B's Layout write LANDS on
+    //             the server but its response AND the verification GET are lost
+    //             (layoutUnconfirmed=true); a retry C whose Layout PUT the server
+    //             REJECTS before writing (the real 400 of a >2048-rune comment —
+    //             InstructionLayoutCommentMaxRunes, no client-side length guard)
+    //             must NOT resolve B's uncertainty: a later «Выйти без
+    //             сохранения» must not write the stale confirmed state over the
+    //             landed B.
+    //       R1.2 (P1 MMRR-v2.4.0-R1-F1, variant 2): same indeterminate B, then
+    //             retry C whose Layout PUT never reaches the server (garbled
+    //             response WITHOUT route.fetch) while the verification GET
+    //             succeeds and reads back B — the MISMATCH establishes only that
+    //             C did not land; it is not positive evidence about B, so the
+    //             discard must not write the stale confirmed state over B.
+    //       R1.3 (P1 MMRR-v2.4.0-R1-F1 recovery path): after the protected
+    //             rejection a VALID re-save is the positive evidence — it commits
+    //             (layoutUnconfirmed cleared by the committed write), the editor
+    //             closes cleanly and the server holds exactly the re-saved state
+    //             (no permanent editor lock, Owner item 7).
+    //       R1.4 (P1 MMRR-v2.4.0-R1-F3, new foreign block): A's Layout L1
+    //             commits, A's Definition outcome is INDETERMINATE while editor B
+    //             (simulated deterministically Node-side INSIDE the garbling
+    //             handler — the await chain fixes the order, no sleep) commits
+    //             block X + edge + Layout L2; A's verification GET then succeeds
+    //             and returns B's graph AND B's L2. G2 reconciles the MEMBERSHIP
+    //             from that GET but the code ignores the LAYOUT in the same
+    //             response: A's discard must not strip X's committed position/
+    //             comment/edge color while the Definition still contains X.
+    //       R1.5 (P1 MMRR-v2.4.0-R1-F3, changed existing block): the same
+    //             indeterminate-Definition + readable-conflicting-read-back
+    //             sequence, but B changes an EXISTING block's committed position
+    //             and comment (L2): A's discard must not overwrite B's committed
+    //             values with A's stale confirmed ones.
+    //       Owner item 6: NOT extended to full concurrent-editing management —
+    //       the assertions cover the conflict already VISIBLE in the read-back.
+    //       R1.6 (regression guard for the fix): the protected states stay
+    //             per-request honest — a rejection clears nothing, a mismatch
+    //             clears nothing about the EARLIER unknown, and a committed
+    //             write remains the only positive Layout evidence (checked
+    //             inside R1.1/R1.3 flows; this leg pins that the NN.10 single-
+    //             rejection contract is untouched by the fix: one rejection +
+    //             discard of a CLEAN editor keeps the stored metadata).
+    const r1SeedRes = await api('POST', '/api/v1/instructions', Object.assign({}, DEMO_SEED, {
+      name: 'r1_seed',
+      title: 'R1 Release Blocker Fix seed',
+      description: 'Fixture for the MMRR-v2.4.0 final release blocker fix legs (R1-F1 / R1-F3).',
+    }));
+    const r1Seed = r1SeedRes.data;
+    if (!r1Seed || !r1Seed.id) {
+      throw new Error('R1 seed rejected: ' + JSON.stringify(r1SeedRes).slice(0, 300));
+    }
+    const r1Id = r1Seed.id;
+    const r1Comment0 = 'R1 исходный комментарий';
+    const r1CommentB = 'R1 B — landed but unconfirmed';
+    const r1LongC = 'R1 C — '.repeat(411) + 'x'; // 9*411+1 = 3700 runes > 2048
+    const r1Layout0 = {
+      blocks: {
+        input: { x: 100, y: 120, comment: r1Comment0 },
+        query1: { x: 420, y: 120 },
+        condition1: { x: 420, y: 360 },
+        variable1: { x: 740, y: 360 },
+        output: { x: 740, y: 600 },
+      },
+      edges: {
+        'input||query1': { color: 'green' },
+        'query1||condition1': { color: 'red' },
+        'condition1|true|variable1': { color: 'teal' },
+        'variable1||output': { color: 'purple' },
+      },
+      viewport: { zoom: 1, x: 0, y: 0 },
+    };
+    const r1PutLayout = async (layout) => {
+      const r = await api('PUT', '/api/v1/instructions/' + r1Id + '/layout', { layout: layout });
+      if (!r || r.status < 200 || r.status >= 300) {
+        throw new Error('r1PutLayout rejected: ' + JSON.stringify(r).slice(0, 200));
+      }
+    };
+    const r1Stored = async () => (await api('GET', '/api/v1/instructions/' + r1Id)).data;
+    const r1Open = async () => {
+      await page.evaluate(() => window.setLanguage('ru'));
+      await sleep(300);
+      const modalOpen = await page.evaluate(() => {
+        const m = document.getElementById('ins-editor-discard-modal');
+        return !!(m && m.style.display === 'flex');
+      });
+      if (modalOpen) { await page.locator('#ins-editor-discard-modal [data-act="discard"]').click(); await sleep(400); }
+      const alreadyOpen = await page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'flex');
+      if (!alreadyOpen) {
+        await page.evaluate(() => window.navigate('instructions'));
+        await waitFor(async () => (await page.locator('#instructions-body tr').count()) > 0);
+        await page.locator('#instructions-body tr:has(.ins-machine:text-is("r1_seed")) .icon-btn').nth(3).click();
+        await page.waitForFunction(() => document.getElementById('ins-editor-host').style.display === 'flex', null, { timeout: 10000, polling: 100 });
+      }
+      await sleep(400);
+    };
+    const r1RB = { input: { x: 137, y: 211, comment: r1CommentB } };
+    const r1GeomB = async () => {
+      const d = await r1Stored();
+      const b = (d.layout && d.layout.blocks && d.layout.blocks.input) || {};
+      return { x: b.x, y: b.y, comment: typeof b.comment === 'string' ? b.comment : '' };
+    };
+    // A discard attempt that TOLERATES a refusal (kkDiscard waits for the close
+    // and would hang when the contract refuses it): click, modal, discard, then
+    // report the post-state instead of asserting closure.
+    const r1DiscardAttempt = async () => {
+      await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
+      await page.locator('.ins-ed-cancel').click();
+      const modal = await waitFor(async () => page.evaluate(() => {
+        const m = document.getElementById('ins-editor-discard-modal');
+        return !!(m && m.style.display === 'flex');
+      }), 6000);
+      if (modal) await page.locator('#ins-editor-discard-modal [data-act="discard"]').click();
+      await sleep(1200);
+      return page.evaluate(() => ({
+        open: document.getElementById('ins-editor-host').style.display === 'flex',
+        dirty: ((document.querySelector('.ins-ed-state') || {}).className || '').indexOf('is-dirty') >= 0,
+        toasts: Array.from(document.querySelectorAll('.toast')).map((t) => t.textContent),
+      }));
+    };
+    // Cleanup that works under BOTH behaviours (refused discard: editor open with
+    // the draft — restore a valid comment, re-save as the positive evidence, then
+    // close; landed stale write: editor already closed): never leaves routes behind.
+    const r1Recover = async () => {
+      await kkUnrouteAll();
+      const stt = await page.evaluate(() => ({
+        open: document.getElementById('ins-editor-host').style.display === 'flex',
+        dirty: ((document.querySelector('.ins-ed-state') || {}).className || '').indexOf('is-dirty') >= 0,
+      }));
+      if (stt.open && stt.dirty) {
+        await kkComment('input', 'R1 cleanup');
+        await page.locator('.ins-ed-save').click();
+        await waitFor(async () => !((await page.evaluate(() => ((document.querySelector('.ins-ed-state') || {}).className || '').indexOf('is-dirty') >= 0))), 8000);
+        await sleep(400);
+        await closeEditorQuiet();
+      }
+      await page.reload({ waitUntil: 'networkidle' });
+      await page.evaluate(() => window.navigate('instructions'));
+      await waitFor(async () => (await page.locator('#instructions-body tr').count()) > 0);
+    };
+
+    // R1.1 — a rejected retry does not resolve the EARLIER unknown (variant 1)
+    try {
+      await kkFreshPage();
+      await r1PutLayout(r1Layout0);
+      await r1Open();
+      const r1SelB = await kkComment('input', r1CommentB);
+      await kkMoveBlock('input', 137, 211);
+      // Owner fixture correction 2026-12-21 (MMRR-v2.4.0-R1-F1): THREE explicit
+      // phases — 'b' (the initial write B), 'c' (the retry C) and 'discard' —
+      // switched in order, so each phase's server interaction is unambiguous and
+      // separately counted. B's Layout PUT LANDS (route.fetch) then the answer is
+      // garbled → INDETERMINATE; the verification GET is garbled too → the outcome
+      // stays UNCONFIRMED (layoutUnconfirmed=true, the MM.5-proven setup). C's
+      // Layout PUT is CONTINUED to the REAL server, so the client receives the
+      // server's OWN pre-write 400 rejection (layout_comment_too_long) — the
+      // intended «rejected retry» condition, not a garbled answer.
+      let r1Phase1 = 'b';
+      let r1PutB = 0, r1PutC = 0, r1PutDiscard = 0;
+      const r1RouteB = async (route) => {
+        if (r1Phase1 === 'b') { r1PutB++; await route.fetch(); await kkGarble(route); }
+        else if (r1Phase1 === 'c') { r1PutC++; await route.continue(); }
+        else { r1PutDiscard++; await route.continue(); }
+      };
+      const r1RouteGarbleGet = async (route) => { await kkGarble(route); };
+      await page.route('**/api/v1/instructions/*/layout', r1RouteB);
+      await page.route('**/api/v1/instructions/*', r1RouteGarbleGet);
+      await page.locator('.ins-ed-save').click();
+      await sleep(1500);
+      const r1St1 = await page.evaluate(() => ({
+        open: document.getElementById('ins-editor-host').style.display === 'flex',
+        dirty: ((document.querySelector('.ins-ed-state') || {}).className || '').indexOf('is-dirty') >= 0,
+        toasts: Array.from(document.querySelectorAll('.toast')).map((t) => t.textContent),
+      }));
+      const r1UnconfirmedReported = r1St1.toasts.some((t) => /не удалось подтвердить|could not confirm/i.test(t));
+      await page.unroute('**/api/v1/instructions/*', r1RouteGarbleGet);
+      const r1LandedB = await r1GeomB();
+      const r1BLanded = r1LandedB.x === 137 && r1LandedB.y === 211 && r1LandedB.comment === r1CommentB;
+      // C: a >2048-rune comment — the REAL server validation 400 before any write
+      // (layout_comment_too_long; the client has no length guard). The phase is
+      // switched to 'c' BEFORE the save so the Layout PUT is continued to the real
+      // server and the client receives the server's own rejection (Owner fixture
+      // correction 2026-12-21 — the previous fixture left the route in the 'b'
+      // branch, garbling C's answer so the rejection never reached the client).
+      r1Phase1 = 'c';
+      await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
+      const r1SelC = await kkComment('input', r1LongC);
+      await page.locator('.ins-ed-save').click();
+      const r1RejToast = await nnWaitToast(/не удалось сохранить расположение|failed to save the block arrangement/i, 8000);
+      // Owner fixture correction 2026-12-21: verify the server-side conditions
+      // with an INDEPENDENT GET and per-phase request counts — C's forwarded PUT
+      // was rejected pre-write (nothing stored), so the server STILL holds B.
+      const r1PutBAfterC = r1PutB, r1PutCAfterC = r1PutC;
+      const r1ServerAfterC = await r1GeomB();
+      const r1CNotWritten = r1ServerAfterC.x === 137 && r1ServerAfterC.y === 211 && r1ServerAfterC.comment === r1CommentB;
+      const r1St2 = await page.evaluate(() => ({
+        open: document.getElementById('ins-editor-host').style.display === 'flex',
+        dirty: ((document.querySelector('.ins-ed-state') || {}).className || '').indexOf('is-dirty') >= 0,
+      }));
+      // The discard attempt — counted + forwarded, so a destructive write WOULD
+      // reach the server and be observed (the MM.5 observation pattern).
+      r1Phase1 = 'discard';
+      const r1Post1 = await r1DiscardAttempt();
+      const r1AfterB = await r1GeomB();
+      const r1BDestroyed = r1AfterB.x === 100 && r1AfterB.y === 120 && r1AfterB.comment === r1Comment0;
+      // CONTRACT: the landed B survives — the rejection of C proved nothing about
+      // B, so no stale confirmed write may replace it.
+      // Owner fixture correction 2026-12-21: the per-phase request counts and the
+      // independent post-C GET are ADDED to the contract (no existing check is
+      // removed or weakened): B forwarded once and landed (r1PutB=1), C forwarded
+      // once and rejected pre-write (r1PutC=1, r1CNotWritten), the refused discard
+      // sent NO Layout PUT (r1PutDiscard=0).
+      const r11ok = r1SelB && r1SelC && r1UnconfirmedReported && r1BLanded && r1St1.open &&
+        !!r1RejToast && r1St2.open && !r1BDestroyed && r1CNotWritten &&
+        r1PutB === 1 && r1PutCAfterC === 1 && r1PutDiscard === 0 &&
+        r1AfterB.x === 137 && r1AfterB.y === 211 && r1AfterB.comment === r1CommentB;
+      suite.log('R1.1 MMRR-v2.4.0-R1-F1(a rejected retry does not resolve the earlier unknown): B landed on the server but its response+verification GET were lost (unconfirmed); the retry C is REJECTED by the real server validation 400 (>2048-rune comment, pre-write); the later «Выйти без сохранения» must NOT write the stale confirmed state over the landed B — the independent GET must still show B (independent server data, Owner item 5; fixture corrected 2026-12-21: explicit B/C/discard phases, per-phase request counts and an independent post-C GET)',
+        r11ok, JSON.stringify({ r1SelB, r1SelC, r1UnconfirmedReported, r1BLanded, r1PutB, r1PutCAfterC, r1PutDiscard, r1CNotWritten, serverAfterC: r1ServerAfterC, editorOpenAfterSave: r1St1.open, rejToast: !!r1RejToast, editorOpenAfterC: r1St2.open, discardOpen: r1Post1.open, discardDirty: r1Post1.dirty, discardToasts: r1Post1.toasts.map((t) => t.slice(0, 120)), landedB: r1LandedB, afterB: r1AfterB, r1BDestroyed }));
+      await r1Recover();
+    } catch (e) {
+      await r1Recover().catch(() => {});
+      suite.log('R1.1 MMRR-v2.4.0-R1-F1(a) a rejected retry must not unlock a destructive discard over a landed-but-unconfirmed write', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
+    }
+
+    // R1.2 — a mismatching readable read-back does not resolve the earlier unknown (variant 2)
+    try {
+      await kkFreshPage();
+      await r1PutLayout(r1Layout0);
+      await r1Open();
+      const r1SelB2 = await kkComment('input', r1CommentB);
+      await kkMoveBlock('input', 137, 211);
+      // Owner fixture correction 2026-12-21 (MMRR-v2.4.0-R1-F1): THREE explicit
+      // phases — 'b' (the initial write B), 'c' (the retry C) and 'discard'. B's
+      // Layout PUT LANDS (route.fetch) then the answer is garbled → INDETERMINATE.
+      // C's Layout PUT is garbled WITHOUT route.fetch, so it NEVER reaches the
+      // server (the intended «C does not land» condition; the previous fixture left
+      // the route in the 'b' branch, so route.fetch forwarded C and it landed). The
+      // discard phase is CONTINUED so the close-path write is forwarded and observed.
+      let r1Phase2 = 'b';
+      let r1PutB2 = 0, r1PutC2 = 0, r1PutDiscard2 = 0;
+      const r1RouteB2 = async (route) => {
+        if (r1Phase2 === 'b') { r1PutB2++; await route.fetch(); await kkGarble(route); }
+        else if (r1Phase2 === 'c') { r1PutC2++; await kkGarble(route); }
+        else { r1PutDiscard2++; await route.continue(); }
+      };
+      const r1RouteGarbleGet2 = async (route) => { await kkGarble(route); };
+      await page.route('**/api/v1/instructions/*/layout', r1RouteB2);
+      await page.route('**/api/v1/instructions/*', r1RouteGarbleGet2);
+      await page.locator('.ins-ed-save').click();
+      await sleep(1500);
+      await page.unroute('**/api/v1/instructions/*', r1RouteGarbleGet2);
+      const r1LandedB2 = await r1GeomB();
+      const r1BLanded2 = r1LandedB2.x === 137 && r1LandedB2.y === 211 && r1LandedB2.comment === r1CommentB;
+      // C: a VALID different comment; its Layout PUT never reaches the server and
+      // the verification GET succeeds — the server reads back B, a MISMATCH
+      // against C's payload. The mismatch establishes only that C did not land.
+      // The phase is switched to 'c' BEFORE the save so the route garbles C's PUT
+      // WITHOUT route.fetch (Owner fixture correction 2026-12-21 — the previous
+      // fixture left the route in the 'b' branch, so C was forwarded and landed).
+      r1Phase2 = 'c';
+      await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
+      const r1SelC2 = await kkComment('input', 'R1 C2 — черновик');
+      await page.locator('.ins-ed-save').click();
+      await sleep(1800);
+      const r1StC2 = await page.evaluate(() => ({
+        open: document.getElementById('ins-editor-host').style.display === 'flex',
+        dirty: ((document.querySelector('.ins-ed-state') || {}).className || '').indexOf('is-dirty') >= 0,
+        toasts: Array.from(document.querySelectorAll('.toast')).map((t) => t.textContent),
+      }));
+      // Owner fixture correction 2026-12-21: an INDEPENDENT GET right after C's
+      // save confirms C never reached the server (the server still holds B) and
+      // the per-phase request counts — C's PUT was counted at the route but not
+      // forwarded (r1PutC2=1, r1CNotWritten2=true).
+      const r1PutBAfterC2 = r1PutB2, r1PutCAfterC2 = r1PutC2;
+      const r1ServerAfterC2 = await r1GeomB();
+      const r1CNotWritten2 = r1ServerAfterC2.x === 137 && r1ServerAfterC2.y === 211 && r1ServerAfterC2.comment === r1CommentB;
+      r1Phase2 = 'discard';
+      const r1Post2 = await r1DiscardAttempt();
+      const r1AfterB2 = await r1GeomB();
+      const r1BDestroyed2 = r1AfterB2.x === 100 && r1AfterB2.y === 120 && r1AfterB2.comment === r1Comment0;
+      // CONTRACT: B survives the mismatching read-back — it is not positive
+      // evidence about the EARLIER unknown, so no stale write may replace it.
+      // Owner fixture correction 2026-12-21: per-phase request counts and the
+      // independent post-C GET are ADDED (no existing check removed/weakened):
+      // B forwarded once and landed (r1PutB2=1), C garbled at the route but never
+      // forwarded (r1PutC2=1, r1CNotWritten2), the discard forwarded once and wrote
+      // the promoted B (r1PutDiscard2=1).
+      const r12ok = r1SelB2 && r1SelC2 && r1BLanded2 && r1StC2.open &&
+        !r1BDestroyed2 && r1CNotWritten2 &&
+        r1PutB2 === 1 && r1PutCAfterC2 === 1 && r1PutDiscard2 === 1 &&
+        r1AfterB2.x === 137 && r1AfterB2.y === 211 && r1AfterB2.comment === r1CommentB;
+      suite.log('R1.2 MMRR-v2.4.0-R1-F1(b an indeterminate retry with a MISMATCHING readable read-back): C\'s Layout PUT never reaches the server and the verification GET reads back the landed B — the mismatch proves only that C did not land, never that the earlier unknown B did not land; the discard must not write the stale confirmed state over B (independent server data, Owner item 5; fixture corrected 2026-12-21: explicit B/C/discard phases, per-phase request counts and an independent post-C GET)',
+        r12ok, JSON.stringify({ r1SelB2, r1SelC2, r1BLanded2, r1PutB2, r1PutCAfterC2, r1PutDiscard2, r1CNotWritten2, serverAfterC: r1ServerAfterC2, editorOpenAfterC: r1StC2.open, toasts: r1StC2.toasts.map((t) => t.slice(0, 120)), discardOpen: r1Post2.open, discardDirty: r1Post2.dirty, landedB: r1LandedB2, afterB: r1AfterB2, r1BDestroyed2 }));
+      await r1Recover();
+    } catch (e) {
+      await r1Recover().catch(() => {});
+      suite.log('R1.2 MMRR-v2.4.0-R1-F1(b a mismatching read-back must not unlock a destructive discard over the earlier landed-but-unconfirmed write', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
+    }
+
+    // R1.3 — the verified recovery path: a valid re-save is the positive evidence
+    try {
+      await kkFreshPage();
+      await r1PutLayout(r1Layout0);
+      await r1Open();
+      const r1SelB3 = await kkComment('input', r1CommentB);
+      await kkMoveBlock('input', 137, 211);
+      let r1Put3 = 0;
+      let r1Phase3 = 'b';
+      const r1RouteB3 = async (route) => {
+        r1Put3++;
+        if (r1Phase3 === 'b') {
+          await route.fetch();
+          await kkGarble(route);
+        } else {
+          await route.continue();
+        }
+      };
+      const r1RouteGarbleGet3 = async (route) => { await kkGarble(route); };
+      await page.route('**/api/v1/instructions/*/layout', r1RouteB3);
+      await page.route('**/api/v1/instructions/*', r1RouteGarbleGet3);
+      await page.locator('.ins-ed-save').click();
+      await sleep(1500);
+      await page.unroute('**/api/v1/instructions/*', r1RouteGarbleGet3);
+      // The protected rejection first (the real 400 of the over-long comment):
+      // under the contract the uncertainty SURVIVES it.
+      const r1SelC3 = await kkComment('input', r1LongC);
+      await page.locator('.ins-ed-save').click();
+      await nnWaitToast(/не удалось сохранить расположение|failed to save the block arrangement/i, 8000);
+      // RECOVERY: a VALID re-save — the committed Layout write is the positive
+      // evidence that clears the uncertainty (no permanent lock, Owner item 7).
+      const r1SelR = await kkComment('input', 'R1 recovery — принято');
+      r1Phase3 = 'discard'; // the recovery save's Layout PUT is forwarded (committed)
+      await page.locator('.ins-ed-save').click();
+      await waitFor(async () => !((await page.evaluate(() => ((document.querySelector('.ins-ed-state') || {}).className || '').indexOf('is-dirty') >= 0))), 10000);
+      const r1RecState = await page.evaluate(() => ({
+        open: document.getElementById('ins-editor-host').style.display === 'flex',
+        dirty: ((document.querySelector('.ins-ed-state') || {}).className || '').indexOf('is-dirty') >= 0,
+        toasts: Array.from(document.querySelectorAll('.toast')).map((t) => t.textContent),
+      }));
+      // A clean close now proceeds (no refusal): the camera auto-save and the
+      // committed state are what the server holds.
+      await page.locator('.ins-ed-cancel').click();
+      await waitFor(async () => page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none'), 8000);
+      await sleep(300);
+      const r1AfterR = await r1GeomB();
+      const r1Recovered = r1AfterR.comment === 'R1 recovery — принято' && r1AfterR.x === 137 && r1AfterR.y === 211;
+      const r13ok = r1SelB3 && r1SelC3 && r1SelR && r1RecState.open && !r1RecState.dirty && r1Recovered;
+      suite.log('R1.3 MMRR-v2.4.0-R1-F1 recovery path (Owner item 7): after the protected rejection of the over-long retry, a VALID re-save is the positive evidence — it commits, clears the uncertainty, the editor closes cleanly and the server holds exactly the re-saved confirmed state (no permanent editor lock)',
+        r13ok, JSON.stringify({ r1SelB3, r1SelC3, r1SelR, r1Put3, recOpen: r1RecState.open, recDirty: r1RecState.dirty, recToasts: r1RecState.toasts.map((t) => t.slice(0, 120)), afterRecovery: r1AfterR, r1Recovered }));
+      await r1Recover();
+    } catch (e) {
+      await r1Recover().catch(() => {});
+      suite.log('R1.3 MMRR-v2.4.0-R1-F1 recovery: a valid re-save clears the protected uncertainty and the editor is never permanently locked', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
+    }
+
+    // R1.4 — a readable conflicting read-back (foreign block X): the discard must not strip it
+    try {
+      await kkFreshPage();
+      await r1PutLayout(r1Layout0);
+      await r1Open();
+      // A's own draft edit so the close needs the dirty guard + discard dialog.
+      const r1SelA4 = await kkComment('query1', 'R1.4 A — черновик');
+      let r1Put4 = 0;
+      let r1Phase4 = 'save';
+      // A's Definition PUT: forwarded (it lands), the foreign editor B commits
+      // INSIDE this handler (the await chain fixes the order deterministically),
+      // then the answer is garbled → A's Definition outcome INDETERMINATE.
+      const r1RouteDef4 = async (route) => {
+        const req = route.request();
+        if (req.method() === 'PUT') {
+          await route.fetch();
+          // Editor B (Node-side, the same API its save would use): add block X +
+          // its edge, commit the Definition, then commit Layout L2 (X's position,
+          // X's comment, X's edge colour, and a changed existing entry).
+          const d0 = await r1Stored();
+          const bX = { id: 'r1x', type: 'goalm.logic.set_variable', config: { name: 'r1x_var', value: '9' } };
+          const blocksB = (d0.blocks || []).concat([bX]);
+          const edgesB = (d0.edges || []).concat([{ from: 'variable1', to: 'r1x' }]);
+          await api('PUT', '/api/v1/instructions/' + r1Id, Object.assign({}, d0, {
+            name: 'r1_seed', title: 'R1 Release Blocker Fix seed', description: d0.description,
+            inputs: d0.inputs, output: d0.output, blocks: blocksB, edges: edgesB,
+            execution: d0.execution, agent_visible: !!d0.agent_visible,
+          }));
+          const l2 = JSON.parse(JSON.stringify(r1Layout0));
+          l2.blocks.r1x = { x: 1044, y: 840, comment: 'R1.4 X — подтверждено B' };
+          l2.blocks.variable1 = { x: 760, y: 380, comment: 'R1.4 B — изменён existing' };
+          l2.edges['variable1||r1x'] = { color: 'blue' };
+          await api('PUT', '/api/v1/instructions/' + r1Id + '/layout', { layout: l2 });
+          await kkGarble(route);
+        } else {
+          await route.continue(); // the verification GET reads the REAL server state (B's graph + L2)
+        }
+      };
+      await page.route('**/api/v1/instructions/*', r1RouteDef4);
+      await page.route('**/api/v1/instructions/*/layout', async (route) => { r1Put4++; await route.continue(); });
+      await page.locator('.ins-ed-save').click();
+      await sleep(2500);
+      const r1St4 = await page.evaluate(() => ({
+        open: document.getElementById('ins-editor-host').style.display === 'flex',
+        dirty: ((document.querySelector('.ins-ed-state') || {}).className || '').indexOf('is-dirty') >= 0,
+        toasts: Array.from(document.querySelectorAll('.toast')).map((t) => t.textContent),
+      }));
+      await page.unroute('**/api/v1/instructions/*', r1RouteDef4);
+      // Independent read of the server state AFTER the reconciliation: the graph
+      // holds X (B's committed Definition) and the Layout holds L2.
+      const r1Mid4 = await r1Stored();
+      const r1MidHasX = (r1Mid4.blocks || []).some((b) => b.id === 'r1x');
+      const r1MidL2x = ((r1Mid4.layout || {}).blocks || {}).r1x || {};
+      const r1MidPre = r1MidL2x.x === 1044 && r1MidL2x.y === 840 && r1MidL2x.comment === 'R1.4 X — подтверждено B';
+      // A's discard attempt (counted + forwarded — a destructive write reaches
+      // the server and is observed).
+      const r1Post4 = await r1DiscardAttempt();
+      const r1After4 = await r1Stored();
+      const a4 = (r1After4.layout || {}).blocks || {};
+      const e4 = (r1After4.layout || {}).edges || {};
+      const r1XStripped = !a4.r1x;
+      const r1XEdgeStripped = !e4['variable1||r1x'];
+      const r1Var1Overwritten = a4.variable1 && !(a4.variable1.x === 760 && a4.variable1.y === 380);
+      const r1DefKeptX4 = (r1After4.blocks || []).some((b) => b.id === 'r1x');
+      // CONTRACT: the foreign committed metadata survives A's discard — X's
+      // position+comment, X's edge colour and B's changed existing entry.
+      const r14ok = r1SelA4 && r1St4.open && r1MidHasX && r1MidPre && r1DefKeptX4 &&
+        a4.r1x && a4.r1x.x === 1044 && a4.r1x.y === 840 && a4.r1x.comment === 'R1.4 X — подтверждено B' &&
+        e4['variable1||r1x'] && e4['variable1||r1x'].color === 'blue' &&
+        a4.variable1 && a4.variable1.x === 760 && a4.variable1.y === 380 && a4.variable1.comment === 'R1.4 B — изменён existing';
+      suite.log('R1.4 MMRR-v2.4.0-R1-F3(a foreign block X): A\'s Layout L1 commits, A\'s Definition outcome is INDETERMINATE while editor B commits X+edge+Layout L2; A\'s verification GET succeeds and returns B\'s graph AND L2 — G2 reconciles the membership but the discard must not strip X\'s committed position/comment/edge colour or B\'s changed existing entry while the Definition still contains X (independent server data, Owner item 6)',
+        r14ok, JSON.stringify({ r1SelA4, r1Put4, editorOpen: r1St4.open, toasts: r1St4.toasts.map((t) => t.slice(0, 120)), discardOpen: r1Post4.open, midHasX: r1MidHasX, midL2: r1MidPre, afterX: a4.r1x || null, afterEdge: e4['variable1||r1x'] || null, afterVar1: a4.variable1 || null, defKeptX: r1DefKeptX4, r1XStripped, r1XEdgeStripped, r1Var1Overwritten }));
+      await r1Recover();
+    } catch (e) {
+      await r1Recover().catch(() => {});
+      suite.log('R1.4 MMRR-v2.4.0-R1-F3(a a readable conflicting read-back: the discard must not strip a foreign committed block or overwrite its changed entries', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
+    }
+
+    // R1.5 — the same conflict with a CHANGED EXISTING block (no foreign key)
+    try {
+      await kkFreshPage();
+      await r1PutLayout(r1Layout0);
+      await r1Open();
+      const r1SelA5 = await kkComment('query1', 'R1.5 A — черновик');
+      let r1Phase5 = 'save';
+      const r1RouteDef5 = async (route) => {
+        const req = route.request();
+        if (req.method() === 'PUT') {
+          await route.fetch();
+          // Editor B (Node-side): change the EXISTING block variable1's committed
+          // position+comment and commit Layout L2 — no foreign membership.
+          const d0 = await r1Stored();
+          await api('PUT', '/api/v1/instructions/' + r1Id, Object.assign({}, d0, {
+            name: 'r1_seed', title: 'R1 Release Blocker Fix seed', description: d0.description,
+            inputs: d0.inputs, output: d0.output, blocks: d0.blocks, edges: d0.edges,
+            execution: d0.execution, agent_visible: !!d0.agent_visible,
+          }));
+          const l2 = JSON.parse(JSON.stringify(r1Layout0));
+          l2.blocks.variable1 = { x: 760, y: 380, comment: 'R1.5 B — изменён existing' };
+          l2.blocks.output = { x: 745, y: 610 };
+          await api('PUT', '/api/v1/instructions/' + r1Id + '/layout', { layout: l2 });
+          await kkGarble(route);
+        } else {
+          await route.continue();
+        }
+      };
+      await page.route('**/api/v1/instructions/*', r1RouteDef5);
+      await page.route('**/api/v1/instructions/*/layout', async (route) => { r1Phase5 = 'x'; await route.continue(); });
+      await page.locator('.ins-ed-save').click();
+      await sleep(2500);
+      await page.unroute('**/api/v1/instructions/*', r1RouteDef5);
+      const r1Mid5 = await r1Stored();
+      const r1MidVar5 = ((r1Mid5.layout || {}).blocks || {}).variable1 || {};
+      const r1MidL25 = r1MidVar5.x === 760 && r1MidVar5.y === 380 && r1MidVar5.comment === 'R1.5 B — изменён existing';
+      const r1Post5 = await r1DiscardAttempt();
+      const r1After5 = await r1Stored();
+      const a5 = (r1After5.layout || {}).blocks || {};
+      // CONTRACT: B's committed change to the EXISTING block survives A's discard.
+      const r15ok = r1SelA5 && r1MidL25 &&
+        a5.variable1 && a5.variable1.x === 760 && a5.variable1.y === 380 && a5.variable1.comment === 'R1.5 B — изменён existing' &&
+        a5.output && a5.output.x === 745 && a5.output.y === 610;
+      suite.log('R1.5 MMRR-v2.4.0-R1-F3(b a changed EXISTING block): the same indeterminate-Definition + readable-conflicting-read-back sequence — B commits a changed position+comment for variable1 and a moved output; A\'s discard must not overwrite them with A\'s stale confirmed values (independent server data, Owner item 6)',
+        r15ok, JSON.stringify({ r1SelA5, editorOpen5: r1Post5.open, midL2: r1MidL25, afterVar1: a5.variable1 || null, afterOutput: a5.output || null }));
+      await r1Recover();
+    } catch (e) {
+      await r1Recover().catch(() => {});
+      suite.log('R1.5 MMRR-v2.4.0-R1-F3(b a readable conflicting read-back: the discard must not overwrite another editor\'s committed change to an existing block', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
+    }
+
+    await api('DELETE', '/api/v1/instructions/' + r1Id);
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.evaluate(() => window.navigate('instructions'));
+    await waitFor(async () => (await page.locator('#instructions-body tr').count()) > 0);
+
     await api('DELETE', '/api/v1/instructions/' + nnId);
     await page.reload({ waitUntil: 'networkidle' });
     await page.evaluate(() => window.navigate('instructions'));

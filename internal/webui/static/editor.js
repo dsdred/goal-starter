@@ -211,6 +211,20 @@
             // to the Definition channel). Cleared by any committed Definition
             // write or a readable read-back; false on a fresh open.
             definitionUnconfirmed: false,
+            // MMRR-v2.4.0-R1-F1 (Owner Release Blocker Fix, 2026-12-21): the accepted
+            // payload + send facts of the LAST Layout write whose outcome stayed
+            // UNCONFIRMED (unreadable response AND failed verification GET, or a
+            // later outcome about a DIFFERENT request). Positive evidence only ever
+            // resolves it: a committed write, a full-payload match against the
+            // server read-back, or an explicit reconcile after a confirmed conflict.
+            pendingUnconfirmedLayout: null,
+            // MMRR-v2.4.0-R1-F3 (Owner Release Blocker Fix, 2026-12-21): true when
+            // the readable read-back after an indeterminate Definition outcome
+            // proved the server's stored Layout CONFLICTS with the accepted
+            // payload (another writer committed a different arrangement). The
+            // destructive discard write is refused while it stands; a committed
+            // Layout write clears it. False on a fresh open.
+            layoutConflict: false,
             // ARB-01 (MMRR-06 Cycle F, Owner 2026-12-19): the server-confirmed
             // Layout snapshot — the keyset the server ACTUALLY holds,
             // independent of the draft graph. A discard («Выйти без сохранения»)
@@ -1451,6 +1465,11 @@
         const defBody = JSON.stringify(defPayload);
         st.saving = true;
         updateTopBar();
+        // MMRR-v2.4.0-R1-F3: the accepted Layout payload of THIS save, captured
+        // for the Definition catch's conflict check (lay is block-scoped inside
+        // the try). It is assigned only after the Layout write commits; the
+        // catch that consumes it can only run after that assignment.
+        let acceptedLayout = null;
         try {
             // Layout first, then the Definition: a rejected semantic write must
             // not leave stored coordinates describing a graph that is gone.
@@ -1460,6 +1479,10 @@
             // replaced while the write was in flight) stops here — nothing is
             // read, written or reported.
             if (session !== st) return false;
+            // MMRR-v2.4.0-R1-F3: the accepted payload of THIS Layout write, for
+            // the Definition catch's conflict check (only ever consumed there,
+            // which can run after a committed write — see below).
+            acceptedLayout = lay.accepted;
             if (lay.state !== 'committed') {
                 // Cycle G / G1 (MMRR-06 re-confirmation, R01-F1, Owner
                 // 2026-12-20): a REJECTED Layout write is definitively NOT the
@@ -1475,7 +1498,17 @@
                 // with its reason on EVERY branch; the editor stays open with
                 // the draft.
                 if (lay.state === 'rejected') {
-                    st.layoutUnconfirmed = false;
+                    // MMRR-v2.4.0-R1-F1 (Owner Release Blocker Fix): the rejection
+                    // is definitive evidence about THIS request only — it proves
+                    // nothing about an EARLIER Layout write whose outcome is still
+                    // unknown (the R1.1/R1.2 counterexamples). The rejection is
+                    // reported on EVERY branch (ARB-04), but the unconfirmed flag
+                    // of the EARLIER write SURVIVES it and is resolved only by
+                    // positive evidence: a committed write, a full-payload match,
+                    // or a readable read-back that provably carries the accepted
+                    // bytes. Without the survival the later discard would write the
+                    // stale confirmed snapshot over the still-unknown landed write.
+                    if (!st.pendingUnconfirmedLayout) st.layoutUnconfirmed = false;
                     toast(tr('editor.err.layout_save') + errReason(lay.err), 'error');
                     return false;
                 }
@@ -1508,6 +1541,10 @@
                         st.autoLayoutGen, lay.send.genAtSend,
                         lay.send.baselineExistedAtSend, lay.accepted.geom);
                     st.layoutUnconfirmed = false;
+                    // MMRR-v2.4.0-R1-F1: the full-payload match is positive
+                    // evidence — any pending uncertainty about an EARLIER write
+                    // is resolved by this promotion and must not linger.
+                    st.pendingUnconfirmedLayout = null;
                     toast(tr('editor.save.unconfirmed'), 'error');
                 } else if (landed === false) {
                     // A DIFFERENT arrangement is on the server: the write
@@ -1518,8 +1555,42 @@
                     // categorical LAYOUT statement is true here (the ARB-05
                     // categorical-denial rule governs the DEFINITION channel,
                     // whose matrix is untouched).
-                    st.layoutUnconfirmed = false;
-                    toast(tr('editor.err.layout_save') + errReason(lay.err), 'error');
+                    // MMRR-v2.4.0-R1-F1: the mismatch establishes that THIS
+                    // request did not land — and the readable read-back is the
+                    // server's COMPLETE current state, so it ALSO resolves any
+                    // PENDING capture from an EARLIER unconfirmed write: when
+                    // the server provably carries the pending payload the
+                    // earlier write landed and the promotion is positive
+                    // evidence (the R1.2 counterexample — the read-back shows
+                    // the earlier landed arrangement, a mismatch against the
+                    // retry); when it does not, the pending write is provably
+                    // not on the server and the uncertainty resolves as
+                    // not-written (MM.4 — the discard target stays correct).
+                    // Only an UNREADABLE read-back (landed === null) leaves the
+                    // pending uncertainty standing.
+                    const pending = st.pendingUnconfirmedLayout;
+                    if (pending) {
+                        if (serverCarriesPayload(server, pending.accepted) === true) {
+                            st.storedComments = pending.accepted.comments;
+                            st.storedEdgeColors = pending.accepted.colors;
+                            st.confirmedLayout = {
+                                blocks: deepCopy(pending.accepted.payload.blocks),
+                                edges: deepCopy(pending.accepted.payload.edges || {})
+                            };
+                            st.autoLayoutBaseline = reBaselineCommitted(
+                                st.autoLayoutGen, pending.send.genAtSend,
+                                pending.send.baselineExistedAtSend, pending.accepted.geom);
+                            st.layoutUnconfirmed = false;
+                            st.pendingUnconfirmedLayout = null;
+                            toast(tr('editor.save.unconfirmed'), 'error');
+                        } else {
+                            st.layoutUnconfirmed = false;
+                            toast(tr('editor.err.layout_save') + errReason(lay.err), 'error');
+                        }
+                    } else {
+                        st.layoutUnconfirmed = false;
+                        toast(tr('editor.err.layout_save') + errReason(lay.err), 'error');
+                    }
                 } else {
                     // The verification GET failed (matrix A8): the outcome
                     // stays UNCONFIRMED — keep the draft, keep the editor open,
@@ -1528,12 +1599,26 @@
                     // later discard is REFUSED rather than blindly overwriting
                     // the server (MM.5 / Owner clarification 2026-12-17).
                     st.layoutUnconfirmed = true;
+                    // MMRR-v2.4.0-R1-F1: capture the accepted payload + send facts
+                    // of THIS unconfirmed write. A later retry's outcome (rejection,
+                    // mismatch) is evidence about the RETRY only and must never clear
+                    // this flag; the capture records WHAT the unresolved uncertainty
+                    // is about, and positive evidence (a committed write or a
+                    // full-payload match) is the only resolver.
+                    st.pendingUnconfirmedLayout = { accepted: lay.accepted, send: lay.send };
                     toast(tr('editor.save.unconfirmed'), 'error');
                 }
                 return false;
             }
             // The Layout write is confirmed: clear any prior unverifiable flag.
             st.layoutUnconfirmed = false;
+            // MMRR-v2.4.0-R1-F1 / R1-F3: a committed Layout write is POSITIVE
+            // EVIDENCE — the server provably holds exactly the accepted payload.
+            // Any pending uncertainty about an earlier write is resolved by it,
+            // and any earlier detected Layout conflict is superseded by the
+            // committed arrangement (the close-path write shares this branch).
+            st.pendingUnconfirmedLayout = null;
+            st.layoutConflict = false;
             const res = await api('/instructions/' + st.id, {
                 method: 'PUT',
                 // ARB-02: the body was serialized BEFORE the first await — the
@@ -1589,6 +1674,23 @@
                     if (e && e.from && e.to) st.knownEdges[edgeKey(e)] = true;
                 });
                 st.definitionUnconfirmed = false;
+                // MMRR-v2.4.0-R1-F3 (Owner Release Blocker Fix): the readable
+                // read-back is AUTHORITATIVE for the LAYOUT channel too. When the
+                // server's stored layout does NOT provably carry the accepted
+                // payload, another writer changed it while this Definition write
+                // was indeterminate (foreign entries, changed coordinates or
+                // comments, a changed edge colour) — the discard's wholesale PUT
+                // would strip or overwrite those committed changes with the stale
+                // confirmed snapshot. The conflict is DETECTED here and the
+                // destructive write is REFUSED at the close guard until a
+                // committed Layout write supersedes it (Owner item 7: a detected
+                // conflict forbids the stale write; the editor stays open with
+                // the draft and a clear message). This catch only runs after a
+                // COMMITTED Layout write, so acceptedLayout is always the payload
+                // the server provably held a moment ago.
+                if (serverCarriesPayload(server, acceptedLayout) !== true) {
+                    st.layoutConflict = true;
+                }
             } else {
                 st.definitionUnconfirmed = true;
             }
@@ -1667,6 +1769,17 @@
         // the stale pending baseline. Refuse the close: keep the draft, keep the
         // editor open and warn instead — no destructive Layout PUT is sent.
         if (action === 'discard' && st.layoutUnconfirmed) {
+            toast(tr('editor.save.unconfirmed'), 'error');
+            return;
+        }
+        // MMRR-v2.4.0-R1-F3 (Owner Release Blocker Fix): the server's Layout was
+        // read back CONFLICTING with the accepted payload after an indeterminate
+        // Definition outcome — another writer's committed arrangement is on the
+        // server. The destructive discard write is REFUSED with the same pattern
+        // as the two refusals above: the draft and the editor stay open, a clear
+        // warning is shown, and no stale Layout PUT is sent. A committed Layout
+        // write (the next «Сохранить») supersedes the conflict.
+        if (action === 'discard' && st.layoutConflict) {
             toast(tr('editor.save.unconfirmed'), 'error');
             return;
         }
@@ -1849,6 +1962,10 @@
             blocks: deepCopy((def.layout && def.layout.blocks) || {}),
             edges: deepCopy((def.layout && def.layout.edges) || {})
         };
+        // MMRR-v2.4.0-R1-F1 / R1-F3: a fresh open carries NO pending unconfirmed
+        // Layout write and NO detected Layout conflict.
+        st.pendingUnconfirmedLayout = null;
+        st.layoutConflict = false;
         st.knownBlocks = {};
         st.blocks.forEach(function (b) { st.knownBlocks[b.id] = true; });
         st.knownEdges = {};
