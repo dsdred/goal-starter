@@ -9793,6 +9793,326 @@ async function main() {
       suite.log('R2.7 D-1 an unexplained readable server state must refuse the destructive write (recovery = re-save or reload)', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
     }
 
+    // ── SECTION R3 — CLP-FINAL-FIX (Owner «CLP Confirmation — Final decisions +
+    //    CLP-FINAL-FIX authorization», 2026-12-22; the independent Codex
+    //    confirmation CLP-CONFIRMATION-FINAL.md: I-1/I-4 VIOLATED — the trim()
+    //    inside serverCarriesPayload let a landed "note " match a never-landed
+    //    "note"; I-5 INSUFFICIENT EVIDENCE — the Owner RU body was never
+    //    independently compared verbatim and the close-phase counter covered
+    //    Layout only). R3.1–R3.3 are the I-1/I-4 regression discriminators
+    //    (RED on the published bytes); R3.4–R3.6 are PRESERVATION legs that
+    //    PASS on both arms by design (Owner item 5) and close the I-5 evidence
+    //    gap. Every comparison below is an EXACT string comparison without
+    //    normalization; every server read is an independent Node-side GET. ──
+    const R3_CANON_TITLE = 'Не удалось подтвердить состояние инструкции';
+    const R3_CANON_BODY = 'Данные на сервере могли измениться. При выходе без сохранения локальные изменения и текущее положение камеры будут потеряны. Данные на сервере останутся без изменений.';
+    const R3_CANON_STAY = 'Остаться';
+    const R3_CANON_EXIT = 'Выйти без сохранения';
+    const r3CommentText = async (blockId) => {
+      const d = await r1Stored();
+      const b = ((d.layout || {}).blocks || {})[blockId] || {};
+      return typeof b.comment === 'string' ? b.comment : (b.comment === undefined || b.comment === null ? '' : String(b.comment));
+    };
+
+    // R3.1 — the trailing-space discriminator (I-1/I-4): the landed B comment
+    //        "note " must NOT be falsely equated with the never-landed D "note"
+    try {
+      await kkFreshPage();
+      await r1PutLayout(r1Layout0);
+      await r1Open();
+      const r3SelB = await kkComment('input', 'note ');
+      await kkMoveBlock('input', 137, 211);
+      let r3Phase = 'b';
+      let r3PutB = 0, r3PutD = 0, r3PutDiscard = 0;
+      const r3Route = async (route) => {
+        if (r3Phase === 'b') { r3PutB++; await route.fetch(); await kkGarble(route); }
+        else if (r3Phase === 'd') { r3PutD++; await kkGarble(route); }
+        else { r3PutDiscard++; await route.continue(); }
+      };
+      const r3GarbleGet = async (route) => { await kkGarble(route); };
+      await page.route('**/api/v1/instructions/*/layout', r3Route);
+      await page.route('**/api/v1/instructions/*', r3GarbleGet);
+      await page.locator('.ins-ed-save').click();
+      await sleep(1500);
+      // D: the comment differs from the landed B ONLY by the trailing space —
+      // the PUT NEVER lands (garbled inside the handler, the R2.1 D pattern)
+      // and the verification GET is READABLE (it returns the landed B). The
+      // trim() comparator of the published bytes equates "note " with "note"
+      // → a FALSE promotion of D clears the uncertainty and deletes the
+      // retained B capture; the fix compares verbatim → mismatch → B is
+      // positively identified → promotion.
+      r3Phase = 'd';
+      await page.unroute('**/api/v1/instructions/*', r3GarbleGet);
+      const r3SelD = await kkComment('input', 'note');
+      await page.locator('.ins-ed-save').click();
+      await sleep(1500);
+      const r3Mid = await r1GeomB();
+      const r3BLanded = r3Mid.x === 137 && r3Mid.y === 211 && r3Mid.comment === 'note ';
+      // The discard attempt — counted + forwarded, so a destructive write WOULD
+      // reach the server and be observed (the R1.1 observation pattern).
+      r3Phase = 'discard';
+      const r3Post = await r1DiscardAttempt();
+      const r3After = await r1GeomB();
+      const r331ok = !!(r3SelB && r3SelD && r3BLanded && r3PutB === 1 && r3PutD === 1 &&
+        r3PutDiscard === 1 && !r3Post.open &&
+        r3After.x === 137 && r3After.y === 211 && r3After.comment === 'note ');
+      suite.log('R3.1 [CLP-FINAL-FIX I-1/I-4 discriminator] the landed B comment "note " (trailing space) survives the whole chain: B landed (response+GET lost); the never-landed D "note" (trailing space REMOVED — the only difference) is verified by a READABLE independent GET against B; the verbatim comparison must NOT falsely promote D (pre-fix trim() did: D became stored+confirmed, B was deleted, the uncertainty cleared); B is positively identified and promoted; the discard must carry B — the server holds the EXACT string "note " after the discard PUT (exact comparison, no normalization; independent server data)',
+        r331ok, JSON.stringify({ r3SelB, r3SelD, r3BLanded, r3PutB, r3PutD, r3PutDiscard, discardOpen: r3Post.open, safeExitSeen: !!r3Post.safeExitSeen, midB: r3Mid, afterB: r3After }));
+      await r1Recover();
+    } catch (e) {
+      await r1Recover().catch(() => {});
+      suite.log('R3.1 [CLP-FINAL-FIX I-1/I-4 discriminator] a trailing-space-different comment must never falsely confirm and unlock the destructive discard', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
+    }
+
+    // R3.2 — the leading-space / newline discriminators (I-1/I-4 class)
+    try {
+      await kkFreshPage();
+      await r1PutLayout(r1Layout0);
+      await r1Open();
+      const r3SelB2 = await kkComment('input', ' note');
+      await kkMoveBlock('input', 137, 211);
+      let r3Phase2 = 'b';
+      let r3PutB2 = 0, r3PutD2 = 0, r3PutDiscard2 = 0;
+      const r3Route2 = async (route) => {
+        if (r3Phase2 === 'b') { r3PutB2++; await route.fetch(); await kkGarble(route); }
+        else if (r3Phase2 === 'd') { r3PutD2++; await kkGarble(route); }
+        else { r3PutDiscard2++; await route.continue(); }
+      };
+      const r3GarbleGet2 = async (route) => { await kkGarble(route); };
+      await page.route('**/api/v1/instructions/*/layout', r3Route2);
+      await page.route('**/api/v1/instructions/*', r3GarbleGet2);
+      await page.locator('.ins-ed-save').click();
+      await sleep(1500);
+      r3Phase2 = 'd';
+      await page.unroute('**/api/v1/instructions/*', r3GarbleGet2);
+      const r3SelD2 = await kkComment('input', 'note');
+      await page.locator('.ins-ed-save').click();
+      await sleep(1500);
+      const r3Mid2 = await r1GeomB();
+      const r3BLanded2 = r3Mid2.x === 137 && r3Mid2.y === 211 && r3Mid2.comment === ' note';
+      r3Phase2 = 'discard';
+      const r3Post2 = await r1DiscardAttempt();
+      const r3After2 = await r1GeomB();
+      const r332ok = !!(r3SelB2 && r3SelD2 && r3BLanded2 && r3PutB2 === 1 && r3PutD2 === 1 &&
+        r3PutDiscard2 === 1 && !r3Post2.open &&
+        r3After2.x === 137 && r3After2.y === 211 && r3After2.comment === ' note');
+      suite.log('R3.2 [CLP-FINAL-FIX I-1/I-4 discriminator] the leading-space class: the landed B comment " note" survives the never-landed D "note" (leading space removed) verified by a READABLE independent GET; the verbatim comparison must not falsely promote D; the server holds the EXACT string " note" after the discard PUT (exact comparison, no normalization; independent server data)',
+        r332ok, JSON.stringify({ r3SelB2, r3SelD2, r3BLanded2, r3PutB2, r3PutD2, r3PutDiscard2, discardOpen: r3Post2.open, midB: r3Mid2, afterB: r3After2 }));
+      await r1Recover();
+    } catch (e) {
+      await r1Recover().catch(() => {});
+      suite.log('R3.2 [CLP-FINAL-FIX I-1/I-4 discriminator] a leading-space-different comment must never falsely confirm and unlock the destructive discard', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
+    }
+
+    // R3.3 — the newline discriminator + the actual server comment surviving a
+    //        subsequent discard (Owner item 4, scenario 3). The pair differs by
+    // a TRAILING NEWLINE — exactly the class trim() hides (an INTERNAL newline
+    // difference would survive trim() and discriminate nothing).
+    try {
+      await kkFreshPage();
+      await r1PutLayout(r1Layout0);
+      await r1Open();
+      const r3SelB3 = await kkComment('input', 'note\n');
+      await kkMoveBlock('input', 137, 211);
+      let r3Phase3 = 'b';
+      let r3PutB3 = 0, r3PutD3 = 0, r3PutDiscard3 = 0;
+      const r3Route3 = async (route) => {
+        if (r3Phase3 === 'b') { r3PutB3++; await route.fetch(); await kkGarble(route); }
+        else if (r3Phase3 === 'd') { r3PutD3++; await kkGarble(route); }
+        else { r3PutDiscard3++; await route.continue(); }
+      };
+      const r3GarbleGet3 = async (route) => { await kkGarble(route); };
+      await page.route('**/api/v1/instructions/*/layout', r3Route3);
+      await page.route('**/api/v1/instructions/*', r3GarbleGet3);
+      await page.locator('.ins-ed-save').click();
+      await sleep(1500);
+      r3Phase3 = 'd';
+      await page.unroute('**/api/v1/instructions/*', r3GarbleGet3);
+      const r3SelD3 = await kkComment('input', 'note');
+      await page.locator('.ins-ed-save').click();
+      await sleep(1500);
+      const r3Mid3 = await r1GeomB();
+      const r3BLanded3 = r3Mid3.x === 137 && r3Mid3.y === 211 && r3Mid3.comment === 'note\n';
+      r3Phase3 = 'discard';
+      const r3Post3 = await r1DiscardAttempt();
+      const r3After3 = await r1GeomB();
+      // The ACTUAL server comment after the subsequent discard: the EXACT landed
+      // string with its trailing newline — no normalization, no trimming.
+      const r3ServerCommentExact3 = (await r3CommentText('input')) === 'note\n';
+      const r333ok = !!(r3SelB3 && r3SelD3 && r3BLanded3 && r3PutB3 === 1 && r3PutD3 === 1 &&
+        r3PutDiscard3 === 1 && !r3Post3.open && r3ServerCommentExact3 &&
+        r3After3.x === 137 && r3After3.y === 211 && r3After3.comment === 'note\n');
+      suite.log('R3.3 [CLP-FINAL-FIX I-1/I-4 discriminator] the trailing-newline class + the actual server comment after the subsequent discard: the landed B comment "note\\n" (trailing newline) survives the never-landed D "note" (newline removed — the only difference, the class trim() hides) verified by a READABLE independent GET; the server comment after the discard is the EXACT landed string "note\\n" (exact comparison, no normalization; independent server data)',
+        r333ok, JSON.stringify({ r3SelB3, r3SelD3, r3BLanded3, r3PutB3, r3PutD3, r3PutDiscard3, discardOpen: r3Post3.open, serverCommentExact: r3ServerCommentExact3, midB: r3Mid3, afterB: r3After3 }));
+      await r1Recover();
+    } catch (e) {
+      await r1Recover().catch(() => {});
+      suite.log('R3.3 [CLP-FINAL-FIX I-1/I-4 discriminator] a trailing-newline-different comment must never falsely confirm; the actual server comment must survive the subsequent discard', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
+    }
+
+    // R3.4 — PRESERVATION (passes on BOTH arms by design): byte-identical
+    //        comments still receive the positive confirmation and the discard
+    //        proceeds normally (the fix must not break the true-equality path)
+    try {
+      await kkFreshPage();
+      await r1PutLayout(r1Layout0);
+      await r1Open();
+      const r3SelB4 = await kkComment('input', 'R3.4 identical');
+      await kkMoveBlock('input', 137, 211);
+      let r3Phase4 = 'b';
+      let r3PutB4 = 0, r3PutD4 = 0, r3PutDiscard4 = 0;
+      const r3Route4 = async (route) => {
+        if (r3Phase4 === 'b') { r3PutB4++; await route.fetch(); await kkGarble(route); }
+        else if (r3Phase4 === 'd') { r3PutD4++; await kkGarble(route); }
+        else { r3PutDiscard4++; await route.continue(); }
+      };
+      const r3GarbleGet4 = async (route) => { await kkGarble(route); };
+      await page.route('**/api/v1/instructions/*/layout', r3Route4);
+      await page.route('**/api/v1/instructions/*', r3GarbleGet4);
+      await page.locator('.ins-ed-save').click();
+      await sleep(1500);
+      r3Phase4 = 'd';
+      await page.unroute('**/api/v1/instructions/*', r3GarbleGet4);
+      const r3SelD4 = await kkComment('input', 'R3.4 identical');
+      await page.locator('.ins-ed-save').click();
+      await sleep(1500);
+      const r3Mid4 = await r1GeomB();
+      const r3BLanded4 = r3Mid4.x === 137 && r3Mid4.y === 211 && r3Mid4.comment === 'R3.4 identical';
+      r3Phase4 = 'discard';
+      const r3Post4 = await r1DiscardAttempt();
+      const r3After4 = await r1GeomB();
+      // The true-equality positive confirmation: D is verbatim identical to the
+      // landed B → the promotion is truthful on BOTH arms → the discard carries
+      // the identical stored value → the server is unchanged and the editor
+      // closes (no gate, no dialog — the confirmed state).
+      const r334ok = !!(r3SelB4 && r3SelD4 && r3BLanded4 && r3PutB4 === 1 && r3PutD4 === 1 &&
+        r3PutDiscard4 === 1 && !r3Post4.open && !r3Post4.safeExitSeen &&
+        r3After4.x === 137 && r3After4.y === 211 && r3After4.comment === 'R3.4 identical');
+      suite.log('R3.4 [CLP-FINAL-FIX I-1/I-4 PRESERVATION — passes on both arms by design] the true-equality positive confirmation survives the fix: the never-landed D with the BYTE-IDENTICAL comment "R3.4 identical" is verified by a READABLE independent GET against the identical landed B → the promotion is truthful (exact comparison, no normalization); the discard carries the identical stored value, the server holds the EXACT comment, and the editor closes WITHOUT the gate dialog (the confirmed state — no dialog)',
+        r334ok, JSON.stringify({ r3SelB4, r3SelD4, r3BLanded4, r3PutB4, r3PutD4, r3PutDiscard4, discardOpen: r3Post4.open, safeExitSeen: !!r3Post4.safeExitSeen, midB: r3Mid4, afterB: r3After4 }));
+      await r1Recover();
+    } catch (e) {
+      await r1Recover().catch(() => {});
+      suite.log('R3.4 [CLP-FINAL-FIX I-1/I-4 PRESERVATION] byte-identical comments must still receive the positive confirmation and a normal close', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
+    }
+
+    // R3.5 — PRESERVATION (passes on both arms by design): the rendered
+    //        safe-exit dialog text matches the Owner canonical RU text VERBATIM
+    //        (single paragraph body; I-5 evidence completion, item 5)
+    try {
+      await kkFreshPage();
+      const s5 = await r2ConflictSetup();
+      s5.ctr.phase = 'close';
+      await page.locator('.ins-ed-cancel').click();
+      const seen5 = await r2WaitSafeExit(3000);
+      const texts5 = await page.evaluate(() => {
+        const m = document.getElementById('ins-editor-safe-exit-modal');
+        if (!m) return null;
+        const q = (sel) => { const el = m.querySelector(sel); return el ? el.textContent : null; };
+        return {
+          title: q('.modal-header h2'),
+          body: q('p.hint-text'),
+          stay: q('[data-act="stay"]'),
+          exit: q('[data-act="exit"]'),
+        };
+      });
+      const verbatim5 = !!(texts5 && texts5.title === R3_CANON_TITLE && texts5.body === R3_CANON_BODY &&
+        texts5.stay === R3_CANON_STAY && texts5.exit === R3_CANON_EXIT);
+      const after5 = await r1Stored();
+      const a5 = ((after5.layout || {}).blocks) || {};
+      const v5 = (after5.layout || {}).viewport || {};
+      const foreignIntact5 = !!a5.r2x && a5.r2x.comment === 'R2 X — подтверждено B' && v5.zoom === 1;
+      const r335ok = !!(s5.viewOk && s5.midX && s5.midPre && s5.open && !s5.dirty &&
+        seen5 && verbatim5 && foreignIntact5 && s5.ctr.close === 0);
+      suite.log('R3.5 [CLP-FINAL-FIX I-5 PRESERVATION — passes on both arms by design] the rendered safe-exit dialog carries the Owner canonical RU text VERBATIM: title «Не удалось подтвердить состояние инструкции»; the body as ONE paragraph exactly «Данные на сервере могли измениться. При выходе без сохранения локальные изменения и текущее положение камеры будут потеряны. Данные на сервере останутся без изменений.»; buttons «Остаться» (the safe default) / «Выйти без сохранения» — compared with === against the canonical constants, no normalization (independent rendered DOM; the dictionary cross-check passed at preparation: ru.json == canonical, EN mirror unchanged)',
+        r335ok, JSON.stringify({ safeExitSeen: !!seen5, verbatim: verbatim5, rendered: texts5, foreignIntact: foreignIntact5, closePuts: s5.ctr.close }));
+      await r2SafeExitStay();
+      await r1Recover();
+    } catch (e) {
+      await r1Recover().catch(() => {});
+      suite.log('R3.5 [CLP-FINAL-FIX I-5 PRESERVATION] the rendered dialog text must match the Owner canonical RU text verbatim', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
+    }
+
+    // R3.6 — PRESERVATION (passes on both arms by design): the WHOLE close
+    //        phase under BOTH live PUT counters — branch 1 «Остаться» keeps
+    //        the editor OPEN with the DRAFT; branch 2 the CONFIRMED exit
+    //        «Выйти без сохранения» closes with ZERO Layout AND ZERO
+    //        Definition PUTs and leaves the server data AND the camera
+    //        untouched (I-5 evidence completion, Owner item 5: the Definition
+    //        route is NOT removed before the close; both counters observe the
+    //        ENTIRE verified close phase INCLUDING the confirmed safe exit).
+    //        The dirty → discard-modal → gate → safe-exit sequence is the
+    //        R2.7-proven pattern; the existing X-dismissal exceptions are NOT
+    //        reopened.
+    try {
+      await kkFreshPage();
+      const s6 = await r2ConflictSetup();
+      s6.ctr.phase = 'close';
+      // The Definition route STAYS installed through the WHOLE close phase:
+      // any PUT on it is counted (and forwarded, so a destructive write WOULD
+      // be observed). r2ConflictSetup unroute'd its own save-phase handler;
+      // this fresh handler observes the close phase only.
+      let r3DefPutClose = 0;
+      const r3RouteDefClose = async (route) => {
+        const req = route.request();
+        if (req.method() === 'PUT') { r3DefPutClose++; await route.continue(); }
+        else { await route.continue(); }
+      };
+      await page.route('**/api/v1/instructions/*', r3RouteDefClose);
+      // A REAL dirty draft edit — the comment draft «Остаться» must preserve.
+      await kkComment('input', 'R3.6 черновик');
+      // Branch 1 — «Остаться» (the safe default): cancel (dirty → the discard
+      // modal) → discard → the gate refuses the close → the safe-exit dialog
+      // → stay: the editor stays OPEN, still dirty, the DRAFT intact, ZERO PUTs.
+      await page.locator('.ins-ed-cancel').click();
+      const modal6 = await waitFor(async () => page.evaluate(() => {
+        const m = document.getElementById('ins-editor-discard-modal');
+        return !!(m && m.style.display === 'flex');
+      }), 6000);
+      if (modal6) await page.locator('#ins-editor-discard-modal [data-act="discard"]').click();
+      const seen6 = await r2WaitSafeExit(3000);
+      await r2SafeExitStay();
+      const st6 = await r2EditorState();
+      const draft6 = await page.evaluate(() => {
+        const f = document.getElementById('ins-ed-comment-input');
+        return f ? f.value : null;
+      });
+      // Branch 2 — the CONFIRMED safe exit «Выйти без сохранения» with BOTH
+      // counters still live: the same gate refusal, then the explicit exit —
+      // the editor closes with ZERO PUTs of EITHER kind.
+      await page.locator('.ins-ed-cancel').click();
+      const modal6b = await waitFor(async () => page.evaluate(() => {
+        const m = document.getElementById('ins-editor-discard-modal');
+        return !!(m && m.style.display === 'flex');
+      }), 6000);
+      if (modal6b) await page.locator('#ins-editor-discard-modal [data-act="discard"]').click();
+      const seen6b = await r2WaitSafeExit(3000);
+      let closed6b = false;
+      if (seen6b) {
+        await r2SafeExitExit();
+        await waitFor(async () => page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none'), 5000);
+        closed6b = await page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none');
+      }
+      const after6 = await r1Stored();
+      const a6 = ((after6.layout || {}).blocks) || {};
+      const e6 = ((after6.layout || {}).edges) || {};
+      const v6 = (after6.layout || {}).viewport || {};
+      const foreignIntact6 = !!a6.r2x && a6.r2x.x === 1044 && a6.r2x.y === 840 && a6.r2x.comment === 'R2 X — подтверждено B' &&
+        !!e6['variable1||r2x'] && e6['variable1||r2x'].color === 'blue' &&
+        !!a6.variable1 && a6.variable1.x === 760 && a6.variable1.y === 380 && a6.variable1.comment === 'R2 B — изменён existing' &&
+        v6.zoom === 1; // the camera was NOT saved — the server camera untouched
+      const r336ok = !!(s6.viewOk && s6.midX && s6.midPre && s6.open && !s6.dirty &&
+        !!modal6 && !!seen6 && st6.open && st6.dirty && draft6 === 'R3.6 черновик' &&
+        !!modal6b && !!seen6b && closed6b &&
+        s6.ctr.close === 0 && r3DefPutClose === 0 && foreignIntact6);
+      suite.log('R3.6 [CLP-FINAL-FIX I-5 PRESERVATION — passes on both arms by design] the WHOLE close phase under BOTH live PUT counters (the Definition route is NOT removed; the layout counter keeps observing the entire phase): branch 1 «Остаться» — the discard modal → the gate refusal → the safe-exit dialog → stay keeps the editor OPEN, still dirty, with the DRAFT comment "R3.6 черновик" preserved; branch 2 the CONFIRMED exit «Выйти без сохранения» — the editor closes with ZERO Layout PUTs (ctr.close) AND ZERO Definition PUTs (r3DefPutClose); the server data (foreign block X + the changed existing entry + the edge colour) AND the camera position (viewport zoom 1 — the camera was NOT saved) stay untouched (independent server data; Owner item 5)',
+        r336ok, JSON.stringify({ setup: { viewOk: s6.viewOk, midX: s6.midX, midPre: s6.midPre, open: s6.open, dirty: s6.dirty }, stayBranch: { modalSeen: !!modal6, safeExitSeen: !!seen6, editorOpen: st6.open, dirty: st6.dirty, draft: draft6 }, exitBranch: { modalSeen: !!modal6b, safeExitSeen: !!seen6b, closed: closed6b }, closePuts: s6.ctr.close, defPutsClose: r3DefPutClose, foreignIntact: foreignIntact6, serverViewport: v6 }));
+      await r1Recover();
+    } catch (e) {
+      await r1Recover().catch(() => {});
+      suite.log('R3.6 [CLP-FINAL-FIX I-5 PRESERVATION] the whole close phase under both live PUT counters: «Остаться» preserves editor+draft, the confirmed exit produces zero Layout AND zero Definition PUTs with server data and camera untouched', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
+    }
+
     await api('DELETE', '/api/v1/instructions/' + r1Id);
     await page.reload({ waitUntil: 'networkidle' });
     await page.evaluate(() => window.navigate('instructions'));

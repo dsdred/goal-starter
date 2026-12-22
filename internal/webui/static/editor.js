@@ -1387,8 +1387,12 @@
             const have = sb[sIds[i]];
             const wantB = wb[sIds[i]];
             if (!wantB || !have || have.x !== wantB.x || have.y !== wantB.y) return false;
-            const hc = have.comment === undefined || have.comment === null ? '' : String(have.comment).trim();
-            const wc = wantB.comment === undefined || wantB.comment === null ? '' : String(wantB.comment).trim();
+            // CLP-FINAL-FIX (Owner 2026-12-22): the server stores comments VERBATIM
+            // (only blank comments are omitted), so this comparison must be verbatim
+            // too — a trailing/leading space or newline is significant. Absent/
+            // undefined/null ≡ '' keeps the existing empty-comment semantics.
+            const hc = have.comment === undefined || have.comment === null ? '' : String(have.comment);
+            const wc = wantB.comment === undefined || wantB.comment === null ? '' : String(wantB.comment);
             if (hc !== wc) return false;
         }
         // The payload must not omit a stored entry (the complete-keyset rule).
