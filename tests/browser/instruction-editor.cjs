@@ -7556,14 +7556,25 @@ async function main() {
       const llModal5m = await waitFor(async () => page.evaluate(() => { const m = document.getElementById('ins-editor-discard-modal'); return !!(m && m.style.display === 'flex'); }), 6000);
       if (llModal5m) await page.locator('#ins-editor-discard-modal [data-act="discard"]').click();
       await sleep(1200);
+      // D-2 Option B adaptation (Owner Confirmed Layout Protection, 2026-12-22):
+      // the refusal warning for the unconfirmed state is now the SAFE-EXIT dialog
+      // (the dialog IS the warning; the toast refusal is replaced per the Owner's
+      // explicit D-2 decision — this is the ONLY check adapted here; the refusal
+      // itself, the zero-PUT contract and the server-data preservation are all
+      // preserved unchanged). The state is read AT the refusal moment, then
+      // «Остаться» (the safe default) dismisses the dialog: the editor + draft
+      // stay open and ZERO PUTs are sent. On the pre-fix production bytes the
+      // dialog never appears and the original toast check fires as before.
+      const llSafe5m = await waitFor(async () => page.evaluate(() => { const m = document.getElementById('ins-editor-safe-exit-modal'); return !!(m && m.style.display === 'flex'); }), 1500);
       const llAfterSt5m = await page.evaluate(() => ({
         open: document.getElementById('ins-editor-host').style.display === 'flex',
         dirty: (document.querySelector('.ins-ed-state') || {}).className || '',
         toasts: Array.from(document.querySelectorAll('.toast')).map((t) => t.textContent),
       }));
+      if (llSafe5m) { await page.locator('#ins-editor-safe-exit-modal [data-act="stay"]').click(); await sleep(400); }
       const llStillOpen5m = llAfterSt5m.open;
       const llDraftKept5m = llAfterSt5m.open && llAfterSt5m.dirty.indexOf('is-dirty') >= 0;
-      const llWarned5m = llAfterSt5m.toasts.some((t) => /не удалось подтвердить|could not confirm/i.test(t));
+      const llWarned5m = !!llSafe5m || llAfterSt5m.toasts.some((t) => /не удалось подтвердить|could not confirm/i.test(t));
       // The decisive check: NO destructive write after the discard attempt — the
       // discard sent no further Layout PUT and the server still holds the landed
       // arrangement, never the stale pending baseline S1.
@@ -7582,7 +7593,7 @@ async function main() {
       await llCloseClean();
       const ll5m_ok = llMoved5m && llKeptDraft5m && llReported5m && llNoRetry5m && llBeforeIsGrid5m && llStillOpen5m && llDraftKept5m && llWarned5m && llNoDestructiveWrite5m && llServerPreserved5m;
       suite.log('MM.5 CYCLE-A-RECON-02(unverifiable, Owner clarification 2026-12-17) an indeterminate Layout PUT whose write LANDED (independent GET) with a FAILING verification GET: the discard is refused — the draft and editor stay open, a warning is shown, NO further Layout PUT is sent and the server KEEPS the landed arrangement, never destructively reverting it to the stale pending baseline S1',
-        ll5m_ok, JSON.stringify({ llMoved5m, llKeptDraft5m, llReported5m, llNoRetry5m, llBeforeIsGrid5m, llStillOpen5m, llDraftKept5m, llWarned5m, llNoDestructiveWrite5m, llServerPreserved5m, llPut5m, llPos5m, before: llBefore5m.blocks, after: llAfter5m.blocks }));
+        ll5m_ok, JSON.stringify({ llMoved5m, llKeptDraft5m, llReported5m, llNoRetry5m, llBeforeIsGrid5m, llStillOpen5m, llDraftKept5m, llWarned5m, warnedBy: llSafe5m ? 'safe-exit-dialog' : 'toast', llNoDestructiveWrite5m, llServerPreserved5m, llPut5m, llPos5m, before: llBefore5m.blocks, after: llAfter5m.blocks }));
     } catch (llErr5m) {
       await kkUnrouteAll();
       suite.log('MM.5 CYCLE-A-RECON-02(unverifiable) an unverifiable indeterminate Layout PUT never destructively overwrites potentially-landed geometry on discard',
@@ -8834,6 +8845,16 @@ async function main() {
     // A discard attempt that TOLERATES a refusal (kkDiscard waits for the close
     // and would hang when the contract refuses it): click, modal, discard, then
     // report the post-state instead of asserting closure.
+    // D-2 Option B adaptation (Owner Confirmed Layout Protection, 2026-12-22):
+    // when the unified write-time gate fires, the close path now presents the
+    // SAFE-EXIT dialog instead of the old refusal toast. The helper treats that
+    // dialog as the refusal it replaces: it clicks «Остаться» (the safe default)
+    // so the editor + the WHOLE draft stay open and ZERO PUTs are sent — the
+    // original «unsafe write refused / editor stays open / server data intact»
+    // contract that R1.1/R1.4/R1.5 assert is preserved, not weakened. The
+    // CONFIRMED-exit branch gets its own dedicated R2 legs. On the pre-fix
+    // production bytes the dialog never appears and the helper behaves exactly
+    // as before (safeExitSeen=false).
     const r1DiscardAttempt = async () => {
       await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
       await page.locator('.ins-ed-cancel').click();
@@ -8842,12 +8863,22 @@ async function main() {
         return !!(m && m.style.display === 'flex');
       }), 6000);
       if (modal) await page.locator('#ins-editor-discard-modal [data-act="discard"]').click();
+      // The safe-exit dialog appears ONLY when the unified gate fired (post-fix
+      // production). Short bounded wait — its absence is a valid outcome (the
+      // refusal-toast path, the pre-fix bytes, or no gate).
+      const safeExit = await waitFor(async () => page.evaluate(() => {
+        const m = document.getElementById('ins-editor-safe-exit-modal');
+        return !!(m && m.style.display === 'flex');
+      }), 1500);
+      if (safeExit) await page.locator('#ins-editor-safe-exit-modal [data-act="stay"]').click();
       await sleep(1200);
-      return page.evaluate(() => ({
+      const state = await page.evaluate(() => ({
         open: document.getElementById('ins-editor-host').style.display === 'flex',
         dirty: ((document.querySelector('.ins-ed-state') || {}).className || '').indexOf('is-dirty') >= 0,
         toasts: Array.from(document.querySelectorAll('.toast')).map((t) => t.textContent),
       }));
+      state.safeExitSeen = !!safeExit;
+      return state;
     };
     // Cleanup that works under BOTH behaviours (refused discard: editor open with
     // the draft — restore a valid comment, re-save as the positive evidence, then
@@ -9028,7 +9059,31 @@ async function main() {
       suite.log('R1.2 MMRR-v2.4.0-R1-F1(b a mismatching read-back must not unlock a destructive discard over the earlier landed-but-unconfirmed write', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
     }
 
-    // R1.3 — the verified recovery path: a valid re-save is the positive evidence
+    // R1.3 — the verified recovery path: a valid re-save is the positive evidence.
+    // Owner fixture correction 2026-12-22 (R1-RC-F3, Confirmed Layout Protection
+    // Decision step 2): the previous fixture left the layout route in phase 'b'
+    // for the over-long retry C, so C's PUT was forwarded but the REAL 400 was
+    // replaced with a garbled empty 200 — the client never saw the rejection and
+    // the «protected rejection» premise was never exercised. The corrected
+    // fixture uses explicit phases switched BEFORE each triggering click:
+    //   'b'        — B's write: route.fetch (B LANDS) + garbled answer, and the
+    //                verification GET is garbled → UNCONFIRMED + retained capture;
+    //   'c'        — the over-long retry C: route.continue → the client receives
+    //                the server's OWN pre-write 400 (layout_comment_too_long);
+    //                the rejection toast is an ASSERTED contract fact;
+    //   'refuse'   — a close attempt while the uncertainty stands: ZERO
+    //                destructive PUTs, the editor stays open (the R1.1 core
+    //                contract becomes R1.3's own premise; post-fix production
+    //                presents the safe-exit dialog and the helper's «Остаться»
+    //                keeps the refusal semantics, pre-fix shows the toast);
+    //   'recovery' — a VALID re-save: the committed Layout write is the positive
+    //                evidence that clears the uncertainty (no permanent lock);
+    //   'close'    — the clean close-path write after the recovery.
+    // Asserted facts (none removed, none weakened): independent Node-side GETs
+    // prove C was not written and B survives the rejection AND the refused
+    // close; per-phase Layout PUT counts B=1, C=1, refuse=0, recovery=1,
+    // close=1; the recovery commits, the editor closes cleanly and the final
+    // server state equals the recovery payload exactly.
     try {
       await kkFreshPage();
       await r1PutLayout(r1Layout0);
@@ -9036,15 +9091,15 @@ async function main() {
       const r1SelB3 = await kkComment('input', r1CommentB);
       await kkMoveBlock('input', 137, 211);
       let r1Put3 = 0;
+      let r1PutB3 = 0, r1PutC3 = 0, r1PutRefuse3 = 0, r1PutRec3 = 0, r1PutClose3 = 0;
       let r1Phase3 = 'b';
       const r1RouteB3 = async (route) => {
         r1Put3++;
-        if (r1Phase3 === 'b') {
-          await route.fetch();
-          await kkGarble(route);
-        } else {
-          await route.continue();
-        }
+        if (r1Phase3 === 'b') { r1PutB3++; await route.fetch(); await kkGarble(route); }
+        else if (r1Phase3 === 'c') { r1PutC3++; await route.continue(); }
+        else if (r1Phase3 === 'recovery') { r1PutRec3++; await route.continue(); }
+        else if (r1Phase3 === 'close') { r1PutClose3++; await route.continue(); }
+        else { r1PutRefuse3++; await route.continue(); }
       };
       const r1RouteGarbleGet3 = async (route) => { await kkGarble(route); };
       await page.route('**/api/v1/instructions/*/layout', r1RouteB3);
@@ -9052,15 +9107,28 @@ async function main() {
       await page.locator('.ins-ed-save').click();
       await sleep(1500);
       await page.unroute('**/api/v1/instructions/*', r1RouteGarbleGet3);
-      // The protected rejection first (the real 400 of the over-long comment):
-      // under the contract the uncertainty SURVIVES it.
+      // Phase 'c' is switched BEFORE the retry click: C's Layout PUT reaches the
+      // real server and the client receives the real pre-write 400 rejection.
+      r1Phase3 = 'c';
+      await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
       const r1SelC3 = await kkComment('input', r1LongC);
       await page.locator('.ins-ed-save').click();
-      await nnWaitToast(/не удалось сохранить расположение|failed to save the block arrangement/i, 8000);
+      const r1RejToast3 = await nnWaitToast(/не удалось сохранить расположение|failed to save the block arrangement/i, 8000);
+      // Independent post-C server read (the R1.1/R1.2 pattern): C was rejected
+      // pre-write — the server STILL holds B exactly.
+      const r1ServerAfterC3 = await r1GeomB();
+      const r1CNotWritten3 = r1ServerAfterC3.x === 137 && r1ServerAfterC3.y === 211 && r1ServerAfterC3.comment === r1CommentB;
+      // Uncertainty SURVIVES the rejection: the close attempt must be refused —
+      // zero destructive PUTs, the editor stays open, B is untouched.
+      r1Phase3 = 'refuse';
+      const r1PostRef3 = await r1DiscardAttempt();
+      const r1ServerAfterRefuse3 = await r1GeomB();
+      const r1RefuseClean3 = r1PostRef3.open &&
+        r1ServerAfterRefuse3.x === 137 && r1ServerAfterRefuse3.y === 211 && r1ServerAfterRefuse3.comment === r1CommentB;
       // RECOVERY: a VALID re-save — the committed Layout write is the positive
-      // evidence that clears the uncertainty (no permanent lock, Owner item 7).
+      // evidence that clears the uncertainty (no permanent editor lock, Owner item 7).
       const r1SelR = await kkComment('input', 'R1 recovery — принято');
-      r1Phase3 = 'discard'; // the recovery save's Layout PUT is forwarded (committed)
+      r1Phase3 = 'recovery';
       await page.locator('.ins-ed-save').click();
       await waitFor(async () => !((await page.evaluate(() => ((document.querySelector('.ins-ed-state') || {}).className || '').indexOf('is-dirty') >= 0))), 10000);
       const r1RecState = await page.evaluate(() => ({
@@ -9068,16 +9136,24 @@ async function main() {
         dirty: ((document.querySelector('.ins-ed-state') || {}).className || '').indexOf('is-dirty') >= 0,
         toasts: Array.from(document.querySelectorAll('.toast')).map((t) => t.textContent),
       }));
-      // A clean close now proceeds (no refusal): the camera auto-save and the
-      // committed state are what the server holds.
+      // A clean close now proceeds (no refusal, no dialog): the camera auto-save
+      // and the committed state are what the server holds.
+      r1Phase3 = 'close';
       await page.locator('.ins-ed-cancel').click();
       await waitFor(async () => page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none'), 8000);
       await sleep(300);
       const r1AfterR = await r1GeomB();
       const r1Recovered = r1AfterR.comment === 'R1 recovery — принято' && r1AfterR.x === 137 && r1AfterR.y === 211;
-      const r13ok = r1SelB3 && r1SelC3 && r1SelR && r1RecState.open && !r1RecState.dirty && r1Recovered;
-      suite.log('R1.3 MMRR-v2.4.0-R1-F1 recovery path (Owner item 7): after the protected rejection of the over-long retry, a VALID re-save is the positive evidence — it commits, clears the uncertainty, the editor closes cleanly and the server holds exactly the re-saved confirmed state (no permanent editor lock)',
-        r13ok, JSON.stringify({ r1SelB3, r1SelC3, r1SelR, r1Put3, recOpen: r1RecState.open, recDirty: r1RecState.dirty, recToasts: r1RecState.toasts.map((t) => t.slice(0, 120)), afterRecovery: r1AfterR, r1Recovered }));
+      // CONTRACT (correction ADDS assertions; removes none): the real 400
+      // rejection is exercised and reported, the server conditions are read
+      // independently, the refused close sends ZERO PUTs, the per-phase counts
+      // are contractual, and the recovery commits and closes cleanly.
+      const r13ok = r1SelB3 && r1SelC3 && r1SelR &&
+        !!r1RejToast3 && r1CNotWritten3 && r1RefuseClean3 &&
+        r1PutB3 === 1 && r1PutC3 === 1 && r1PutRefuse3 === 0 && r1PutRec3 === 1 && r1PutClose3 === 1 &&
+        r1RecState.open && !r1RecState.dirty && r1Recovered;
+      suite.log('R1.3 MMRR-v2.4.0-R1-F1 recovery path (Owner item 7): after the PROTECTED REJECTION of the over-long retry (the real 400 — fixture corrected 2026-12-22, R1-RC-F3: explicit request phases, asserted HTTP rejection, independent GETs, per-phase PUT counts), a VALID re-save is the positive evidence — it commits, clears the uncertainty, the refused close sent ZERO destructive PUTs, the editor closes cleanly and the server holds exactly the re-saved confirmed state (no permanent editor lock)',
+        r13ok, JSON.stringify({ r1SelB3, r1SelC3, r1SelR, rejToast: !!r1RejToast3, cNotWritten: r1CNotWritten3, serverAfterC: r1ServerAfterC3, refuseClean: r1RefuseClean3, refuseOpen: r1PostRef3.open, refuseSafeExitSeen: !!r1PostRef3.safeExitSeen, refuseToasts: r1PostRef3.toasts.map((t) => t.slice(0, 120)), putB: r1PutB3, putC: r1PutC3, putRefuse: r1PutRefuse3, putRecovery: r1PutRec3, putClose: r1PutClose3, putTotal: r1Put3, recOpen: r1RecState.open, recDirty: r1RecState.dirty, recToasts: r1RecState.toasts.map((t) => t.slice(0, 120)), afterRecovery: r1AfterR, r1Recovered }));
       await r1Recover();
     } catch (e) {
       await r1Recover().catch(() => {});
@@ -9211,6 +9287,510 @@ async function main() {
     } catch (e) {
       await r1Recover().catch(() => {});
       suite.log('R1.5 MMRR-v2.4.0-R1-F3(b a readable conflicting read-back: the discard must not overwrite another editor\'s committed change to an existing block', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
+    }
+
+    // ── R2. CONFIRMED LAYOUT PROTECTION (Owner Decision 2026-12-22 — the
+    //       concluding limited fix for the independent re-confirmation FAIL,
+    //       RECONFIRM-R1.md findings R1-RC-F1 / R1-RC-F2 / R1-RC-F3). These
+    //       legs were written BEFORE the production change (Owner step 7: RED
+    //       first) and run on IDENTICAL frozen test bytes for both arms: RED on
+    //       the published pre-fix production bytes (editor.js b5ee22bd…, HEAD
+    //       c70d7c3), GREEN on the fixed bytes. Every destructive attempt is
+    //       verified through an INDEPENDENT Node-side server GET; no leg relies
+    //       on a toast alone; no sleeps are used for ordering (the established
+    //       route-handler await-chain fixes the order deterministically).
+    //       R2.1 (R1-RC-F1): B lands (fetch+garble), C never lands (dropped PUT
+    //             + garbled GET), D never lands and the READABLE GET returns B.
+    //             The pre-fix code REPLACED the retained capture with C and then
+    //             mismatch-cleared the flag at D — the discard wrote the stale
+    //             confirmed A over the landed B. Fixed: retain-oldest keeps B;
+    //             the readable read-back positively identifies B → promotion →
+    //             the discard carries B.
+    //       R2.2 (invariant 3 — unbounded failures): B lands; FOUR consecutive
+    //             unknown attempts (each: PUT dropped + verification GET
+    //             garbled, draft edited every time); the resolution attempt's
+    //             readable GET returns B. The pre-fix capture ends at the LAST
+    //             dropped payload → mismatch-clear → the discard destroys B.
+    //             Fixed: the flag is monotonic, the capture retain-oldest, B is
+    //             promoted by positive identification.
+    //       R2.3 (R1-RC-F2 — clean close): the conflict is detected (foreign X
+    //             + L2, readable read-back) and the editor is CLEAN (camera-only
+    //             draft — dirty is NOT write safety, invariant 6). The pre-fix
+    //             mandatory close write commits and STRIPS the foreign data.
+    //             Fixed: the unified gate refuses the automatic write and
+    //             presents the safe-exit dialog (D-2 Option B) — «Остаться»
+    //             keeps editor + draft + camera with ZERO PUTs, the server data
+    //             stays intact.
+    //       R2.4 (R1-RC-F2 — Escape, the repeat-close guard, confirmed exit):
+    //             the same conflict; Escape opens the SAME single gate's dialog;
+    //             a repeat Escape while the dialog stands neither confirms,
+    //             re-displays nor stacks; the explicit «Выйти без сохранения»
+    //             closes the editor with ZERO Layout PUTs and ZERO Definition
+    //             PUTs — the server data AND the camera position stay untouched.
+    //       R2.5 (invariant 8 — no permanent lock + Cycle H camera): after the
+    //             R2.3 refusal, an explicit re-save is the positive evidence —
+    //             the committed write clears the conflict, the clean close
+    //             proceeds WITHOUT a dialog and the close write persists the
+    //             camera (штатное сохранение камеры сохранено).
+    //       R2.6 (the gate is a no-op after a committed save): a conflict is
+    //             detected, then «Сохранить и выйти» whose saveSemantic COMMITs
+    //             first — the committed write clears the conflict before the
+    //             close-path write; the close proceeds WITHOUT a dialog. The
+    //             mandatory close write still fires (ARB-06 preserved in the
+    //             normal confirmed state).
+    //       R2.7 (D-1 YES — unexplained readable state): the server holds a
+    //             foreign readable state that matches NEITHER the retained
+    //             capture NOR the confirmed snapshot. The pre-fix code detected
+    //             nothing — the discard overwrote the foreign state. Fixed:
+    //             layoutUnexplained is set by the positive-reconciliation miss →
+    //             the unified gate refuses the destructive write (safe-exit
+    //             dialog → «Остаться» keeps everything).
+    //       RESIDUAL BOUNDARY (disclosed; registered for a future release): a
+    //       foreign write landing BETWEEN the last readable verification and the
+    //       close-path PUT is undetectable client-side (the API has no
+    //       conditional write). These legs assert only conflicts already
+    //       VISIBLE in the read-back.
+    //
+    // Shared R2 helpers (all close over the leg-reassigned `page`).
+    const r2SafeExitVisible = () => page.evaluate(() => {
+      const m = document.getElementById('ins-editor-safe-exit-modal');
+      return !!(m && m.style.display === 'flex');
+    });
+    const r2WaitSafeExit = async (timeout) => waitFor(r2SafeExitVisible, timeout || 2500);
+    const r2SafeExitStay = async () => {
+      await page.locator('#ins-editor-safe-exit-modal [data-act="stay"]').click();
+      await sleep(400);
+    };
+    const r2SafeExitExit = async () => {
+      await page.locator('#ins-editor-safe-exit-modal [data-act="exit"]').click();
+      await sleep(400);
+    };
+    const r2EditorState = async () => page.evaluate(() => ({
+      open: document.getElementById('ins-editor-host').style.display === 'flex',
+      dirty: ((document.querySelector('.ins-ed-state') || {}).className || '').indexOf('is-dirty') >= 0,
+    }));
+    // The shared R2.3/R2.4/R2.5 setup: a CLEAN camera-only draft (the zoom probe
+    // never marks dirty — Cycle H decision 7), a Save whose Layout PUT commits
+    // while the Definition outcome is INDETERMINATE (the answer is garbled
+    // INSIDE the handler, after a foreign editor committed X + edge + Layout L2
+    // through the Node-side API — the await chain fixes the order, no sleep),
+    // and the readable verification GET that DETECTS the conflict. The layout
+    // counter keeps observing the close path: ctr.close counts any Layout PUT
+    // reaching the wire AFTER the setup (the pre-fix close write; the fixed
+    // gate must send ZERO).
+    // ISOLATION RESET (GREEN-2 R2.5 finding, disclosed 2026-12-22): the foreign
+    // commits of EARLIER legs leave r2x/r1x in the stored DEFINITION, and no leg
+    // resets it — without this the opened canvas CARRIES the foreign blocks, so
+    // the leg's own re-save commits them as part of its draft and
+    // foreignGoneAfterExplicitSave can never hold. Probe6 proved the product
+    // behaviour is correct under clean isolation (re-save strips the foreign
+    // block from both channels, the camera saves, the close is clean).
+    const r1ResetDef = async () => {
+      const r = await api('PUT', '/api/v1/instructions/' + r1Id, Object.assign({}, DEMO_SEED, {
+        name: 'r1_seed', title: 'R1 Release Blocker Fix seed',
+        description: 'Fixture for the MMRR-v2.4.0 final release blocker fix legs (R1-F1 / R1-F3).',
+      }));
+      if (!r || r.status < 200 || r.status >= 300) {
+        throw new Error('r1ResetDef rejected: ' + JSON.stringify(r).slice(0, 200));
+      }
+    };
+    const r2ConflictSetup = async () => {
+      await r1ResetDef();
+      await r1PutLayout(r1Layout0);
+      await r1Open();
+      const viewOk = await page.evaluate(() => window.__insEditorSetView(1.5, 40, 60));
+      await sleep(250);
+      const ctr = { phase: 'save', save: 0, close: 0 };
+      // The save phase uses continue() — it FORWARDS the Layout PUT (the write
+      // lands) AND delivers the real response, so saveSemantic proceeds to the
+      // Definition PUT. route.fetch() WITHOUT fulfill/continue also lands the
+      // write but never resolves the intercepted request: the page's fetch hangs
+      // and the Definition PUT is never issued (probe3/probe4/probe5 evidence,
+      // Playwright 1.62.1).
+      const r2RouteLayout = async (route) => {
+        if (ctr.phase === 'save') { ctr.save++; await route.continue(); }
+        else { ctr.close++; await route.continue(); }
+      };
+      const r2RouteDef = async (route) => {
+        const req = route.request();
+        if (req.method() === 'PUT') {
+          await route.fetch();
+          // Foreign editor B (Node-side): commit block X + edge + Layout L2
+          // (X's position/comment, X's edge colour, a changed existing entry).
+          const d0 = await r1Stored();
+          const bX = { id: 'r2x', type: 'goalm.logic.set_variable', config: { name: 'r2x_var', value: '9' } };
+          const blocksB = (d0.blocks || []).concat([bX]);
+          const edgesB = (d0.edges || []).concat([{ from: 'variable1', to: 'r2x' }]);
+          await api('PUT', '/api/v1/instructions/' + r1Id, Object.assign({}, d0, {
+            name: 'r1_seed', title: 'R1 Release Blocker Fix seed', description: d0.description,
+            inputs: d0.inputs, output: d0.output, blocks: blocksB, edges: edgesB,
+            execution: d0.execution, agent_visible: !!d0.agent_visible,
+          }));
+          const l2 = JSON.parse(JSON.stringify(r1Layout0));
+          l2.blocks.r2x = { x: 1044, y: 840, comment: 'R2 X — подтверждено B' };
+          l2.blocks.variable1 = { x: 760, y: 380, comment: 'R2 B — изменён existing' };
+          l2.edges['variable1||r2x'] = { color: 'blue' };
+          await api('PUT', '/api/v1/instructions/' + r1Id + '/layout', { layout: l2 });
+          await kkGarble(route);
+        } else {
+          await route.continue(); // the verification GET reads the REAL server state
+        }
+      };
+      await page.route('**/api/v1/instructions/*', r2RouteDef);
+      await page.route('**/api/v1/instructions/*/layout', r2RouteLayout);
+      await page.locator('.ins-ed-save').click();
+      await sleep(2500);
+      await page.unroute('**/api/v1/instructions/*', r2RouteDef);
+      const mid = await r1Stored();
+      const midX = (mid.blocks || []).some((b) => b.id === 'r2x');
+      const midL2 = ((mid.layout || {}).blocks || {}).r2x || {};
+      const midPre = midL2.x === 1044 && midL2.y === 840 && midL2.comment === 'R2 X — подтверждено B';
+      const stt = await r2EditorState();
+      return { viewOk, midX, midPre, open: stt.open, dirty: stt.dirty, ctr };
+    };
+
+    // R2.1 — the R1-RC-F1 chain verbatim: the landed B survives the whole chain
+    try {
+      await kkFreshPage();
+      await r1PutLayout(r1Layout0);
+      await r1Open();
+      const r2SelB = await kkComment('input', 'R2.1 B — landed but unconfirmed');
+      await kkMoveBlock('input', 137, 211);
+      let r2Phase = 'b';
+      let r2PutB = 0, r2PutC = 0, r2PutD = 0, r2PutDiscard = 0;
+      const r2Route = async (route) => {
+        if (r2Phase === 'b') { r2PutB++; await route.fetch(); await kkGarble(route); }
+        else if (r2Phase === 'c') { r2PutC++; await kkGarble(route); }
+        else if (r2Phase === 'd') { r2PutD++; await kkGarble(route); }
+        else { r2PutDiscard++; await route.continue(); }
+      };
+      const r2GarbleGet = async (route) => { await kkGarble(route); };
+      await page.route('**/api/v1/instructions/*/layout', r2Route);
+      await page.route('**/api/v1/instructions/*', r2GarbleGet);
+      await page.locator('.ins-ed-save').click();
+      await sleep(1500);
+      // C: a different draft edit; the PUT NEVER reaches the server and the
+      // verification GET is unreadable — the outcome stays unknown. The pre-fix
+      // code REPLACED the retained capture with C's payload here (the defect).
+      r2Phase = 'c';
+      await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
+      const r2SelC = await kkComment('input', 'R2.1 C — never landed');
+      await page.locator('.ins-ed-save').click();
+      await sleep(1500);
+      // D: a distinct edit; the PUT never lands and the verification GET is
+      // READABLE — it returns the landed B. Fixed: the retained capture (B) is
+      // positively identified → promotion. Pre-fix: the capture is C, the
+      // mismatch clears the flag and the discard writes the stale A.
+      r2Phase = 'd';
+      await page.unroute('**/api/v1/instructions/*', r2GarbleGet);
+      const r2SelD = await kkComment('input', 'R2.1 D — distinct');
+      await page.locator('.ins-ed-save').click();
+      await sleep(1500);
+      const r2Mid = await r1GeomB();
+      const r2BLanded = r2Mid.x === 137 && r2Mid.y === 211 && r2Mid.comment === 'R2.1 B — landed but unconfirmed';
+      // The discard attempt — counted + forwarded, so a destructive write WOULD
+      // reach the server and be observed (the R1.1 observation pattern).
+      r2Phase = 'discard';
+      const r2Post = await r1DiscardAttempt();
+      const r2After = await r1GeomB();
+      const r2BDestroyed = r2After.x === 100 && r2After.y === 120 && r2After.comment === r1Comment0;
+      const r21ok = !!(r2SelB && r2SelC && r2SelD && r2BLanded && !r2BDestroyed &&
+        r2After.x === 137 && r2After.y === 211 && r2After.comment === 'R2.1 B — landed but unconfirmed' &&
+        r2PutB === 1 && r2PutC === 1 && r2PutD === 1 && r2PutDiscard === 1 &&
+        r2Post.open === false);
+      suite.log('R2.1 R1-RC-F1 the landed B survives the whole chain: B landed (response+GET lost), C never landed (capture must be RETAINED, not replaced), D never landed and the readable GET returns B (positive identification → promotion); the discard must not write the stale confirmed A over B — independent server data (Owner Confirmed Layout Protection D-4)',
+        r21ok, JSON.stringify({ r2SelB, r2SelC, r2SelD, r2BLanded, r2PutB, r2PutC, r2PutD, r2PutDiscard, midB: r2Mid, afterB: r2After, r2BDestroyed, discardOpen: r2Post.open, discardSafeExitSeen: !!r2Post.safeExitSeen }));
+      await r1Recover();
+    } catch (e) {
+      await r1Recover().catch(() => {});
+      suite.log('R2.1 R1-RC-F1 a second unknown must not displace the retained capture and unlock a destructive discard', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
+    }
+
+    // R2.2 — invariant 3: unbounded consecutive failures never unlock a
+    //        destructive write (B lands; FOUR unknown retries; B resolves)
+    try {
+      await kkFreshPage();
+      await r1PutLayout(r1Layout0);
+      await r1Open();
+      const r2SelB2 = await kkComment('input', 'R2.2 B — landed');
+      await kkMoveBlock('input', 137, 211);
+      let r2Phase2 = 'b';
+      let r2PutB2 = 0, r2PutDrop = 0, r2PutResolve = 0, r2PutDiscard2 = 0;
+      const r2Route2 = async (route) => {
+        if (r2Phase2 === 'b') { r2PutB2++; await route.fetch(); await kkGarble(route); }
+        else if (r2Phase2 === 'resolve') { r2PutResolve++; await kkGarble(route); }
+        else if (r2Phase2 === 'discard') { r2PutDiscard2++; await route.continue(); }
+        else { r2PutDrop++; await kkGarble(route); } // the 'x' retries: dropped + garbled
+      };
+      const r2GarbleGet2 = async (route) => { await kkGarble(route); };
+      await page.route('**/api/v1/instructions/*/layout', r2Route2);
+      await page.route('**/api/v1/instructions/*', r2GarbleGet2);
+      await page.locator('.ins-ed-save').click();
+      await sleep(1500);
+      // FOUR consecutive unknown attempts: each edits the draft, drops the PUT
+      // and garbles the verification GET. The flag is monotonic; the capture is
+      // retain-oldest (pre-fix: replaced at every attempt).
+      for (const cmt of ['R2.2 C', 'R2.2 D', 'R2.2 E', 'R2.2 F']) {
+        r2Phase2 = 'x';
+        await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
+        await kkComment('input', cmt);
+        await page.locator('.ins-ed-save').click();
+        await sleep(1300);
+      }
+      // The resolution attempt: the PUT is dropped, but the verification GET is
+      // READABLE and returns the landed B — positive identification.
+      r2Phase2 = 'resolve';
+      await page.unroute('**/api/v1/instructions/*', r2GarbleGet2);
+      const r2SelG = await kkComment('input', 'R2.2 G — resolve');
+      await page.locator('.ins-ed-save').click();
+      await sleep(1500);
+      const r2Mid2 = await r1GeomB();
+      const r2BLanded2 = r2Mid2.x === 137 && r2Mid2.y === 211 && r2Mid2.comment === 'R2.2 B — landed';
+      r2Phase2 = 'discard';
+      const r2Post2 = await r1DiscardAttempt();
+      const r2After2 = await r1GeomB();
+      const r2BDestroyed2 = r2After2.x === 100 && r2After2.y === 120 && r2After2.comment === r1Comment0;
+      const r22ok = !!(r2SelB2 && r2SelG && r2BLanded2 && !r2BDestroyed2 &&
+        r2After2.x === 137 && r2After2.y === 211 && r2After2.comment === 'R2.2 B — landed' &&
+        r2PutB2 === 1 && r2PutDrop === 4 && r2PutResolve === 1 && r2PutDiscard2 === 1 &&
+        r2Post2.open === false);
+      suite.log('R2.2 invariant 3 (unbounded consecutive failures): B landed; FOUR consecutive unknown attempts (dropped PUT + garbled GET, draft edited each time) never displaced the retain-oldest capture nor cleared the monotonic flag; the resolution read-back positively identifies B → promotion → the discard carries B — independent server data (Owner Confirmed Layout Protection D-4)',
+        r22ok, JSON.stringify({ r2SelB2, r2SelG, r2BLanded2, r2PutB2, r2PutDrop, r2PutResolve, r2PutDiscard2, midB: r2Mid2, afterB: r2After2, r2BDestroyed2, discardOpen: r2Post2.open, discardSafeExitSeen: !!r2Post2.safeExitSeen }));
+      await r1Recover();
+    } catch (e) {
+      await r1Recover().catch(() => {});
+      suite.log('R2.2 invariant 3 unlimited consecutive failed attempts must never unlock a destructive write', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
+    }
+
+    // R2.3 — R1-RC-F2 (clean close): the conflict stands and the editor is CLEAN
+    try {
+      await kkFreshPage();
+      const s3 = await r2ConflictSetup();
+      s3.ctr.phase = 'close';
+      // The CLEAN close via the Exit button (no discard dialog — not dirty):
+      // the pre-fix code committed the close-path write here and stripped the
+      // foreign data despite the detected conflict.
+      await page.locator('.ins-ed-cancel').click();
+      const seen3 = await r2WaitSafeExit(3000);
+      let stayedOpen3 = false;
+      if (seen3) {
+        await r2SafeExitStay();
+        stayedOpen3 = await page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'flex');
+      }
+      const after3 = await r1Stored();
+      const a3 = ((after3.layout || {}).blocks) || {};
+      const e3 = ((after3.layout || {}).edges) || {};
+      const foreignIntact3 = !!a3.r2x && a3.r2x.x === 1044 && a3.r2x.y === 840 && a3.r2x.comment === 'R2 X — подтверждено B' &&
+        !!e3['variable1||r2x'] && e3['variable1||r2x'].color === 'blue' &&
+        !!a3.variable1 && a3.variable1.x === 760 && a3.variable1.y === 380 && a3.variable1.comment === 'R2 B — изменён existing';
+      const r23ok = !!(s3.viewOk && s3.midX && s3.midPre && s3.open && !s3.dirty &&
+        !!seen3 && stayedOpen3 && s3.ctr.close === 0 && foreignIntact3);
+      suite.log('R2.3 R1-RC-F2 (clean close): the conflict is detected and the editor is CLEAN (camera-only — dirty is NOT write safety, invariant 6); the close-path write must be REFUSED — the safe-exit dialog (D-2 Option B) appears, «Остаться» keeps the editor open with ZERO Layout PUTs and the foreign committed data stays intact (independent server data)',
+        r23ok, JSON.stringify({ viewOk: s3.viewOk, midX: s3.midX, midPre: s3.midPre, editorOpen: s3.open, dirty: s3.dirty, safeExitSeen: !!seen3, stayedOpen: stayedOpen3, closePuts: s3.ctr.close, foreignIntact: foreignIntact3, afterVar1: a3.variable1 || null, afterX: a3.r2x || null }));
+      await r1Recover();
+    } catch (e) {
+      await r1Recover().catch(() => {});
+      suite.log('R2.3 R1-RC-F2 a detected conflict must protect the CLEAN close path (no silent destructive write)', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
+    }
+
+    // R2.4 — R1-RC-F2 via Escape; the repeat-close guard; the CONFIRMED exit
+    try {
+      await kkFreshPage();
+      const s4 = await r2ConflictSetup();
+      s4.ctr.phase = 'close';
+      await page.keyboard.press('Escape');
+      const seen4 = await r2WaitSafeExit(3000);
+      // The repeat close while the dialog stands: ignored — it never confirms,
+      // re-displays or stacks (Owner D-2: no auto-confirmation via Escape,
+      // repeat close or forced close).
+      await page.keyboard.press('Escape');
+      await sleep(400);
+      const stillSeen4 = await r2SafeExitVisible();
+      let closed4 = false;
+      if (seen4 && stillSeen4) {
+        await r2SafeExitExit();
+        await waitFor(async () => page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none'), 5000);
+        closed4 = await page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none');
+      }
+      const after4 = await r1Stored();
+      const a4 = ((after4.layout || {}).blocks) || {};
+      const v4 = (after4.layout || {}).viewport || {};
+      const foreignIntact4 = !!a4.r2x && a4.r2x.x === 1044 && a4.r2x.comment === 'R2 X — подтверждено B' &&
+        v4.zoom === 1; // the camera was NOT saved on the confirmed exit
+      const r24ok = !!(s4.midX && s4.midPre && s4.open && !s4.dirty &&
+        !!seen4 && stillSeen4 && closed4 && s4.ctr.close === 0 && foreignIntact4);
+      suite.log('R2.4 R1-RC-F2 (Escape + repeat close + confirmed exit): the same detected conflict on a CLEAN editor — Escape opens the ONE gate dialog; a repeat Escape while it stands neither confirms nor stacks; the explicit «Выйти без сохранения» closes the editor with ZERO Layout PUTs — the server data AND the camera position stay untouched (independent server data; Owner D-2 Option B)',
+        r24ok, JSON.stringify({ midX: s4.midX, midPre: s4.midPre, editorOpen: s4.open, dirty: s4.dirty, safeExitSeen: !!seen4, stillSeenAfterRepeat: stillSeen4, closedByConfirmedExit: closed4, closePuts: s4.ctr.close, foreignIntact: foreignIntact4, serverViewport: v4 }));
+      await r1Recover();
+    } catch (e) {
+      await r1Recover().catch(() => {});
+      suite.log('R2.4 R1-RC-F2 Escape and the repeat close must never auto-confirm; the confirmed exit must produce ZERO PUTs', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
+    }
+
+    // R2.5 — invariant 8: no permanent editor lock + the Cycle H camera save
+    //        survives the recovery (штатное сохранение камеры сохранено)
+    try {
+      await kkFreshPage();
+      const s5 = await r2ConflictSetup();
+      s5.ctr.phase = 'close';
+      await page.locator('.ins-ed-cancel').click();
+      const seen5 = await r2WaitSafeExit(3000);
+      if (seen5) await r2SafeExitStay();
+      // The routes are done: the refused close sent ZERO Layout PUTs (ctr.close
+      // asserted below); the recovery and the final close now run against the
+      // REAL server unobserved.
+      await kkUnrouteAll();
+      // The recovery: an explicit re-save is the positive evidence — the
+      // committed write clears the conflict (no unconditional overwrite as an
+      // AUTOMATIC recovery; the user consciously saves their own draft).
+      await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
+      await page.locator('.ins-ed-save').click();
+      await sleep(1800);
+      const recOpen5 = await page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'flex');
+      // The clean close now proceeds WITHOUT a dialog; the close write persists
+      // the camera (Cycle H decision 7 — preserved in the normal state).
+      await page.locator('.ins-ed-cancel').click();
+      await waitFor(async () => page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none'), 8000);
+      await sleep(300);
+      const after5 = await r1Stored();
+      const v5 = (after5.layout || {}).viewport || {};
+      const b5 = ((after5.layout || {}).blocks) || {};
+      const cameraSaved5 = v5.zoom === 1.5 && v5.x === 40 && v5.y === 60;
+      const r25ok = !!(s5.midX && s5.midPre && !!seen5 && recOpen5 &&
+        cameraSaved5 && s5.ctr.close === 0 && !b5.r2x);
+      suite.log('R2.5 invariant 8 (no permanent lock) + Cycle H camera: after the R2.3-style refusal the explicit re-save is the positive evidence — it commits, clears the conflict, the clean close proceeds WITHOUT a dialog (the gate is a no-op in the confirmed state) and the close write persists the camera — independent server data',
+        r25ok, JSON.stringify({ midX: s5.midX, midPre: s5.midPre, safeExitSeen: !!seen5, recOpen: recOpen5, cameraSaved: cameraSaved5, serverViewport: v5, closePuts: s5.ctr.close, foreignGoneAfterExplicitSave: !b5.r2x }));
+      await r1Recover();
+    } catch (e) {
+      await r1Recover().catch(() => {});
+      suite.log('R2.5 invariant 8 the refusal must leave a clear recovery path and the camera auto-save must survive it', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
+    }
+
+    // R2.6 — the gate is a NO-OP after a committed explicit save (ARB-06
+    //        preserved): «Сохранить и выйти» clears the conflict itself
+    try {
+      await kkFreshPage();
+      await r1PutLayout(r1Layout0);
+      await r1Open();
+      const r2SelA6 = await kkComment('input', 'R2.6 A — черновик');
+      const ctr6 = { phase: 'save', save: 0, close: 0 };
+      // continue() — see r2RouteLayout: fetch()-without-resolve stalls the chain.
+      const r2RouteLayout6 = async (route) => {
+        if (ctr6.phase === 'save') { ctr6.save++; await route.continue(); }
+        else { ctr6.close++; await route.continue(); }
+      };
+      const r2RouteDef6 = async (route) => {
+        const req = route.request();
+        if (req.method() === 'PUT') {
+          await route.fetch();
+          const d0 = await r1Stored();
+          const bX = { id: 'r2x', type: 'goalm.logic.set_variable', config: { name: 'r2x_var', value: '9' } };
+          const blocksB = (d0.blocks || []).concat([bX]);
+          const edgesB = (d0.edges || []).concat([{ from: 'variable1', to: 'r2x' }]);
+          await api('PUT', '/api/v1/instructions/' + r1Id, Object.assign({}, d0, {
+            name: 'r1_seed', title: 'R1 Release Blocker Fix seed', description: d0.description,
+            inputs: d0.inputs, output: d0.output, blocks: blocksB, edges: edgesB,
+            execution: d0.execution, agent_visible: !!d0.agent_visible,
+          }));
+          const l2 = JSON.parse(JSON.stringify(r1Layout0));
+          l2.blocks.r2x = { x: 1044, y: 840, comment: 'R2.6 X — подтверждено B' };
+          l2.edges['variable1||r2x'] = { color: 'blue' };
+          await api('PUT', '/api/v1/instructions/' + r1Id + '/layout', { layout: l2 });
+          await kkGarble(route);
+        } else {
+          await route.continue();
+        }
+      };
+      await page.route('**/api/v1/instructions/*', r2RouteDef6);
+      await page.route('**/api/v1/instructions/*/layout', r2RouteLayout6);
+      // The FIRST «Сохранить и выйти»: the Definition outcome is indeterminate
+      // and the readable read-back detects the conflict — the close is refused
+      // (saveSemantic returned false; the editor stays open with the draft).
+      await page.locator('.ins-ed-cancel').click();
+      const modal6 = await waitFor(async () => page.evaluate(() => {
+        const m = document.getElementById('ins-editor-discard-modal');
+        return !!(m && m.style.display === 'flex');
+      }), 6000);
+      if (modal6) await page.locator('#ins-editor-discard-modal [data-act="save"]').click();
+      await sleep(2500);
+      const stt6 = await r2EditorState();
+      const mid6 = await r1Stored();
+      const midX6 = (mid6.blocks || []).some((b) => b.id === 'r2x');
+      // The SECOND «Сохранить и выйти»: now the saveSemantic COMMITs (the
+      // committed write clears the conflict BEFORE the close-path write) — the
+      // gate is a no-op, the mandatory close write still fires (ARB-06) and
+      // the editor closes WITHOUT the safe-exit dialog.
+      await page.unroute('**/api/v1/instructions/*', r2RouteDef6);
+      ctr6.phase = 'close';
+      await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
+      await page.locator('.ins-ed-cancel').click();
+      const modal6b = await waitFor(async () => page.evaluate(() => {
+        const m = document.getElementById('ins-editor-discard-modal');
+        return !!(m && m.style.display === 'flex');
+      }), 6000);
+      if (modal6b) await page.locator('#ins-editor-discard-modal [data-act="save"]').click();
+      await waitFor(async () => page.evaluate(() => document.getElementById('ins-editor-host').style.display === 'none'), 8000);
+      await sleep(300);
+      const seen6 = await r2SafeExitVisible(); // false — the dialog must never interrupt
+      const after6 = await r1Stored();
+      const a6 = ((after6.layout || {}).blocks) || {};
+      const committed6 = !!a6.input && a6.input.comment === 'R2.6 A — черновик';
+      const r26ok = !!(r2SelA6 && stt6.open && stt6.dirty && midX6 &&
+        !seen6 && committed6 && ctr6.save === 1 && ctr6.close === 2);
+      suite.log('R2.6 the gate is a NO-OP after a committed explicit save (regression pin): a conflict detected at the first «Сохранить и выйти» refuses that close (the editor stays open WITH the draft); the SECOND «Сохранить и выйти» commits (clearing the conflict before the close-path write) — no safe-exit dialog interrupts, the mandatory close write still fires (ARB-06 preserved in the normal confirmed state), the editor closes and the server holds the committed state (independent server data)',
+        r26ok, JSON.stringify({ r2SelA6, firstCloseRefused: stt6.open, midX: midX6, dirtyAfterFirst: stt6.dirty, safeExitSeen: seen6, committed: committed6, putSave: ctr6.save, putClose: ctr6.close, afterInput: a6.input || null }));
+      await r1Recover();
+    } catch (e) {
+      await r1Recover().catch(() => {});
+      suite.log('R2.6 the unified gate must be a no-op after a committed explicit save — ARB-06 mandatory close write preserved', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
+    }
+
+    // R2.7 — D-1 YES: an UNEXPLAINED readable foreign state is refused
+    try {
+      await kkFreshPage();
+      await r1PutLayout(r1Layout0);
+      await r1Open();
+      // The editor is open and its confirmed snapshot is the OPEN-time state.
+      // NOW the foreign writer commits a readable state: a changed comment on
+      // an existing block (the geometry stays identical so ONLY the metadata
+      // channel differs). The state matches NEITHER the retained capture NOR
+      // the confirmed snapshot — the unexplained case (D-1 YES).
+      const lF = JSON.parse(JSON.stringify(r1Layout0));
+      lF.blocks.input.comment = 'R2.7 X — чужое подтверждённое состояние';
+      await r1PutLayout(lF);
+      const r2SelY = await kkComment('input', 'R2.7 Y — черновик');
+      // The one unknown attempt: the PUT never reaches the server and the
+      // verification GET is READABLE — it returns the foreign state, which
+      // matches NEITHER the retained capture (none — first attempt) NOR the
+      // confirmed snapshot → the pre-fix code detected nothing and cleared
+      // nothing; the fixed code sets layoutUnexplained (monotonic).
+      let r2Put7 = 0, r2PutClose7 = 0;
+      let r2Phase7 = 'x';
+      const r2Route7 = async (route) => {
+        if (r2Phase7 === 'x') { r2Put7++; await kkGarble(route); }
+        else { r2PutClose7++; await route.continue(); }
+      };
+      await page.route('**/api/v1/instructions/*/layout', r2Route7);
+      await page.locator('.ins-ed-save').click();
+      await sleep(1800);
+      // The close attempt (the route STAYS installed, phase 'close' counts +
+      // forwards): the fixed gate REFUSES the destructive write — the safe-exit
+      // dialog appears and «Остаться» keeps everything, so ZERO PUTs reach the
+      // wire. The pre-fix code forwarded the discard write and OVERWROTE the
+      // foreign state (observable: count 1 + the overwritten server state).
+      r2Phase7 = 'close';
+      const r2Post7 = await r1DiscardAttempt();
+      const after7 = await r1Stored();
+      const b7 = ((after7.layout || {}).blocks) || {};
+      const foreignIntact7 = !!b7.input && b7.input.comment === 'R2.7 X — чужое подтверждённое состояние' && b7.input.x === 100 && b7.input.y === 120;
+      const r27ok = !!(r2SelY && r2Put7 === 1 && r2PutClose7 === 0 &&
+        r2Post7.open && !!r2Post7.safeExitSeen && foreignIntact7);
+      suite.log('R2.7 D-1 the unexplained readable state is protected: the verification GET returns a foreign state matching neither the capture nor the confirmed snapshot → layoutUnexplained (monotonic) → the unified gate refuses the destructive discard — the safe-exit dialog appears, «Остаться» keeps the editor open with ZERO PUTs and the foreign committed state stays intact (independent server data; Owner Confirmed Layout Protection D-1 YES)',
+        r27ok, JSON.stringify({ r2SelY, put7: r2Put7, putClose: r2PutClose7, discardOpen: r2Post7.open, safeExitSeen: !!r2Post7.safeExitSeen, foreignIntact: foreignIntact7, afterInput: b7.input || null }));
+      await r1Recover();
+    } catch (e) {
+      await r1Recover().catch(() => {});
+      suite.log('R2.7 D-1 an unexplained readable server state must refuse the destructive write (recovery = re-save or reload)', false, 'LEG THREW: ' + String(e && e.message).slice(0, 200));
     }
 
     await api('DELETE', '/api/v1/instructions/' + r1Id);

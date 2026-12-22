@@ -960,6 +960,16 @@ a table; on narrow screens it reflows into compact cards automatically.
 > block's top-right corner, and deleting a block or a connection deletes its comment / color
 > metadata with it. The visual editor is still a stage of the I-5 plan: the auto-layout action
 > (I-5B) is in place, while the remaining planned editor capabilities stay deferred.
+> When the editor cannot confirm that the server still holds the state it believes it
+> holds — a save whose outcome stayed unconfirmable, or a detected conflict with another
+> writer's committed changes — it never writes automatically on close, whatever the
+> state of your draft. Closing then asks: «Не удалось подтвердить состояние инструкции»
+> («Could not confirm the instruction state») — **Stay** keeps the editor and your whole
+> draft with nothing written; **Leave without saving** closes the editor leaving the
+> server data untouched (your local changes and the current camera position are lost,
+> the camera is not saved). Escape or closing the dialog never confirms the exit; the
+> dialog never offers an automatic re-save. The reliable recovery is **Save** — a
+> committed save clears the unconfirmed state.
 
 ### The list
 

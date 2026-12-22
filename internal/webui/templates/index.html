@@ -861,6 +861,17 @@
         </div>
     </div>
 
+    <div id="ins-editor-safe-exit-modal" class="modal-overlay" style="display:none; z-index:1200;">
+        <div class="modal-box">
+            <div class="modal-header"><h2 data-i18n="editor.safeExit.title">Не удалось подтвердить состояние инструкции</h2><button type="button" class="modal-close" id="ins-editor-safe-exit-x" data-i18n-aria="editor.safeExit.close" aria-label="Закрыть">&times;</button></div>
+            <p class="hint-text" data-i18n="editor.safeExit.body">Данные на сервере могли измениться. При выходе без сохранения локальные изменения и текущее положение камеры будут потеряны. Данные на сервере останутся без изменений.</p>
+            <div class="modal-actions">
+                <button type="button" class="btn btn-danger" data-act="exit" data-i18n="editor.safeExit.exit">Выйти без сохранения</button>
+                <button type="button" class="btn btn-primary" data-act="stay" data-i18n="editor.safeExit.stay">Остаться</button>
+            </div>
+        </div>
+    </div>
+
     <script src="/static/app.js"></script>
     <script src="/static/editor.js"></script>
     <div id="goaltip" class="goal-tooltip" role="tooltip"></div>

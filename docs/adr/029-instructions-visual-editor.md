@@ -399,3 +399,75 @@ Cycle H — Editor Layout Contract Unification — is the last planned functiona
 3. **The camera always auto-saves (decisions 6/7).** The close-path write sends the CURRENT viewport on every action — also when «Выйти без сохранения» reverts everything else — and a camera-only change (zoom buttons, pan, reset, touch-zoom) never marks the editor unsaved and never raises the unsaved-changes dialog. The pre-auto-layout VIEWPORT revert is removed with the baseline geometry revert for the same reason.
 4. **Open-position fallback (decision 8).** A block the server never confirmed coordinates for keeps its OPEN-time position on discard; draft coordinates are never written on that path.
 5. **History is preserved (decision 10).** Earlier Owner decisions under which a discard persisted manual moves are superseded by this addendum; the historical records — including the Cycle G acceptance, which stands as the historical result under the OLD contract — are not rewritten. The user-facing documentation (USER_GUIDE EN/RU, the v2.4.0 release notes EN/RU) states the unified contract.
+
+## Confirmed Layout Protection addendum (Owner-approved 2026-12-22)
+
+Confirmed Layout Protection is the concluding limited client-side fix for the final
+independent re-confirmation of the v2.4.0 release candidate (`RECONFIRM-R1.md`, FAIL
+verdict: R1-RC-F1 / R1-RC-F2 / R1-RC-F3). It is **STRICTLY client-side**
+(`internal/webui/static/editor.js`, its modal markup, i18n EN/RU, browser legs and
+documentation): no Go production, REST API, storage-schema or Layout PUT → Definition
+PUT order change. ADR 029 stays **Accepted**. The addendum records the Owner decisions
+of 2026-12-22 (D-1 YES, D-2 OPTION B, D-3 YES, D-4 YES); the analysis and evidence
+records live at `E:\tmp\mmrr-v2.4.0\clp-fix\`.
+
+1. **The unified write-time gate (fixes R1-RC-F2; the non-bypassable boundary).** ONE
+   action-agnostic safety check sits immediately before the mandatory close-path Layout
+   write: `layoutUnconfirmed || layoutConflict || definitionUnconfirmed ||
+   layoutUnexplained`. While ANY flag stands, the automatic write is **forbidden
+   REGARDLESS of dirty and of the close method** — clean close (no dialog), discard,
+   Escape, forced close and the final Layout PUT after «Сохранить и выйти» are ALL
+   covered (a committed save clears every flag first, so the gate is a no-op there — it
+   fires only when a flag survived into the close). The three action-scoped (discard-only)
+   refusal gates of R1-F3 are REPLACED by this ONE check. The only Layout write not
+   behind the gate is the explicit user Save — user intent, and its committed outcome is
+   itself positive evidence clearing every flag. `dirty` is never read as a proof of
+   write safety (a camera-only CLEAN editor can stand in an unconfirmed state).
+
+2. **Monotonic uncertainty and positive reconciliation only (fixes R1-RC-F1).**
+   `layoutUnconfirmed` is MONOTONIC within the session: it is cleared ONLY by (a) a
+   committed Layout write or (b) a positive reconciliation — a READABLE read-back that
+   matches either the retained capture (promotion, exactly as before) or the last
+   CONFIRMED snapshot on the SCHEMA channels (blocks + edges + comments + colors,
+   complete keyset both directions; the VIEWPORT is EXCLUDED — the viewport is never
+   grounds for confirming schema content). ANY other readable state sets
+   `layoutUnexplained` (D-1 YES: the unexplained-readable-state protection) and the
+   flags STAND; an UNREADABLE read-back leaves every flag standing. The capture slot is
+   RETAIN-OLDEST: a second unknown outcome while a capture stands NEVER displaces it —
+   ONE slot, no pending-snapshot chains (Owner constraint). The rejected branch never
+   clears the uncertainty while a capture stands (the existing guard). Comments are
+   compared VERBATIM (no trim): significant whitespace and newlines never create a false
+   equality confirmation; absent/whitespace-only ≡ '' per the actual storage semantics
+   (a comment is written only when non-blank). Unlimited consecutive failed attempts
+   therefore never unlock a destructive write; clearing happens only on a confirmed save
+   or a trustworthy reconciliation with the ACTUAL server state.
+
+3. **Safe-exit dialog — the LIMITED clarification of ARB-06 and Cycle H decision 7
+   (D-2 OPTION B).** While the gate forbids the automatic write, the user is offered a
+   safe exit WITHOUT a server write ONLY after a SEPARATE explicit confirmation: the
+   dialog «Не удалось подтвердить состояние инструкции» with «Остаться» (the safe
+   default) / «Выйти без сохранения» (i18n keys `editor.safeExit.*`, RU text exactly as
+   the Owner supplied, EN mirror). **Остаться**: the editor stays open, the WHOLE draft
+   stays in memory, ZERO additional writes. **Confirmed exit**: the editor closes with
+   ZERO additional Layout PUTs and ZERO additional Definition PUTs — server data
+   untouched, the local draft discarded, the camera NOT saved. Priorities: (1) server
+   data preservation, (2) local draft preservation, (3) the possibility of a conscious
+   exit, (4) camera position preservation. ARB-06 (the close-path Layout write is
+   mandatory on every action) and Cycle H decision 7 (the camera always auto-saves on
+   close) REMAIN IN FORCE in EVERY normal confirmed state — the clarification applies
+   EXCLUSIVELY to the state in which the automatic-write safety cannot be confirmed. No
+   auto-confirmation via Escape, repeat close or forced close (a repeat close while the
+   dialog stands is ignored; a forced close refuses with the existing unconfirmed
+   message); if the dialog cannot be shown, NO destructive write is performed (the safe
+   default applies); an ordinary mandatory-Layout-PUT refusal never becomes a silent
+   successful close; no automatic re-Save is initiated; on a detected conflict the
+   unconditional overwrite of foreign data is never used as an automatic recovery — the
+   recovery path is the user's explicit re-save (positive evidence) or a reload.
+
+4. **Residual boundary (disclosed; registered for a future release).** A foreign write
+   landing BETWEEN the client's last readable verification and the subsequent close-path
+   PUT is undetectable client-side — the API has no conditional write (no If-Match /
+   expected-revision on `PUT /instructions/{id}/layout`; the server validates and
+   wholesale-replaces). Closing this residual needs a minimal server-side addition and
+   is NOT client-only; it is registered in BACKLOG for the period after v2.4.0 and is
+   NOT implemented here (scope discipline: the re-confirmation P1s do not require it).

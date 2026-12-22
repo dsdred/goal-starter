@@ -47,6 +47,11 @@
     let st = null;                 // editor state; null = editor closed
     let keyBound = false;
     let pendingDiscard = null;
+    // R1-RC-F2 fix (Owner D-2 Option B): the safe-exit decision promise — ONE at
+    // a time. Only an explicit «Выйти без сохранения» click resolves 'exit'; every
+    // other outcome (dismiss, missing dialog, unknown action) is the safe default
+    // 'stay' (editor + whole draft stay in memory; no destructive write).
+    let safeExitPrompt = null;
 
     // ─── small helpers ──────────────────────────────────────────────────────
 
@@ -225,6 +230,13 @@
             // destructive discard write is refused while it stands; a committed
             // Layout write clears it. False on a fresh open.
             layoutConflict: false,
+            // R1-RC-F1 (Owner Confirmed Layout Protection Decision, 2026-12-22):
+            // true when the verification GET returned a readable state that
+            // matches NEITHER the retained capture NOR the last confirmed
+            // snapshot — an unexplained foreign state. The destructive write is
+            // refused until a committed write or positive reconciliation clears
+            // it (D-1 YES). False on a fresh open.
+            layoutUnexplained: false,
             // ARB-01 (MMRR-06 Cycle F, Owner 2026-12-19): the server-confirmed
             // Layout snapshot — the keyset the server ACTUALLY holds,
             // independent of the draft graph. A discard («Выйти без сохранения»)
@@ -1402,6 +1414,52 @@
         return true;
     }
 
+    // R1-RC-F1 fix (Owner Confirmed Layout Protection, 2026-12-22): positive
+    // reconciliation (ii) — does the readable read-back match the last CONFIRMED
+    // snapshot on the SCHEMA channels only (blocks + edges + comments + colors,
+    // complete keyset both directions; viewport EXCLUDED per invariant 7)? Used
+    // to clear the monotonic uncertainty flag by positive identification (the
+    // MM.4 not-written resolution) instead of by mismatch. Comments are compared
+    // VERBATIM (no trim) per the Owner instruction: «Значимые пробелы и переводы
+    // строк не должны создавать ложное подтверждение равенства». The storage
+    // semantics are: a comment is written only when non-blank (`c.trim()`), so
+    // absent/undefined/null are equivalent to '' but whitespace-only strings are
+    // never stored. Returns true / false; null when unreadable.
+    function serverMatchesConfirmedSchema(server) {
+        if (!server || !server.layout || !st.confirmedLayout) return null;
+        const layout = server.layout;
+        const sb = layout.blocks;
+        if (!sb || typeof sb !== 'object') return null;
+        const cb = st.confirmedLayout.blocks || {};
+        const sIds = Object.keys(sb);
+        const cIds = Object.keys(cb);
+        if (sIds.length !== cIds.length) return false;
+        for (let i = 0; i < sIds.length; i++) {
+            const id = sIds[i];
+            const have = sb[id];
+            const want = cb[id];
+            if (!want || !have || have.x !== want.x || have.y !== want.y) return false;
+            // Verbatim comment comparison: absent/undefined/null ≡ '' (storage
+            // semantics), but any non-empty string is compared EXACTLY — leading/
+            // trailing whitespace and newlines are significant (Owner D-4).
+            const hc = have.comment == null ? '' : String(have.comment);
+            const wc = want.comment == null ? '' : String(want.comment);
+            if (hc !== wc) return false;
+        }
+        const se = (layout.edges && typeof layout.edges === 'object') ? layout.edges : {};
+        const ce = st.confirmedLayout.edges || {};
+        const sKeys = Object.keys(se);
+        const cKeys = Object.keys(ce);
+        if (sKeys.length !== cKeys.length) return false;
+        for (let i = 0; i < sKeys.length; i++) {
+            const k = sKeys[i];
+            const have = (se[k] || {}).color || '';
+            const want = (ce[k] || {}).color || '';
+            if (have !== want) return false;
+        }
+        return true;
+    }
+
     function errReason(err) {
         const msg = (err && err.message) || '';
         return msg ? ': ' + msg : '';
@@ -1583,13 +1641,40 @@
                             st.layoutUnconfirmed = false;
                             st.pendingUnconfirmedLayout = null;
                             toast(tr('editor.save.unconfirmed'), 'error');
-                        } else {
+                        } else if (serverMatchesConfirmedSchema(server)) {
+                            // R1-RC-F1 fix (Owner Confirmed Layout Protection, 2026-12-22):
+                            // positive reconciliation (ii) — the readable read-back matches
+                            // the last CONFIRMED snapshot on the schema channels (blocks +
+                            // edges + comments + colors, complete keyset; viewport EXCLUDED
+                            // per invariant 7). The capture is provably not on the server
+                            // AND the server is exactly where the client believes it to be
+                            // (MM.4 not-written resolution by positive identification).
                             st.layoutUnconfirmed = false;
-                            toast(tr('editor.err.layout_save') + errReason(lay.err), 'error');
+                            st.pendingUnconfirmedLayout = null;
+                            toast(tr('editor.save.unconfirmed'), 'error');
+                        } else {
+                            // R1-RC-F1 fix: mismatch against BOTH the retained capture AND
+                            // the confirmed snapshot — an UNEXPLAINED readable foreign state
+                            // (D-1 YES). The flag is MONOTONIC: it is NOT cleared here.
+                            // layoutUnexplained records the detection so the unified gate
+                            // refuses the destructive write; a committed write or a positive
+                            // reconciliation (capture match or confirmed match) clears it.
+                            st.layoutUnexplained = true;
+                            toast(tr('editor.save.unconfirmed') + errReason(lay.err), 'error');
                         }
-                    } else {
+                    } else if (serverMatchesConfirmedSchema(server)) {
+                        // R1-RC-F1 fix: no pending capture, but the readable read-back
+                        // matches the confirmed snapshot — the server is exactly where the
+                        // client believes it to be (MM.4 not-written resolution). The flag
+                        // is cleared by positive identification, not by mismatch.
                         st.layoutUnconfirmed = false;
-                        toast(tr('editor.err.layout_save') + errReason(lay.err), 'error');
+                        toast(tr('editor.save.unconfirmed'), 'error');
+                    } else {
+                        // R1-RC-F1 fix: no pending capture and the readable read-back does
+                        // NOT match the confirmed snapshot — an unexplained foreign state
+                        // (D-1 YES). The flag is MONOTONIC: NOT cleared here.
+                        st.layoutUnexplained = true;
+                        toast(tr('editor.save.unconfirmed') + errReason(lay.err), 'error');
                     }
                 } else {
                     // The verification GET failed (matrix A8): the outcome
@@ -1599,13 +1684,13 @@
                     // later discard is REFUSED rather than blindly overwriting
                     // the server (MM.5 / Owner clarification 2026-12-17).
                     st.layoutUnconfirmed = true;
-                    // MMRR-v2.4.0-R1-F1: capture the accepted payload + send facts
-                    // of THIS unconfirmed write. A later retry's outcome (rejection,
-                    // mismatch) is evidence about the RETRY only and must never clear
-                    // this flag; the capture records WHAT the unresolved uncertainty
-                    // is about, and positive evidence (a committed write or a
-                    // full-payload match) is the only resolver.
-                    st.pendingUnconfirmedLayout = { accepted: lay.accepted, send: lay.send };
+                    // R1-RC-F1 fix (Owner Confirmed Layout Protection, 2026-12-22):
+                    // retain-oldest capture — assign ONLY when the slot is empty.
+                    // A second unknown while a capture stands does NOT displace it;
+                    // its own uncertainty is covered by the monotonic flag.
+                    if (!st.pendingUnconfirmedLayout) {
+                        st.pendingUnconfirmedLayout = { accepted: lay.accepted, send: lay.send };
+                    }
                     toast(tr('editor.save.unconfirmed'), 'error');
                 }
                 return false;
@@ -1619,6 +1704,7 @@
             // committed arrangement (the close-path write shares this branch).
             st.pendingUnconfirmedLayout = null;
             st.layoutConflict = false;
+            st.layoutUnexplained = false;
             const res = await api('/instructions/' + st.id, {
                 method: 'PUT',
                 // ARB-02: the body was serialized BEFORE the first await — the
@@ -1726,6 +1812,10 @@
         // save is safely limited — the in-flight save finishes and reports; a
         // second close attempt never races it with a concurrent discard write.
         if (st.saving) { toast(tr('editor.err.save_in_progress'), 'error'); return; }
+        // R1-RC-F2 fix (Owner D-2): while the safe-exit dialog awaits an explicit
+        // confirmation, a repeat close (Escape, X, programmatic) neither confirms,
+        // re-displays nor stacks another dialog — it is simply ignored.
+        if (safeExitPrompt) return;
         const session = st;
         let action = 'keep';
         if (!force && st.dirty) {
@@ -1763,31 +1853,39 @@
         // itself (see the Cycle H comment below), and the camera always
         // auto-saves. A confirmed save still re-baselines to null (3.6), so a
         // server-confirmed Layout is never reverted (3.7).
-        // CYCLE-A-RECON-02 (Owner clarification 2026-12-17): when the last Layout
-        // write's outcome is UNVERIFIABLE the server may already hold the geometry
-        // we sent, so «Выйти без сохранения» must NOT blindly overwrite it with
-        // the stale pending baseline. Refuse the close: keep the draft, keep the
-        // editor open and warn instead — no destructive Layout PUT is sent.
-        if (action === 'discard' && st.layoutUnconfirmed) {
-            toast(tr('editor.save.unconfirmed'), 'error');
-            return;
-        }
-        // MMRR-v2.4.0-R1-F3 (Owner Release Blocker Fix): the server's Layout was
-        // read back CONFLICTING with the accepted payload after an indeterminate
-        // Definition outcome — another writer's committed arrangement is on the
-        // server. The destructive discard write is REFUSED with the same pattern
-        // as the two refusals above: the draft and the editor stay open, a clear
-        // warning is shown, and no stale Layout PUT is sent. A committed Layout
-        // write (the next «Сохранить») supersedes the conflict.
-        if (action === 'discard' && st.layoutConflict) {
-            toast(tr('editor.save.unconfirmed'), 'error');
-            return;
-        }
-        // Cycle G / G2.6 (matrix B3/C7): the Definition composition is
-        // unverifiable — the potentially destructive discard is REFUSED with
-        // the same pattern as the Layout channel until a committed write
-        // restores a trustworthy state. The draft and the editor stay open.
-        if (action === 'discard' && st.definitionUnconfirmed) {
+        // R1-RC-F2 fix (Owner Confirmed Layout Protection, 2026-12-22): the unified
+        // action-agnostic write-time gate. Replaces the three action-scoped refusal
+        // gates (discard-only) with ONE check before the mandatory close-path write.
+        // Covers EVERY automatic close-path write: clean close (no dialog), discard,
+        // Escape, forced close, and the final Layout PUT after «Сохранить и выйти»
+        // (a committed save clears every flag first, so the gate is a no-op there —
+        // it fires only when a flag survived into the close).
+        // D-3 YES: includes definitionUnconfirmed. D-1 YES: includes layoutUnexplained.
+        // D-2 Option B: while any flag stands the automatic write is FORBIDDEN
+        // REGARDLESS of dirty and of the close method; the user gets a safe exit
+        // without a server write only after a SEPARATE explicit confirmation (the
+        // safe-exit dialog). A forced close NEVER auto-confirms.
+        // ARB-06 limited clarification (Owner 2026-12-22): the close-path Layout write
+        // is MANDATORY on every action EXCEPT when the safety cannot be confirmed AND
+        // the user explicitly chooses «Выйти без сохранения» in the safe-exit dialog.
+        const layoutUnsafe = st.layoutUnconfirmed || st.layoutConflict ||
+            st.definitionUnconfirmed || st.layoutUnexplained;
+        if (layoutUnsafe) {
+            if (!force) {
+                // D-2 Option B: the exit is never automatic. «Остаться» (the safe
+                // default): the editor stays open, the WHOLE draft stays in memory,
+                // ZERO additional writes. «Выйти без сохранения»: the editor closes
+                // with ZERO Layout PUTs, ZERO Definition PUTs — server data
+                // untouched, the local draft discarded, the camera NOT saved
+                // (priorities: server data > local draft > conscious exit > camera).
+                const safeExit = await askSafeExit();
+                if (session !== st) return;
+                if (safeExit !== 'exit') return; // 'stay'/null → editor + draft stay
+                closeEditor();
+                return;
+            }
+            // Forced close: NEVER auto-confirm (Owner D-2) — refuse with the
+            // existing unconfirmed message; the editor + draft stay open.
             toast(tr('editor.save.unconfirmed'), 'error');
             return;
         }
@@ -1857,6 +1955,48 @@
         buttons.forEach(function (b) {
             b.onclick = function () { resolve(b.getAttribute('data-act')); };
         });
+    }
+
+    // R1-RC-F2 fix (Owner D-2 Option B, Confirmed Layout Protection 2026-12-22):
+    // the safe-exit confirmation shown when the unified gate forbids the automatic
+    // close-path write. ONE promise at a time (a repeat close is ignored by the
+    // requestClose guard — it never re-displays, stacks or confirms). The safe
+    // default is «Остаться»: a missing dialog, a dismissed dialog (the X carries
+    // data-act="stay") or an unknown action all resolve 'stay' — the editor and
+    // the WHOLE draft stay in memory and NOTHING is written (Owner: «При
+    // невозможности показать диалог не выполнять разрушительную запись»). Only an
+    // explicit «Выйти без сохранения» click resolves 'exit' — the caller then
+    // closes the editor with ZERO Layout PUTs, ZERO Definition PUTs, the server
+    // data untouched, the local draft discarded and the camera NOT saved.
+    function askSafeExit() {
+        if (safeExitPrompt) return safeExitPrompt;
+        let resolveFn = null;
+        const decision = new Promise(function (resolve) { resolveFn = resolve; });
+        safeExitPrompt = decision;
+        const modal = document.getElementById('ins-editor-safe-exit-modal');
+        if (!modal) {
+            safeExitPrompt = null;
+            resolveFn('stay');
+            return decision;
+        }
+        modal.style.display = 'flex';
+        const buttons = modal.querySelectorAll('[data-act]');
+        const closeX = document.getElementById('ins-editor-safe-exit-x');
+        const finish = function (action) {
+            modal.style.display = 'none';
+            buttons.forEach(function (b) { b.onclick = null; });
+            if (closeX) closeX.onclick = null;
+            safeExitPrompt = null;
+            resolveFn(action === 'exit' ? 'exit' : 'stay');
+        };
+        // The dismiss X resolves the SAFE DEFAULT — never an exit (Owner D-2:
+        // no auto-confirmation via dismissal; the dialog-impossible fallback
+        // above never performs a destructive write either).
+        if (closeX) closeX.onclick = function () { finish('stay'); };
+        buttons.forEach(function (b) {
+            b.onclick = function () { finish(b.getAttribute('data-act')); };
+        });
+        return decision;
     }
 
     // ─── open / close ───────────────────────────────────────────────────────
@@ -1966,6 +2106,7 @@
         // Layout write and NO detected Layout conflict.
         st.pendingUnconfirmedLayout = null;
         st.layoutConflict = false;
+        st.layoutUnexplained = false;
         st.knownBlocks = {};
         st.blocks.forEach(function (b) { st.knownBlocks[b.id] = true; });
         st.knownEdges = {};
